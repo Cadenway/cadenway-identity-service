@@ -1,0 +1,32 @@
+import type { AccountStatusMessage } from '../../../domain/aggregates/status-message/account-status-message.aggregate.js';
+import { AccountRefusal } from '../../models/authentication/account-refusal.model.js';
+import type { StatusMessageOwner } from '../../models/status-message/status-message-owner.model.js';
+import type { StatusMessageStore } from '../../ports/outbound/transactions/status-message/status-message-store.port.js';
+
+/**
+ * Checks that the actor names its own account, before any read or lock: another id answers
+ * `user.not-found`, like an unknown one.
+ *
+ * @throws {AccountRefusal} `user-not-found` for another account.
+ */
+export function ownAccountId(input: StatusMessageOwner): string {
+  const userId: string = input.userId.toLowerCase();
+  if (input.actorUserId.toLowerCase() !== userId) {
+    throw new AccountRefusal({ reason: 'user-not-found' });
+  }
+  return userId;
+}
+
+/**
+ * Locks the actor's own account and reads its status message before a write.
+ *
+ * @throws {AccountRefusal} `user-not-found` for another or an unknown account.
+ */
+export async function lockStatusMessageOwner(
+  store: StatusMessageStore,
+  input: StatusMessageOwner,
+): Promise<AccountStatusMessage> {
+  const statusMessage: AccountStatusMessage | null = await store.lock(ownAccountId(input));
+  if (statusMessage === null) throw new AccountRefusal({ reason: 'user-not-found' });
+  return statusMessage;
+}

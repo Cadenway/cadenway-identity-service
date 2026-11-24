@@ -22,7 +22,9 @@ Who the person is and how they prove it, before and after a session exists:
   Sécurité of the mockup): the authenticator app (TOTP, RFC 6238), its secret sealed at rest; the
   10 backup codes, stored as keyed hashes; up to 10 security keys (WebAuthn); the two-step challenge
   of the sign-ins, answered with the app, a backup code or a key; the re-authentication with a code
-  of the app; and the disabling, refused while the policy of an organization requires it.
+  of the app; and the disabling, refused while the policy of an organization requires it;
+- the personal status message of the account (Compte › Profil, "Message de statut"): a pictogram, a
+  one-line text and when it is cleared, read, saved and cleared by its owner.
 
 It does not own sessions: a successful sign-in opens one through the sessions module, which owns
 them, their introspection, their list, their revocation and their recent authentication, the
@@ -85,6 +87,13 @@ Created by `migrations/0001_accounts_and_sessions.sql`; `users.sign_up_count` by
 them; `users.password_changed_at` (backfilled from the credential), `users.delete_at`,
 `users.deletion_checked_at` (with a partial index on `delete_at`), `password_reset_links`,
 `password_reset_requests` and `email_changes` by `migrations/0004_account_security.sql`.
+`users.status_message_icon`, `users.status_message_text`, `users.status_message_clears_at` (all
+nullable) and `users.status_message_generation` (default 0) come from
+`migrations/0012_status_message.sql`, expand only and without a backfill: its three checks (the
+pictogram and the text together, a `clears_at` only with a text, a nonnegative generation) are added
+`NOT VALID`, like those of 0010, so the migration takes the lock of `users` briefly without scanning
+it; every existing row holds them, and new and updated rows are checked. Rolling back to the
+previous image leaves the columns unread and unwritten.
 The six tables of two-step verification come from `migrations/0005_two_step_verification.sql`, which
 only creates them (expand only): `two_step_verifications` holds the sealed secret of the app
 (`authenticator_secret`), when it was configured, the last accepted time step, the WebAuthn handle of
@@ -364,7 +373,8 @@ None.
   either database. Reconcile outstanding claims against Organization before resuming the workers.
   Replays use the same attempt and must revalidate with Organization. Keep deletion paused if
   a restore leaves conflicting evidence between the services.
-- Erased with the account: the row of `users` (name, address, profile, preferences), its password,
+- Erased with the account: the row of `users` (name, address, profile, preferences, status
+  message), its password,
   codes, reset links, pending change of address and two-step verification (app, backup codes, keys,
   pending setup and registration, challenge) by their foreign keys, its sessions with their address
   and `User-Agent`, its last organization choice, its trusted devices and its enrollment (the
@@ -412,6 +422,16 @@ None.
 - The disabling is refused while an organization of the copy of the memberships requires two-step
   verification for the role of the person (`auth.mfa-required-by-organization`); already off, it
   answers `204` without a change.
+- The status message belongs to the account, never to an organization: only its owner reads, saves
+  or clears it, another or an unknown id answers `user.not-found`, and an organization of the
+  request is ignored. A save names the whole message (pictogram, text, `clearsAt` or `null`); the
+  text is stored trimmed, 1 to 80 characters on one line. A `clearsAt` not later than the clock of
+  the service when it handles the save answers `status-message.clears-at-passed`. From its
+  `clearsAt` on, a stored message no longer exists for any operation; nothing runs or is emitted at
+  that instant. A save equal to the current message (same pictogram, trimmed text and `clearsAt`
+  instant) and a clearing without a current message change nothing. Each actual change takes the
+  next status message generation, starting at 1, and never moves the account `version`. Last write
+  wins: no `If-Match`.
 - Never logged, never stored in clear by this module: a password, a code, a token, a reset link, the
   pepper, the secret of an app, a backup code, a WebAuthn answer or the token of a challenge or of a
   trusted device.
@@ -499,6 +519,11 @@ the sessions, api-tokens and memberships modules join the transaction of the use
 - Scheduling of the deletion: the account is locked; the ownership, the session, the account, the
   revocation of the sessions and of the tokens, the dropped change of address and the events commit
   together.
+- Status message: the read runs in a read-only system transaction. A save or a clearing locks the
+  account row (`for update`, the account lock every write takes), compares with the current message
+  at the clock read once for the request and, for an actual change only, writes the status columns
+  and `updated_at`, fenced on the previous generation, and appends its event together, in one
+  system transaction of `SystemStatusMessageUnitOfWork`.
 - Completion of the deletion: the sweep (`EnqueueDueAccountDeletions`, job `account.deletion-sweep`,
   every 10 minutes in UTC) claims the due accounts with `for update skip locked` and enqueues one
   `account.delete` job per account through the connection of its transaction. The occurrence key
@@ -627,6 +652,17 @@ the sessions, api-tokens and memberships modules join the transaction of the use
 - The disabling of an account already without two-step verification answers `204` before the
   policy and the recent authentication: there is nothing to protect, and the contract calls it a
   no-op. A setup started by a session can only be confirmed by that session.
+- The status message is a per-account singleton kept in columns of `users`, as the avatar
+  reference is (`avatar_id`, `avatar_generation`), rather than in a separate `user_status_messages`
+  table: the row lock of the account already serializes its writers, the read is one primary-key
+  lookup, and the message is erased with the account. Its generation is apart from `version`
+  because the Profil form saves the profile with `If-Match` beside the status message; it orders
+  `user.status-message-changed.v1` as `avatar_generation` orders `user.avatar-changed.v1`. Expiry
+  is computed at read and write time rather than by a job, so nothing is emitted when a message
+  expires: a client hides it at `clearsAt`. The pictogram is kept as an opaque kebab-case name: the
+  contract validator restricts the saved one to `StatusMessageIcon` and returns it as the
+  extensible `StatusMessageIconValue`, and this service has no behavior per pictogram, so the
+  domain and the table carry no enumeration of their own.
 - `tests/two-step-verification.int-spec.ts` proves, on real PostgreSQL and NATS, the setup and its
   confirmation, a sign-in answering 202 then 200 with a code of the app, a backup code working
   once, a trusted device skipping the challenge and forgotten after a change of the password, a

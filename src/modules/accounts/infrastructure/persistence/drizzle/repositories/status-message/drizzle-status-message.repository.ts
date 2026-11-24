@@ -1,0 +1,75 @@
+import type { TransactionDatabase } from '@cadenway/nest-common/database';
+import { and, eq, sql } from 'drizzle-orm';
+
+import type { AccountStatusMessage } from '../../../../../domain/aggregates/status-message/account-status-message.aggregate.js';
+import type { StatusMessage } from '../../../../../domain/value-objects/status-message/status-message.value-object.js';
+import { toAccountStatusMessage } from '../../mappers/status-message/status-message.mapper.js';
+import users from '../../schemas/accounts/user.schema.js';
+
+/** The columns of `users` read for a status message, by the primary key. */
+const statusColumns = {
+  id: users.id,
+  statusMessageIcon: users.statusMessageIcon,
+  statusMessageText: users.statusMessageText,
+  statusMessageClearsAt: users.statusMessageClearsAt,
+  statusMessageGeneration: users.statusMessageGeneration,
+};
+
+/**
+ * The status message of an account, in the status columns of `users`, through the caller's system
+ * transaction. Every statement names its account by id (primary key); none touches `version`.
+ */
+export class DrizzleStatusMessageRepository {
+  // #region Constructor
+  /** Binds every statement to the transaction that also holds the outbox append. */
+  public constructor(private readonly db: TransactionDatabase) {}
+  // #endregion
+
+  // #region Methods
+  /** Locks the account row (`for update`, like every account write) and reads its status message. */
+  public async lock(userId: string): Promise<AccountStatusMessage | null> {
+    const rows = await this.db
+      .select(statusColumns)
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1)
+      .for('update');
+    return rows[0] === undefined ? null : toAccountStatusMessage(rows[0]);
+  }
+
+  /** Reads the status message of an account without a lock. */
+  public async find(userId: string): Promise<AccountStatusMessage | null> {
+    const rows = await this.db
+      .select(statusColumns)
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    return rows[0] === undefined ? null : toAccountStatusMessage(rows[0]);
+  }
+
+  /**
+   * Writes the status columns and `updated_at` of the locked account, fenced on its previous
+   * generation; `version` stays as it is.
+   *
+   * @throws {Error} When the account or its generation changed since it was locked.
+   */
+  public async save(previous: AccountStatusMessage, next: AccountStatusMessage): Promise<void> {
+    if (previous.userId !== next.userId) throw new Error('The status message account changed.');
+    const message: StatusMessage | null = next.stored;
+    const rows = await this.db
+      .update(users)
+      .set({
+        statusMessageIcon: message?.icon ?? null,
+        statusMessageText: message?.text ?? null,
+        statusMessageClearsAt: message?.clearsAt ?? null,
+        statusMessageGeneration: next.generation,
+        updatedAt: sql`now()`,
+      })
+      .where(
+        and(eq(users.id, previous.userId), eq(users.statusMessageGeneration, previous.generation)),
+      )
+      .returning({ id: users.id });
+    if (rows.length !== 1) throw new Error('The status message changed since it was locked.');
+  }
+  // #endregion
+}
