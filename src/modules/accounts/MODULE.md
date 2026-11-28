@@ -466,8 +466,10 @@ None.
   instant. `If-Match` is checked against the stored status message version under the account lock
   before anything else, so a version read before an expiry still matches. A save equal to the
   current message (same pictogram, trimmed text, `clearAfter` and computed `clearsAt`) and a clear
-  without a current message change nothing and answer the same version. Each actual change takes
-  the next status message version, starting from 0, and never moves the account `version`.
+  without a current message change nothing and answer the same version. A stored message that
+  breaks a rule (unreadable) reads as absent, but a clear removes it as it removes a current one.
+  Each actual change takes the next status message version, starting from 0, and never moves the
+  account `version`.
 - Never logged, never stored in clear by this module: a password, a code, a token, a reset link, the
   pepper, the secret of an app, a backup code, a WebAuthn answer or the token of a challenge or of a
   trusted device.
@@ -707,7 +709,9 @@ the sessions, api-tokens and memberships modules join the transaction of the use
   by hand) is read as absent and logged at `warn` with the account id, never the text: refusing it
   would answer `500` to every read and, since the lock of a save restores the same row, keep its
   owner from replacing it, while absent is what the contract can show and the next save overwrites
-  it. The pictogram is kept as an
+  it. It is restored apart from an empty row (unreadable), so that a clear writes the empty columns
+  with the next version and its event instead of leaving it for a release or a rollback that would
+  read it again and break its response schema. The pictogram is kept as an
   opaque kebab-case name: the contract validator restricts the saved one to `StatusMessageIcon` and
   returns it as the extensible `StatusMessageIconValue`, and this service has no behavior per
   pictogram, so the domain and the table carry no enumeration of it.

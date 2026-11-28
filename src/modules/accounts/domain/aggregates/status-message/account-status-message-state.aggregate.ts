@@ -12,6 +12,12 @@ export interface AccountStatusMessageState {
   /** The stored message, which may have expired since, or `null`. */
   readonly message: StatusMessage | null;
 
+  /**
+   * Whether the row stores a message that breaks a rule of the domain, so `message` is `null` but
+   * the columns are not empty; `false` when left out.
+   */
+  readonly unreadable?: boolean;
+
   /** Version of the status message: its count of actual changes, 0 before the first one. */
   readonly version: number;
   // #endregion

@@ -17,6 +17,8 @@ import type { AccountStatusMessageState } from './account-status-message-state.a
  *   `clearAfter` with the save instant and the time zone of the profile;
  * - a save equal to the current message (same pictogram, trimmed text, `clearAfter` and computed
  *   `clearsAt`), and a clearing without a current message, change nothing;
+ * - a stored message that breaks a rule (unreadable) does not exist for a read or a save, but a
+ *   clearing removes it as it removes a current one, so that no release reads it again;
  * - each actual change moves the status message version to the next one, starting from 0. That
  *   version is apart from the account version, which a status message never moves: the Profil form
  *   saves the profile with `If-Match` beside it.
@@ -38,6 +40,11 @@ export class AccountStatusMessage {
     return this.state.message;
   }
 
+  /** Whether the row stores a message that breaks a rule of the domain, read as absent. */
+  public get unreadable(): boolean {
+    return this.state.unreadable === true;
+  }
+
   /** Version of the status message, 0 before the first change; an expiry never moves it. */
   public get version(): number {
     return this.state.version;
@@ -53,8 +60,8 @@ export class AccountStatusMessage {
   /**
    * Rebuilds the stored status message of an account.
    *
-   * @throws {InvalidStatusMessageError} When the version is not a nonnegative safe integer, or a
-   * message is stored before any change.
+   * @throws {InvalidStatusMessageError} When the version is not a nonnegative safe integer, a
+   * message is stored before any change, or a message is both restored and unreadable.
    */
   public static restore(state: AccountStatusMessageState): AccountStatusMessage {
     if (!Number.isSafeInteger(state.version) || state.version < 0) {
@@ -62,6 +69,9 @@ export class AccountStatusMessage {
     }
     if (state.message !== null && state.version === 0) {
       throw new InvalidStatusMessageError('version');
+    }
+    if (state.message !== null && state.unreadable === true) {
+      throw new InvalidStatusMessageError('text');
     }
     return new AccountStatusMessage({ ...state, userId: state.userId.toLowerCase() });
   }
@@ -86,9 +96,12 @@ export class AccountStatusMessage {
     return { ...this.change(message), saved: message.snapshot };
   }
 
-  /** Clears the current message at an instant; without one (none stored, or expired) nothing changes. */
+  /**
+   * Clears the current message at an instant, or an unreadable stored one; without either (none
+   * stored, or expired) nothing changes.
+   */
   public clear(now: Date): StatusMessageChange {
-    if (this.currentAt(now) === null) {
+    if (this.currentAt(now) === null && !this.unreadable) {
       return { statusMessage: this, changed: null };
     }
     return this.change(null);
@@ -101,7 +114,12 @@ export class AccountStatusMessage {
       throw new InvalidStatusMessageError('version');
     }
     return {
-      statusMessage: new AccountStatusMessage({ ...this.state, message, version }),
+      statusMessage: new AccountStatusMessage({
+        ...this.state,
+        message,
+        unreadable: false,
+        version,
+      }),
       changed: {
         userId: this.state.userId,
         version,

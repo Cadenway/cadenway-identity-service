@@ -46,6 +46,7 @@ describe('toAccountStatusMessage', () => {
     });
 
     expect(restored.stored).toBeNull();
+    expect(restored.unreadable).toBe(false);
   });
 
   it('reads a stored message that breaks a rule as absent, at the same version, with a warning', () => {
@@ -58,6 +59,7 @@ describe('toAccountStatusMessage', () => {
 
     expect(restored.stored).toBeNull();
     expect(restored.version).toBe(3);
+    expect(restored.unreadable).toBe(true);
     expect(warn).toHaveBeenCalledOnce();
   });
 });
