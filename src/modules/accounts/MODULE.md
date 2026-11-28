@@ -454,7 +454,9 @@ None.
 - The status message belongs to the account, never to an organization: only its owner reads, saves
   or clears it, another or an unknown id answers `user.not-found`, and an organization of the
   request is ignored. A save names the whole message (pictogram, text, `clearAfter`); the text is
-  stored trimmed, 1 to 80 UTF-16 code units of well-formed UTF-16 on one line. `clearsAt` is
+  stored trimmed, 1 to 80 UTF-16 code units of well-formed UTF-16 on one line, with one visible
+  character (neither white space nor U+200B to U+200D, U+2060, U+3164 or U+2800), whether it is
+  saved or restored. `clearsAt` is
   computed with the service clock, read once per transaction attempt after the account lock and
   the `If-Match` check, so a write that waited for the lock across local midnight or an expiry
   sees the instant it is actually applied at: 30 minutes, 1 hour or 4 hours of elapsed time after the save,
@@ -464,8 +466,10 @@ None.
   instant. `If-Match` is checked against the stored status message version under the account lock
   before anything else, so a version read before an expiry still matches. A save equal to the
   current message (same pictogram, trimmed text, `clearAfter` and computed `clearsAt`) and a clear
-  without a current message change nothing and answer the same version. Each actual change takes
-  the next status message version, starting from 0, and never moves the account `version`.
+  without a current message change nothing and answer the same version. A stored message that
+  breaks a rule (unreadable) reads as absent, but a clear removes it as it removes a current one.
+  Each actual change takes the next status message version, starting from 0, and never moves the
+  account `version`.
 - Never logged, never stored in clear by this module: a password, a code, a token, a reset link, the
   pepper, the secret of an app, a backup code, a WebAuthn answer or the token of a challenge or of a
   trusted device.
@@ -695,8 +699,19 @@ the sessions, api-tokens and memberships modules join the transaction of the use
   computed at read and write time rather than by a job, so nothing is emitted when a message
   expires: a client hides it at `clearsAt`. `clearAfter` is stored with `clearsAt` so that the
   dialog selects the choice again and an identical save is recognized. The start of the next day is
-  found by bisection over the local date given by `Intl` and the time zone database of the runtime,
-  which also covers a change of offset at midnight and a skipped date. The pictogram is kept as an
+  the first instant whose local date is a later one, found from the offsets the time zone database
+  of the runtime gives through `Intl`: the span is cut where the offset changes, and within a
+  segment of constant offset the wall clock only moves forward, so its first later date is at its
+  local midnight or at its start. That covers a change of offset at midnight, a skipped date and a
+  clock set back into the current date right after midnight (America/Goose_Bay on 2010-11-07),
+  where a bisection over the local date would miss the first midnight. A stored message that
+  breaks a rule of the domain (a text of invisible characters only, written under a laxer rule or
+  by hand) is read as absent and logged at `warn` with the account id, never the text: refusing it
+  would answer `500` to every read and, since the lock of a save restores the same row, keep its
+  owner from replacing it, while absent is what the contract can show and the next save overwrites
+  it. It is restored apart from an empty row (unreadable), so that a clear writes the empty columns
+  with the next version and its event instead of leaving it for a release or a rollback that would
+  read it again and break its response schema. The pictogram is kept as an
   opaque kebab-case name: the contract validator restricts the saved one to `StatusMessageIcon` and
   returns it as the extensible `StatusMessageIconValue`, and this service has no behavior per
   pictogram, so the domain and the table carry no enumeration of it.

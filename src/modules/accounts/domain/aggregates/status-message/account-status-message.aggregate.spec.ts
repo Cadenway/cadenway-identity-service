@@ -155,6 +155,57 @@ describe('AccountStatusMessage', () => {
     });
   });
 
+  describe('an unreadable stored message', () => {
+    /** Camille's row, holding a message that breaks a rule, at version 5. */
+    function unreadable(): AccountStatusMessage {
+      return AccountStatusMessage.restore({
+        userId: CAMILLE_ID,
+        timeZone: 'Europe/Paris',
+        message: null,
+        unreadable: true,
+        version: 5,
+      });
+    }
+
+    it('reads as absent at its version', () => {
+      expect(unreadable().currentAt(NOW)).toBeNull();
+      expect(unreadable().unreadable).toBe(true);
+      expect(unreadable().version).toBe(5);
+    });
+
+    it('is removed by a clear, with the next version and a null fact', () => {
+      const change = unreadable().clear(NOW);
+
+      expect(change.statusMessage.version).toBe(6);
+      expect(change.statusMessage.unreadable).toBe(false);
+      expect(change.statusMessage.stored).toBeNull();
+      expect(change.changed).toEqual({ userId: CAMILLE_ID, version: 6, statusMessage: null });
+    });
+
+    it('is replaced by a save, with the next version', () => {
+      const save = unreadable().set(
+        { icon: 'users', text: 'En réunion', clearAfter: '1-hour' },
+        NOW,
+      );
+
+      expect(save.changed?.version).toBe(6);
+      expect(save.statusMessage.unreadable).toBe(false);
+      expect(save.statusMessage.stored?.equals(IN_A_MEETING)).toBe(true);
+    });
+
+    it('cannot be restored together with a readable message', () => {
+      expect(() =>
+        AccountStatusMessage.restore({
+          userId: CAMILLE_ID,
+          timeZone: 'Europe/Paris',
+          message: IN_A_MEETING,
+          unreadable: true,
+          version: 5,
+        }),
+      ).toThrow(InvalidStatusMessageError);
+    });
+  });
+
   describe('clear', () => {
     it('clears the current message with the next version and a null fact', () => {
       const change = camille(IN_A_MEETING, 2).clear(NOW);

@@ -38,6 +38,29 @@ function hasForbiddenCharacter(text: string): boolean {
 }
 
 /**
+ * The invisible characters the `StatusMessageText` pattern of the contract does not count as the
+ * visible one it requires: U+200B to U+200D, U+2060, U+3164 and U+2800.
+ */
+const INVISIBLE_CHARACTERS: ReadonlySet<number> = new Set([
+  0x200b, 0x200c, 0x200d, 0x2060, 0x3164, 0x2800,
+]);
+
+/** White space as the `\s` of the contract pattern reads it, which `trim` also removes. */
+const WHITE_SPACE: RegExp = /^\s$/u;
+
+/**
+ * Whether a text holds one visible character, as the `StatusMessageText` pattern requires: one that
+ * is neither white space nor one of `INVISIBLE_CHARACTERS` (controls are refused apart).
+ */
+function hasVisibleCharacter(text: string): boolean {
+  for (const character of text) {
+    const code: number = character.codePointAt(0) ?? 0;
+    if (!INVISIBLE_CHARACTERS.has(code) && !WHITE_SPACE.test(character)) return true;
+  }
+  return false;
+}
+
+/**
  * The status message of an account ("Message de statut" of Compte › Profil, schemas
  * `StatusMessageInput` and `StatusMessage` of `@cadenway/contracts`): a pictogram, a one-line text,
  * the "Effacer après" choice and the instant it is cleared.
@@ -46,7 +69,9 @@ function hasForbiddenCharacter(text: string): boolean {
  *   the input to `StatusMessageIcon`, the stored value is returned as the extensible
  *   `StatusMessageIconValue`, and this service has no behavior per pictogram.
  * - The surrounding white space of the text is removed before it is stored; the trimmed text has 1
- *   to 80 UTF-16 code units (the counter "n / 80" of the dialog) and stays on one line.
+ *   to 80 UTF-16 code units (the counter "n / 80" of the dialog), stays on one line and holds one
+ *   visible character, as the `StatusMessageText` pattern says, so that a message restored from
+ *   the database always matches the response and event schemas.
  * - `clearsAt` is computed by the service from `clearAfter` at the save (`clearsAtOf`), and is
  *   `null` exactly for `never`.
  */
@@ -96,7 +121,7 @@ export class StatusMessage {
 
   // #region Methods
   /**
-   * Normalizes a message as stored: trims the text and checks every member.
+   * Normalizes a message as saved or restored: trims the text and checks every member.
    *
    * @throws {InvalidStatusMessageError} When a member breaks its rule.
    */
@@ -108,7 +133,8 @@ export class StatusMessage {
     if (
       text.length === 0 ||
       text.length > StatusMessage.TEXT_MAX_LENGTH ||
-      hasForbiddenCharacter(text)
+      hasForbiddenCharacter(text) ||
+      !hasVisibleCharacter(text)
     ) {
       throw new InvalidStatusMessageError('text');
     }

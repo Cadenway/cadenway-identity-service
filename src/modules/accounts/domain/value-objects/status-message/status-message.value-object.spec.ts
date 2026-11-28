@@ -65,6 +65,22 @@ describe('StatusMessage', () => {
     expect(() => StatusMessage.of(forever(`${fortyEmoji}a`))).toThrow(InvalidStatusMessageError);
   });
 
+  it.each([
+    ['zero-width spaces', String.fromCharCode(0x200b, 0x200b, 0x200b)],
+    ['zero-width joiners around a space', String.fromCharCode(0x200d, 0x20, 0x200c)],
+    ['a word joiner', String.fromCharCode(0x2060)],
+    ['a Hangul filler', String.fromCharCode(0x3164)],
+    ['a blank Braille pattern', String.fromCharCode(0x2800, 0x2800)],
+  ])('refuses a text of %s only, which has no visible character', (_case: string, text: string) => {
+    expect(() => StatusMessage.of(forever(text))).toThrow(InvalidStatusMessageError);
+  });
+
+  it('accepts invisible characters beside a visible one', () => {
+    const text: string = `${String.fromCharCode(0x200b)}En réunion${String.fromCharCode(0x2060)}`;
+
+    expect(StatusMessage.of(forever(text)).text).toBe(text);
+  });
+
   it('measures the limit after trimming', () => {
     expect(StatusMessage.of(forever(`  ${'a'.repeat(80)}  `)).text).toHaveLength(80);
   });

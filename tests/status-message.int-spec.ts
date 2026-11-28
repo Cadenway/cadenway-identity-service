@@ -242,6 +242,21 @@ describe('identity-service status message', () => {
     return row;
   }
 
+  /**
+   * Writes, as the migrator role, a whole status message of Hugo's account at version 1 whose text
+   * has no visible character, as a row of a laxer rule or written by hand would be: the checks of
+   * `users` do not read texts.
+   */
+  async function seedUnreadableMessage(): Promise<void> {
+    await migrator.query(
+      `update users set status_message_icon = 'headphones', status_message_text = $2,
+         status_message_clear_after = 'never', status_message_clears_at = null,
+         status_message_version = 1
+       where id = $1`,
+      [hugoId, String.fromCharCode(0x200b, 0x200b, 0x200b)],
+    );
+  }
+
   beforeAll(async () => {
     compose(
       'up',
@@ -648,6 +663,70 @@ describe('identity-service status message', () => {
 
     expect(response.status).toBe(200);
     expect(response.headers.etag).toBe('"2"');
+  });
+
+  it('reads a stored text without a visible character as absent, and lets the next save replace it', async () => {
+    await seedUnreadableMessage();
+    const before = await statusEvents();
+
+    const read = await call('get', hugoId);
+    const saved = await call('put', hugoId, {
+      body: { icon: 'headphones', text: 'Concentration', clearAfter: 'never' },
+      ifMatch: '"1"',
+    });
+
+    expect(read.status).toBe(200);
+    expect(read.headers.etag).toBe('"1"');
+    expect(GetStatusMessageInternalResponse.parse(read.body)).toEqual({
+      statusMessage: null,
+      version: 1,
+    });
+    expect(saved.status).toBe(200);
+    expect(saved.headers.etag).toBe('"2"');
+    expect(SetStatusMessageInternalResponse.parse(saved.body)).toMatchObject({
+      statusMessage: { text: 'Concentration' },
+      version: 2,
+    });
+    expect((await statusEvents()).slice(before.length)).toMatchObject([
+      { userId: hugoId, version: 2, statusMessage: { text: 'Concentration' } },
+    ]);
+  });
+
+  it('clears a stored text without a visible character, with the next version and its event', async () => {
+    await seedUnreadableMessage();
+    const before = await statusEvents();
+
+    const read = await call('get', hugoId);
+    const cleared = await call('delete', hugoId, { ifMatch: '"1"' });
+    const again = await call('delete', hugoId);
+
+    expect(GetStatusMessageInternalResponse.parse(read.body)).toEqual({
+      statusMessage: null,
+      version: 1,
+    });
+    expect(cleared.status).toBe(204);
+    expect(cleared.headers.etag).toBe('"2"');
+    expect(again.status).toBe(204);
+    expect(again.headers.etag).toBe('"2"');
+    expect((await statusEvents()).slice(before.length)).toMatchObject([
+      { userId: hugoId, version: 2, statusMessage: null },
+    ]);
+    const { rows } = await migrator.query(
+      `select status_message_icon, status_message_text, status_message_clear_after,
+              status_message_clears_at, status_message_version, version
+         from users where id = $1`,
+      [hugoId],
+    );
+    expect(rows).toEqual([
+      {
+        status_message_icon: null,
+        status_message_text: null,
+        status_message_clear_after: null,
+        status_message_clears_at: null,
+        status_message_version: 2,
+        version: 2,
+      },
+    ]);
   });
 
   it('refuses a stored clearsAt that does not match the clearAfter choice', async () => {

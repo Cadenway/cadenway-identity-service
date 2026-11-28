@@ -1,5 +1,5 @@
 import { fc, test } from '@fast-check/vitest';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { clearsAtOf, startOfNextDayIn } from './status-message-expiry.policy.js';
 
@@ -105,11 +105,34 @@ describe('startOfNextDayIn', () => {
     expect(localTime(next, 'America/Havana')).toBe('01:00');
   });
 
+  it('starts the next day at its first midnight even when the clock is set back into today', () => {
+    // America/Goose_Bay reached 2010-11-07 00:00 at 03:00Z, then went from 00:01 back to 23:01 of
+    // 2010-11-06 at 03:01Z, and reached 2010-11-07 00:00 again at 04:00Z.
+    const next: Date = startOfNextDayIn(new Date('2010-11-06T15:00:00Z'), 'America/Goose_Bay');
+
+    expect(next.toISOString()).toBe('2010-11-07T03:00:00.000Z');
+    expect(localDate(next, 'America/Goose_Bay')).toBe('2010-11-07');
+    expect(localDate(new Date('2010-11-07T03:01:00Z'), 'America/Goose_Bay')).toBe('2010-11-06');
+  });
+
   it('starts the next day that exists when the time zone skipped a date', () => {
     // Pacific/Apia went from 2011-12-29 23:59:59 straight to 2011-12-31 00:00.
     expect(startOfNextDayIn(new Date('2011-12-29T22:00:00Z'), 'Pacific/Apia').toISOString()).toBe(
       '2011-12-30T10:00:00.000Z',
     );
+  });
+
+  it('probes the offsets of an ordinary day only up to its midnight', () => {
+    const formatToParts = vi.spyOn(Intl.DateTimeFormat.prototype, 'formatToParts');
+    try {
+      // 14 hours before midnight in Paris: one probe per hour and one at the candidate.
+      expect(startOfNextDayIn(SAVED_AT, 'Europe/Paris').toISOString()).toBe(
+        '2026-11-24T23:00:00.000Z',
+      );
+      expect(formatToParts.mock.calls.length).toBeLessThanOrEqual(17);
+    } finally {
+      formatToParts.mockRestore();
+    }
   });
 
   it('refuses a time zone the runtime does not know', () => {
@@ -127,6 +150,7 @@ describe('startOfNextDayIn', () => {
         'Europe/Paris',
         'America/Montreal',
         'America/Havana',
+        'America/Goose_Bay',
         'America/Santiago',
         'Asia/Kolkata',
         'Australia/Lord_Howe',
@@ -145,6 +169,9 @@ describe('startOfNextDayIn', () => {
       expect(next.getTime() - instant.getTime()).toBeLessThanOrEqual(26 * 3_600_000);
       expect(localDate(next, timeZone) > today).toBe(true);
       expect(localDate(new Date(next.getTime() - 1), timeZone)).toBe(today);
+      for (let probe = instant.getTime(); probe < next.getTime(); probe += 10 * 60_000) {
+        expect(localDate(new Date(probe), timeZone) > today).toBe(false);
+      }
     },
   );
 });
