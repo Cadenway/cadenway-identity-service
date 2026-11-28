@@ -650,6 +650,37 @@ describe('identity-service status message', () => {
     expect(response.headers.etag).toBe('"2"');
   });
 
+  it('reads a stored text without a visible character as absent, and lets the next save replace it', async () => {
+    // Written by hand, as a row of a laxer rule would be: the checks of `users` do not read texts.
+    await migrator.query(`update users set status_message_text = $2 where id = $1`, [
+      hugoId,
+      String.fromCharCode(0x200b, 0x200b, 0x200b),
+    ]);
+    const before = await statusEvents();
+
+    const read = await call('get', hugoId);
+    const saved = await call('put', hugoId, {
+      body: { icon: 'headphones', text: 'Concentration', clearAfter: 'never' },
+      ifMatch: '"1"',
+    });
+
+    expect(read.status).toBe(200);
+    expect(read.headers.etag).toBe('"1"');
+    expect(GetStatusMessageInternalResponse.parse(read.body)).toEqual({
+      statusMessage: null,
+      version: 1,
+    });
+    expect(saved.status).toBe(200);
+    expect(saved.headers.etag).toBe('"2"');
+    expect(SetStatusMessageInternalResponse.parse(saved.body)).toMatchObject({
+      statusMessage: { text: 'Concentration' },
+      version: 2,
+    });
+    expect((await statusEvents()).slice(before.length)).toMatchObject([
+      { userId: hugoId, version: 2, statusMessage: { text: 'Concentration' } },
+    ]);
+  });
+
   it('refuses a stored clearsAt that does not match the clearAfter choice', async () => {
     await expect(
       migrator.query(`update users set status_message_clear_after = 'never' where id = $1`, [
