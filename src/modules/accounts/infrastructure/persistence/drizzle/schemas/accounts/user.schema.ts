@@ -24,12 +24,13 @@ import {
  * credential); `delete_at` the end of a scheduled deletion, `null` without one, and
  * `deletion_checked_at` the last check that kept a due deletion because the account owned an
  * organization. `deletion_attempt_id` is assigned once when a due deletion is claimed.
- * `status_message_icon`, `status_message_text` and `status_message_clears_at` hold the personal
- * status message of the account (migration 0012), all `null` without one: the pictogram and the
- * trimmed text come together, and `clears_at` (`null` for "Jamais") only with them. A message whose
- * `clears_at` has passed no longer exists, though its values stay until the next save.
- * `status_message_generation` counts its actual changes, the `version` of
- * `user.status-message-changed.v1`, apart from `version`, which a status message never moves.
+ * `status_message_icon`, `status_message_text`, `status_message_clear_after` and
+ * `status_message_clears_at` hold the personal status message of the account (migration 0012), all
+ * `null` without one: the pictogram, the trimmed text and the "Effacer après" choice come together,
+ * and `clears_at` is set exactly when that choice is not `never`. A message whose `clears_at` has
+ * passed no longer exists, though its values stay until the next save. `status_message_version`
+ * counts its actual changes, the `version` of `user.status-message-changed.v1` and the `ETag` of its
+ * routes, apart from `version`, which a status message never moves.
  */
 export default pgTable(
   'users',
@@ -56,8 +57,9 @@ export default pgTable(
     deletionAttemptId: uuid('deletion_attempt_id'),
     statusMessageIcon: text('status_message_icon'),
     statusMessageText: text('status_message_text'),
+    statusMessageClearAfter: text('status_message_clear_after'),
     statusMessageClearsAt: timestamp('status_message_clears_at', { withTimezone: true }),
-    statusMessageGeneration: integer('status_message_generation').notNull().default(0),
+    statusMessageVersion: integer('status_message_version').notNull().default(0),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -73,14 +75,18 @@ export default pgTable(
       'users_deletion_attempt_requires_schedule',
       sql`${table.deletionAttemptId} is null or ${table.deleteAt} is not null`,
     ),
-    check('users_status_message_generation_check', sql`${table.statusMessageGeneration} >= 0`),
+    check('users_status_message_version_check', sql`${table.statusMessageVersion} >= 0`),
     check(
-      'users_status_message_icon_with_text',
-      sql`(${table.statusMessageIcon} is null) = (${table.statusMessageText} is null)`,
+      'users_status_message_members_together',
+      sql`(${table.statusMessageIcon} is null) = (${table.statusMessageText} is null) and (${table.statusMessageIcon} is null) = (${table.statusMessageClearAfter} is null)`,
     ),
     check(
-      'users_status_message_clears_at_requires_text',
-      sql`${table.statusMessageClearsAt} is null or ${table.statusMessageText} is not null`,
+      'users_status_message_clear_after_check',
+      sql`${table.statusMessageClearAfter} is null or ${table.statusMessageClearAfter} in ('30-minutes', '1-hour', '4-hours', 'today', 'never')`,
+    ),
+    check(
+      'users_status_message_clears_at_check',
+      sql`case when ${table.statusMessageClearAfter} is null then ${table.statusMessageClearsAt} is null else (${table.statusMessageClearAfter} = 'never') = (${table.statusMessageClearsAt} is null) end`,
     ),
   ],
 );

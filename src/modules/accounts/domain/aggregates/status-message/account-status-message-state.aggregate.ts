@@ -6,10 +6,13 @@ export interface AccountStatusMessageState {
   /** Account that owns the message. */
   readonly userId: string;
 
+  /** IANA time zone of the profile, the one of `today`. */
+  readonly timeZone: string;
+
   /** The stored message, which may have expired since, or `null`. */
   readonly message: StatusMessage | null;
 
-  /** Count of the actual changes of the message, 0 before the first one. */
-  readonly generation: number;
+  /** Version of the status message: its count of actual changes, 0 before the first one. */
+  readonly version: number;
   // #endregion
 }

@@ -1,23 +1,25 @@
 import { InvalidStatusMessageError } from '../../errors/status-message/invalid-status-message.error.js';
-import { StatusMessageClearsAtPassedError } from '../../errors/status-message/status-message-clears-at-passed.error.js';
 import type { StatusMessageChange } from '../../value-objects/status-message/status-message-change.value-object.js';
-import type { StatusMessage } from '../../value-objects/status-message/status-message.value-object.js';
+import type { StatusMessageDraft } from '../../value-objects/status-message/status-message-draft.value-object.js';
+import type { StatusMessageSave } from '../../value-objects/status-message/status-message-save.value-object.js';
+import { StatusMessage } from '../../value-objects/status-message/status-message.value-object.js';
 import type { AccountStatusMessageState } from './account-status-message-state.aggregate.js';
 
 /**
  * The personal status message of an account (Compte › Profil, "Message de statut"; routes
- * `/internal/v1/users/{userId}/status-message` and event `user.status-message-changed.v1`). Rules:
+ * `/internal/v1/users/{userId}/status-message` and event `user.status-message-changed.v1` of
+ * `@cadenway/contracts` 0.48.0). Rules:
  *
  * - the message belongs to the account, never to an organization;
  * - expiry is computed: a stored message whose `clearsAt` is at or before now does not exist, and
- *   nothing happens at that instant (no job, no event);
- * - a save names the whole message and replaces the current one; its `clearsAt`, when set, must be
- *   later than now (`status-message.clears-at-passed`);
- * - a save equal to the current message (same pictogram, trimmed text and `clearsAt` instant), and a
- *   clearing without a current message, change nothing;
- * - each actual change takes the next generation, the `version` of its event, starting at 1. The
- *   generation is apart from the account version, which a status message never moves: the profile
- *   form saves the profile with `If-Match` beside it.
+ *   nothing happens at that instant (no job, no event, no version);
+ * - a save names the whole message and replaces the current one; its `clearsAt` is computed from
+ *   `clearAfter` with the save instant and the time zone of the profile;
+ * - a save equal to the current message (same pictogram, trimmed text, `clearAfter` and computed
+ *   `clearsAt`), and a clearing without a current message, change nothing;
+ * - each actual change moves the status message version to the next one, starting from 0. That
+ *   version is apart from the account version, which a status message never moves: the Profil form
+ *   saves the profile with `If-Match` beside it.
  */
 export class AccountStatusMessage {
   // #region Properties
@@ -26,14 +28,19 @@ export class AccountStatusMessage {
     return this.state.userId;
   }
 
+  /** IANA time zone of the profile. */
+  public get timeZone(): string {
+    return this.state.timeZone;
+  }
+
   /** The stored message, which may have expired since, or `null`. */
   public get stored(): StatusMessage | null {
     return this.state.message;
   }
 
-  /** Count of the actual changes of the message, 0 before the first one. */
-  public get generation(): number {
-    return this.state.generation;
+  /** Version of the status message, 0 before the first change; an expiry never moves it. */
+  public get version(): number {
+    return this.state.version;
   }
   // #endregion
 
@@ -46,15 +53,15 @@ export class AccountStatusMessage {
   /**
    * Rebuilds the stored status message of an account.
    *
-   * @throws {InvalidStatusMessageError} When the generation is not a nonnegative safe integer, or a
+   * @throws {InvalidStatusMessageError} When the version is not a nonnegative safe integer, or a
    * message is stored before any change.
    */
   public static restore(state: AccountStatusMessageState): AccountStatusMessage {
-    if (!Number.isSafeInteger(state.generation) || state.generation < 0) {
-      throw new InvalidStatusMessageError('generation');
+    if (!Number.isSafeInteger(state.version) || state.version < 0) {
+      throw new InvalidStatusMessageError('version');
     }
-    if (state.message !== null && state.generation === 0) {
-      throw new InvalidStatusMessageError('generation');
+    if (state.message !== null && state.version === 0) {
+      throw new InvalidStatusMessageError('version');
     }
     return new AccountStatusMessage({ ...state, userId: state.userId.toLowerCase() });
   }
@@ -66,19 +73,17 @@ export class AccountStatusMessage {
   }
 
   /**
-   * Saves a whole message at an instant. A message equal to the current one changes nothing.
+   * Saves a whole message at an instant, its `clearsAt` computed from `clearAfter` then. A message
+   * equal to the current one changes nothing.
    *
-   * @throws {StatusMessageClearsAtPassedError} When its `clearsAt` is not later than `now`.
+   * @throws {InvalidStatusMessageError} When a member breaks its rule.
    */
-  public set(message: StatusMessage, now: Date): StatusMessageChange {
-    if (!message.existsAt(now)) {
-      throw new StatusMessageClearsAtPassedError();
+  public set(draft: StatusMessageDraft, now: Date): StatusMessageSave {
+    const message: StatusMessage = StatusMessage.savedAt(draft, now, this.state.timeZone);
+    if (this.currentAt(now)?.equals(message) === true) {
+      return { statusMessage: this, changed: null, saved: message.snapshot };
     }
-    const current: StatusMessage | null = this.currentAt(now);
-    if (current?.equals(message) === true) {
-      return { statusMessage: this, changed: null };
-    }
-    return this.change(message);
+    return { ...this.change(message), saved: message.snapshot };
   }
 
   /** Clears the current message at an instant; without one (none stored, or expired) nothing changes. */
@@ -89,17 +94,17 @@ export class AccountStatusMessage {
     return this.change(null);
   }
 
-  /** Stores the next message with the next generation and its fact. */
+  /** Stores the next message with the next version and its fact. */
   private change(message: StatusMessage | null): StatusMessageChange {
-    const generation: number = this.state.generation + 1;
-    if (!Number.isSafeInteger(generation)) {
-      throw new InvalidStatusMessageError('generation');
+    const version: number = this.state.version + 1;
+    if (!Number.isSafeInteger(version)) {
+      throw new InvalidStatusMessageError('version');
     }
     return {
-      statusMessage: new AccountStatusMessage({ ...this.state, message, generation }),
+      statusMessage: new AccountStatusMessage({ ...this.state, message, version }),
       changed: {
         userId: this.state.userId,
-        generation,
+        version,
         statusMessage: message === null ? null : message.snapshot,
       },
     };

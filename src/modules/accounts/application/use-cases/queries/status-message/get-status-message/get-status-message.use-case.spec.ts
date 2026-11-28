@@ -14,6 +14,7 @@ const CAMILLE_ID: string = '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b30';
 const IN_REVIEW: StatusMessage = StatusMessage.of({
   icon: 'users',
   text: 'En réunion',
+  clearAfter: '1-hour',
   clearsAt: new Date('2026-11-24T10:00:00Z'),
 });
 
@@ -32,7 +33,12 @@ function readerOf(statusMessage: AccountStatusMessage | null, now: Date) {
 describe('GetStatusMessage', () => {
   it('reads the current message in a read-only transaction', async () => {
     const { find, run, useCase } = readerOf(
-      AccountStatusMessage.restore({ userId: CAMILLE_ID, message: IN_REVIEW, generation: 1 }),
+      AccountStatusMessage.restore({
+        userId: CAMILLE_ID,
+        timeZone: 'Europe/Paris',
+        message: IN_REVIEW,
+        version: 4,
+      }),
       new Date('2026-11-24T09:59:59Z'),
     );
 
@@ -40,32 +46,46 @@ describe('GetStatusMessage', () => {
       statusMessage: {
         icon: 'users',
         text: 'En réunion',
+        clearAfter: '1-hour',
         clearsAt: new Date('2026-11-24T10:00:00Z'),
       },
+      version: 4,
     });
     expect(find).toHaveBeenCalledWith(CAMILLE_ID);
     expect(run).toHaveBeenCalledWith(expect.any(Function), { readOnly: true });
   });
 
-  it('answers null from the clearsAt instant on', async () => {
+  it('answers null from the clearsAt instant on, with the same version', async () => {
     const { useCase } = readerOf(
-      AccountStatusMessage.restore({ userId: CAMILLE_ID, message: IN_REVIEW, generation: 1 }),
+      AccountStatusMessage.restore({
+        userId: CAMILLE_ID,
+        timeZone: 'Europe/Paris',
+        message: IN_REVIEW,
+        version: 4,
+      }),
       new Date('2026-11-24T10:00:00Z'),
     );
 
     expect(await useCase.execute({ actorUserId: CAMILLE_ID, userId: CAMILLE_ID })).toEqual({
       statusMessage: null,
+      version: 4,
     });
   });
 
-  it('answers null for an account that never set one', async () => {
+  it('answers null at version 0 for an account that never set one', async () => {
     const { useCase } = readerOf(
-      AccountStatusMessage.restore({ userId: CAMILLE_ID, message: null, generation: 0 }),
+      AccountStatusMessage.restore({
+        userId: CAMILLE_ID,
+        timeZone: 'Europe/Paris',
+        message: null,
+        version: 0,
+      }),
       new Date('2026-11-24T09:00:00Z'),
     );
 
     expect(await useCase.execute({ actorUserId: CAMILLE_ID, userId: CAMILLE_ID })).toEqual({
       statusMessage: null,
+      version: 0,
     });
   });
 

@@ -8,7 +8,8 @@ import type { GetStatusMessageOutput } from './get-status-message.output.js';
 /**
  * Reads the current status message of the actor's own account
  * (`GET /internal/v1/users/{userId}/status-message`): a stored message whose `clearsAt` is at or
- * before now is answered as `null`. Read-only system transaction; appends nothing.
+ * before now is answered as `null`, with the same version, since only writes move it. Read-only
+ * system transaction; appends nothing.
  */
 export class GetStatusMessage {
   // #region Constructor
@@ -27,11 +28,15 @@ export class GetStatusMessage {
    */
   public execute(input: GetStatusMessageInput): Promise<GetStatusMessageOutput> {
     const userId: string = ownAccountId(input);
+    const now: Date = this.now();
     return this.work.run(
       async (store) => {
         const statusMessage: AccountStatusMessage | null = await store.find(userId);
         if (statusMessage === null) throw new AccountRefusal({ reason: 'user-not-found' });
-        return { statusMessage: statusMessage.currentAt(this.now())?.snapshot ?? null };
+        return {
+          statusMessage: statusMessage.currentAt(now)?.snapshot ?? null,
+          version: statusMessage.version,
+        };
       },
       { readOnly: true },
     );

@@ -10,13 +10,17 @@ import { ClearStatusMessage } from './clear-status-message.use-case.js';
 /** The account of Camille Martin, of Atelier Nord. */
 const CAMILLE_ID: string = '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b30';
 
+/** The account of Inès Robert, of the same organization. */
+const INES_ID: string = '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b31';
+
 /** The service clock of the specs. */
 const NOW: Date = new Date('2026-11-24T09:00:00Z');
 
-/** "En réunion" until the end of the Sprint 14 review. */
-const IN_REVIEW: StatusMessage = StatusMessage.of({
+/** "En réunion" until 10:00Z. */
+const IN_A_MEETING: StatusMessage = StatusMessage.of({
   icon: 'users',
   text: 'En réunion',
+  clearAfter: '1-hour',
   clearsAt: new Date('2026-11-24T10:00:00Z'),
 });
 
@@ -33,58 +37,89 @@ function storeWith(statusMessage: AccountStatusMessage | null, now: Date = NOW) 
   return { mocks, useCase: new ClearStatusMessage(work, () => now) };
 }
 
-/** The status message of Camille's account, as stored at a generation. */
-function camille(message: StatusMessage | null, generation: number): AccountStatusMessage {
-  return AccountStatusMessage.restore({ userId: CAMILLE_ID, message, generation });
+/** The status message of Camille's account, in Europe/Paris, at a version. */
+function camille(message: StatusMessage | null, version: number): AccountStatusMessage {
+  return AccountStatusMessage.restore({
+    userId: CAMILLE_ID,
+    timeZone: 'Europe/Paris',
+    message,
+    version,
+  });
 }
 
 describe('ClearStatusMessage', () => {
-  it('clears the current message with the next generation, then appends a null event', async () => {
-    const { mocks, useCase } = storeWith(camille(IN_REVIEW, 3));
+  it('clears the current message with the next version, then appends a null event', async () => {
+    const { mocks, useCase } = storeWith(camille(IN_A_MEETING, 3));
 
-    await useCase.execute({ actorUserId: CAMILLE_ID, userId: CAMILLE_ID });
+    const output = await useCase.execute({
+      actorUserId: CAMILLE_ID,
+      userId: CAMILLE_ID,
+      expectedVersion: 3,
+    });
 
+    expect(output).toEqual({ version: 4 });
     const [, next] = mocks.save.mock.calls[0] as [AccountStatusMessage, AccountStatusMessage];
+    expect(next.version).toBe(4);
     expect(next.stored).toBeNull();
-    expect(next.generation).toBe(4);
     expect(mocks.appendChanged).toHaveBeenCalledWith({
       userId: CAMILLE_ID,
-      generation: 4,
+      version: 4,
       statusMessage: null,
     });
   });
 
-  it('writes and emits nothing without a message', async () => {
-    const { mocks, useCase } = storeWith(camille(null, 4));
+  it('answers the same version without writing or emitting when there is no message', async () => {
+    const { mocks, useCase } = storeWith(camille(null, 0));
 
-    await useCase.execute({ actorUserId: CAMILLE_ID, userId: CAMILLE_ID });
-
+    expect(await useCase.execute({ actorUserId: CAMILLE_ID, userId: CAMILLE_ID })).toEqual({
+      version: 0,
+    });
     expect(mocks.save).not.toHaveBeenCalled();
     expect(mocks.appendChanged).not.toHaveBeenCalled();
   });
 
-  it('writes and emits nothing once the stored message expired', async () => {
-    const { mocks, useCase } = storeWith(camille(IN_REVIEW, 1), new Date('2026-11-24T10:00:00Z'));
+  it('answers the same version without writing or emitting once the message expired', async () => {
+    const { mocks, useCase } = storeWith(
+      camille(IN_A_MEETING, 5),
+      new Date('2026-11-24T10:00:00Z'),
+    );
 
-    await useCase.execute({ actorUserId: CAMILLE_ID, userId: CAMILLE_ID });
-
+    expect(
+      await useCase.execute({ actorUserId: CAMILLE_ID, userId: CAMILLE_ID, expectedVersion: 5 }),
+    ).toEqual({ version: 5 });
     expect(mocks.save).not.toHaveBeenCalled();
     expect(mocks.appendChanged).not.toHaveBeenCalled();
   });
 
-  it('answers user.not-found for another or an unknown account', async () => {
-    const other = storeWith(camille(IN_REVIEW, 1));
-    await expect(
-      other.useCase.execute({
-        actorUserId: '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b31',
-        userId: CAMILLE_ID,
-      }),
-    ).rejects.toEqual(new AccountRefusal({ reason: 'user-not-found' }));
-    expect(other.mocks.lock).not.toHaveBeenCalled();
+  it('refuses another If-Match version with the current one, removing nothing', async () => {
+    const { mocks, useCase } = storeWith(camille(IN_A_MEETING, 3));
 
+    const refused: unknown = await useCase
+      .execute({ actorUserId: CAMILLE_ID, userId: CAMILLE_ID, expectedVersion: 2 })
+      .catch((error: unknown) => error);
+
+    expect((refused as AccountRefusal).refusal).toEqual({
+      reason: 'version-mismatch',
+      version: 3,
+    });
+    expect(mocks.save).not.toHaveBeenCalled();
+    expect(mocks.appendChanged).not.toHaveBeenCalled();
+  });
+
+  it('answers user.not-found for another account and an unknown one', async () => {
+    const other = storeWith(camille(IN_A_MEETING, 1));
     const unknown = storeWith(null);
-    await expect(
-      unknown.useCase.execute({ actorUserId: CAMILLE_ID, userId: CAMILLE_ID }),
-    ).rejects.toEqual(new AccountRefusal({ reason: 'user-not-found' }));
+
+    for (const { useCase, actor } of [
+      { useCase: other.useCase, actor: INES_ID },
+      { useCase: unknown.useCase, actor: CAMILLE_ID },
+    ]) {
+      const refused: unknown = await useCase
+        .execute({ actorUserId: actor, userId: CAMILLE_ID })
+        .catch((error: unknown) => error);
+      expect(refused).toBeInstanceOf(AccountRefusal);
+      expect((refused as AccountRefusal).refusal).toEqual({ reason: 'user-not-found' });
+    }
+    expect(other.mocks.lock).not.toHaveBeenCalled();
   });
 });

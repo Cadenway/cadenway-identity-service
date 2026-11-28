@@ -14,7 +14,7 @@ export interface StatusMessageStore extends StatusMessageEvents {
   find(userId: string): Promise<AccountStatusMessage | null>;
 
   /**
-   * Writes the status message of the locked account with a check on its previous generation. Never
+   * Writes the status message of the locked account with a check on its previous version. Never
    * moves the account version.
    */
   save(previous: AccountStatusMessage, next: AccountStatusMessage): Promise<void>;

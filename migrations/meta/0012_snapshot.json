@@ -1,5 +1,5 @@
 {
-  "id": "088b94a7-ee07-4eb7-b376-1f05dc86274c",
+  "id": "5be20ab5-67d6-4d1b-bc6d-b9962c2f983b",
   "prevId": "86e2504f-0b9a-4c88-810f-d0142fc0376e",
   "version": "7",
   "dialect": "postgresql",
@@ -242,14 +242,20 @@
           "primaryKey": false,
           "notNull": false
         },
+        "status_message_clear_after": {
+          "name": "status_message_clear_after",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "status_message_clears_at": {
           "name": "status_message_clears_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },
-        "status_message_generation": {
-          "name": "status_message_generation",
+        "status_message_version": {
+          "name": "status_message_version",
           "type": "integer",
           "primaryKey": false,
           "notNull": true,
@@ -324,17 +330,21 @@
           "name": "users_deletion_attempt_requires_schedule",
           "value": "\"users\".\"deletion_attempt_id\" is null or \"users\".\"delete_at\" is not null"
         },
-        "users_status_message_generation_check": {
-          "name": "users_status_message_generation_check",
-          "value": "\"users\".\"status_message_generation\" >= 0"
+        "users_status_message_version_check": {
+          "name": "users_status_message_version_check",
+          "value": "\"users\".\"status_message_version\" >= 0"
         },
-        "users_status_message_icon_with_text": {
-          "name": "users_status_message_icon_with_text",
-          "value": "(\"users\".\"status_message_icon\" is null) = (\"users\".\"status_message_text\" is null)"
+        "users_status_message_members_together": {
+          "name": "users_status_message_members_together",
+          "value": "(\"users\".\"status_message_icon\" is null) = (\"users\".\"status_message_text\" is null) and (\"users\".\"status_message_icon\" is null) = (\"users\".\"status_message_clear_after\" is null)"
         },
-        "users_status_message_clears_at_requires_text": {
-          "name": "users_status_message_clears_at_requires_text",
-          "value": "\"users\".\"status_message_clears_at\" is null or \"users\".\"status_message_text\" is not null"
+        "users_status_message_clear_after_check": {
+          "name": "users_status_message_clear_after_check",
+          "value": "\"users\".\"status_message_clear_after\" is null or \"users\".\"status_message_clear_after\" in ('30-minutes', '1-hour', '4-hours', 'today', 'never')"
+        },
+        "users_status_message_clears_at_check": {
+          "name": "users_status_message_clears_at_check",
+          "value": "case when \"users\".\"status_message_clear_after\" is null then \"users\".\"status_message_clears_at\" is null else (\"users\".\"status_message_clear_after\" = 'never') = (\"users\".\"status_message_clears_at\" is null) end"
         }
       },
       "isRLSEnabled": false

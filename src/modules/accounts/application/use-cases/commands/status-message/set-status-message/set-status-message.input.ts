@@ -1,3 +1,4 @@
+import type { StatusMessageClearAfter } from '../../../../../domain/value-objects/status-message/status-message-clear-after.value-object.js';
 import type { StatusMessageOwner } from '../../../../models/status-message/status-message-owner.model.js';
 
 /** The whole status message the actor saves on its own account, validated by the contract. */
@@ -9,7 +10,10 @@ export interface SetStatusMessageInput extends StatusMessageOwner {
   /** Text as sent, trimmed before it is stored. */
   readonly text: string;
 
-  /** Instant from which the message no longer exists, or `null` for "Jamais". */
-  readonly clearsAt: Date | null;
+  /** The "Effacer après" choice, from which the service computes `clearsAt`. */
+  readonly clearAfter: StatusMessageClearAfter;
+
+  /** The status message version of `If-Match`, or `undefined` without one (last write wins). */
+  readonly expectedVersion?: number;
   // #endregion
 }

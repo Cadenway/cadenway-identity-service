@@ -24,7 +24,8 @@ Who the person is and how they prove it, before and after a session exists:
   of the sign-ins, answered with the app, a backup code or a key; the re-authentication with a code
   of the app; and the disabling, refused while the policy of an organization requires it;
 - the personal status message of the account (Compte › Profil, "Message de statut"): a pictogram, a
-  one-line text and when it is cleared, read, saved and cleared by its owner.
+  one-line text, the "Effacer après" choice and the `clearsAt` computed from it, with its own
+  version, read, saved and cleared by its owner.
 
 It does not own sessions: a successful sign-in opens one through the sessions module, which owns
 them, their introspection, their list, their revocation and their recent authentication, the
@@ -87,12 +88,14 @@ Created by `migrations/0001_accounts_and_sessions.sql`; `users.sign_up_count` by
 them; `users.password_changed_at` (backfilled from the credential), `users.delete_at`,
 `users.deletion_checked_at` (with a partial index on `delete_at`), `password_reset_links`,
 `password_reset_requests` and `email_changes` by `migrations/0004_account_security.sql`.
-`users.status_message_icon`, `users.status_message_text`, `users.status_message_clears_at` (all
-nullable) and `users.status_message_generation` (default 0) come from
-`migrations/0012_status_message.sql`, expand only and without a backfill: its three checks (the
-pictogram and the text together, a `clears_at` only with a text, a nonnegative generation) are added
-`NOT VALID`, like those of 0010, so the migration takes the lock of `users` briefly without scanning
-it; every existing row holds them, and new and updated rows are checked. Rolling back to the
+`users.status_message_icon`, `users.status_message_text`, `users.status_message_clear_after`,
+`users.status_message_clears_at` (all nullable) and `users.status_message_version` (default 0) come
+from `migrations/0012_status_message.sql`, expand only and without a backfill: its four checks (the
+pictogram, the text and the choice together, the choice among the five of
+`StatusMessageClearAfter`, `clears_at` set exactly when the choice is not `never`, a nonnegative
+version) are added `NOT VALID`, like those of 0010, so the migration takes the lock of `users`
+briefly without scanning it; every existing row holds them, and new and updated rows are checked. A
+choice added to the contract later needs a migration that replaces the check. Rolling back to the
 previous image leaves the columns unread and unwritten.
 The six tables of two-step verification come from `migrations/0005_two_step_verification.sql`, which
 only creates them (expand only): `two_step_verifications` holds the sealed secret of the app
@@ -195,6 +198,9 @@ where applicable, then uses the ordinary session and two-step policies.
 | `POST /internal/v1/sessions/{sessionId}/reauthentication`       | `user`      | 200                          | 400, 403 `auth.reauthentication-required`, 404 `session.not-found`, 409 `auth.two-step-not-enabled`, 422 `auth.password-incorrect`, `auth.two-step-code-invalid`, 429 `auth.account-locked`, `auth.two-step-locked` |
 | `GET /internal/v1/users/{userId}`                               | `user`      | 200, `ETag`                  | 400, 404 `user.not-found`                                                                                                                                                                                           |
 | `PATCH /internal/v1/users/{userId}`                             | `user`      | 200, `ETag`                  | 400, 404 `user.not-found`, 412 `request.version-mismatch`                                                                                                                                                           |
+| `GET /internal/v1/users/{userId}/status-message`                | `user`      | 200, `ETag`                  | 400, 404 `user.not-found`                                                                                                                                                                                           |
+| `PUT /internal/v1/users/{userId}/status-message`                | `user`      | 200, `ETag`                  | 400, 404 `user.not-found`, 412 `request.version-mismatch`                                                                                                                                                           |
+| `DELETE /internal/v1/users/{userId}/status-message`             | `user`      | 204, `ETag`                  | 400, 404 `user.not-found`, 412 `request.version-mismatch`                                                                                                                                                           |
 | `PUT /internal/v1/users/{userId}/password`                      | `user`      | 200, `ETag`                  | 400, 403 `auth.reauthentication-required`, 404 `user.not-found`, `session.not-found`, 422 password rules or `auth.password-incorrect`, 429 `auth.account-locked`                                                    |
 | `POST /internal/v1/users/{userId}/email-change`                 | `user`      | 202                          | 400, 403 `auth.reauthentication-required`, 404, 409 `auth.email-taken`, 422 `auth.email-unchanged`, 429 `auth.code-throttled`                                                                                       |
 | `POST /internal/v1/users/{userId}/email-change/confirmation`    | `user`      | 200, `ETag`                  | 400, 404, 409 `auth.email-taken`, 422 `auth.code-invalid`, `auth.code-expired`                                                                                                                                      |
@@ -237,6 +243,16 @@ with a reservation location. The writes return 204 and the account ETag. The res
 account's opaque reference, the gateway first establishes current member visibility and supplies
 the verified organization. Avatar responses are private.
 
+The status message routes (`@cadenway/contracts` 0.48.0) are account-scoped: issuer `api-gateway`,
+actor `user` whose id is `userId`, any organization claim ignored. `GET` and `PUT` answer
+`CurrentStatusMessage` (`statusMessage`, `null` when there is none or it expired, and `version`,
+the status message version, `0` before the first change); the three answer that version as `ETag`
+(`"<version>"`), the `204` of `DELETE` the version after the clear. `PUT` takes `StatusMessageInput`
+(`icon`, `text`, `clearAfter`, every member required, no other); its `clearsAt` is computed by the
+service. `PUT` and `DELETE` take an optional `If-Match` of one quoted version: another value answers
+`400 request.invalid` (issue on `If-Match`), another version `412 request.version-mismatch` with
+`details.version`.
+
 ## Events emitted
 
 All appended to the outbox in the transaction of the use case, in a system transaction, with
@@ -249,6 +265,7 @@ All appended to the outbox in the transaction of the use case, in a system trans
 | `user.profile-updated.v1`               | A profile patch changed something                                                                              | The user                                 |
 | `user.avatar-changed.v1`                | The account adopts, replaces or clears its opaque avatar reference                                             | The user                                 |
 | `user.avatar-upload-abandoned.v1`       | The bounded expiry worker commits a terminal unused upload decision                                            | `system`, identity-service               |
+| `user.status-message-changed.v1`        | A save or a clear changed the current status message                                                           | The user                                 |
 | `user.password-changed.v1`              | A change (`method: change`) or a reset (`method: reset`) of the password                                       | The user                                 |
 | `user.email-changed.v1`                 | The code of a change of address is accepted                                                                    | The user                                 |
 | `user.deletion-scheduled.v1`            | The deletion of the account is scheduled                                                                       | The user                                 |
@@ -269,6 +286,11 @@ orders reference changes independently of the account version. Each expiry occur
 up to 100 candidates and rechecks each reservation under its account lock before appending a
 terminal fact in the same transaction. The account deletion fact lets Storage retire all of
 the deleted account's reservations and images.
+
+`user.status-message-changed.v1` carries the whole message after the change (`icon`, `text`,
+`clearAfter`, `clearsAt` in UTC with `Z`), or `statusMessage: null` once cleared, and the status
+message version after it, the one the routes answer. A save equal to the current message, a clear
+without a current message and an expiry append nothing.
 
 `user.two-step-verification-changed.v1` is appended once per change, with the next version of the
 account and its `change` (`enabled`, `disabled`, `authenticator-app-replaced`,
@@ -424,14 +446,17 @@ None.
   answers `204` without a change.
 - The status message belongs to the account, never to an organization: only its owner reads, saves
   or clears it, another or an unknown id answers `user.not-found`, and an organization of the
-  request is ignored. A save names the whole message (pictogram, text, `clearsAt` or `null`); the
-  text is stored trimmed, 1 to 80 characters on one line. A `clearsAt` not later than the clock of
-  the service when it handles the save answers `status-message.clears-at-passed`. From its
-  `clearsAt` on, a stored message no longer exists for any operation; nothing runs or is emitted at
-  that instant. A save equal to the current message (same pictogram, trimmed text and `clearsAt`
-  instant) and a clearing without a current message change nothing. Each actual change takes the
-  next status message generation, starting at 1, and never moves the account `version`. Last write
-  wins: no `If-Match`.
+  request is ignored. A save names the whole message (pictogram, text, `clearAfter`); the text is
+  stored trimmed, 1 to 80 UTF-16 code units on one line. `clearsAt` is computed with the service
+  clock read once for the request: 30 minutes, 1 hour or 4 hours of elapsed time after the save,
+  the start of the next calendar day in the `timeZone` of the profile for `today` (local midnight,
+  or the end of a gap that skips it), `null` for `never`. From its `clearsAt` on, a stored message
+  no longer exists for any operation and reads as `null`; nothing runs, moves or is emitted at that
+  instant. `If-Match` is checked against the stored status message version under the account lock
+  before anything else, so a version read before an expiry still matches. A save equal to the
+  current message (same pictogram, trimmed text, `clearAfter` and computed `clearsAt`) and a clear
+  without a current message change nothing and answer the same version. Each actual change takes
+  the next status message version, starting from 0, and never moves the account `version`.
 - Never logged, never stored in clear by this module: a password, a code, a token, a reset link, the
   pepper, the secret of an app, a backup code, a WebAuthn answer or the token of a challenge or of a
   trusted device.
@@ -520,10 +545,10 @@ the sessions, api-tokens and memberships modules join the transaction of the use
   revocation of the sessions and of the tokens, the dropped change of address and the events commit
   together.
 - Status message: the read runs in a read-only system transaction. A save or a clearing locks the
-  account row (`for update`, the account lock every write takes), compares with the current message
-  at the clock read once for the request and, for an actual change only, writes the status columns
-  and `updated_at`, fenced on the previous generation, and appends its event together, in one
-  system transaction of `SystemStatusMessageUnitOfWork`.
+  account row (`for update`, the account lock every write takes), checks `If-Match`, compares with
+  the current message at the clock read once for the request and, for an actual change only, writes
+  the status columns and `updated_at`, fenced on the previous status message version, and appends
+  its event together, in one system transaction of `SystemStatusMessageUnitOfWork`.
 - Completion of the deletion: the sweep (`EnqueueDueAccountDeletions`, job `account.deletion-sweep`,
   every 10 minutes in UTC) claims the due accounts with `for update skip locked` and enqueues one
   `account.delete` job per account through the connection of its transaction. The occurrence key
@@ -655,14 +680,22 @@ the sessions, api-tokens and memberships modules join the transaction of the use
 - The status message is a per-account singleton kept in columns of `users`, as the avatar
   reference is (`avatar_id`, `avatar_generation`), rather than in a separate `user_status_messages`
   table: the row lock of the account already serializes its writers, the read is one primary-key
-  lookup, and the message is erased with the account. Its generation is apart from `version`
-  because the Profil form saves the profile with `If-Match` beside the status message; it orders
-  `user.status-message-changed.v1` as `avatar_generation` orders `user.avatar-changed.v1`. Expiry
-  is computed at read and write time rather than by a job, so nothing is emitted when a message
-  expires: a client hides it at `clearsAt`. The pictogram is kept as an opaque kebab-case name: the
-  contract validator restricts the saved one to `StatusMessageIcon` and returns it as the
-  extensible `StatusMessageIconValue`, and this service has no behavior per pictogram, so the
-  domain and the table carry no enumeration of their own.
+  lookup, and the message is erased with the account. Its version (`status_message_version`) is
+  apart from `version` because the Profil form saves the profile with `If-Match` beside the status
+  message; it is the `ETag` of its routes and orders `user.status-message-changed.v1`. Expiry is
+  computed at read and write time rather than by a job, so nothing is emitted when a message
+  expires: a client hides it at `clearsAt`. `clearAfter` is stored with `clearsAt` so that the
+  dialog selects the choice again and an identical save is recognized. The start of the next day is
+  found by bisection over the local date given by `Intl` and the time zone database of the runtime,
+  which also covers a change of offset at midnight and a skipped date. The pictogram is kept as an
+  opaque kebab-case name: the contract validator restricts the saved one to `StatusMessageIcon` and
+  returns it as the extensible `StatusMessageIconValue`, and this service has no behavior per
+  pictogram, so the domain and the table carry no enumeration of it.
+- `tests/status-message.int-spec.ts` proves, on real PostgreSQL and NATS, the three routes with
+  their `ETag`, `If-Match` and `412`, the computed `clearsAt`, the identical save, the expiry read
+  as `null` at the same version without an event, the payload of `user.status-message-changed.v1`
+  validated by the contract, the checks of 0012, the rollback of a failed change and the
+  publication.
 - `tests/two-step-verification.int-spec.ts` proves, on real PostgreSQL and NATS, the setup and its
   confirmation, a sign-in answering 202 then 200 with a code of the app, a backup code working
   once, a trusted device skipping the challenge and forgotten after a change of the password, a

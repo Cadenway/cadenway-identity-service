@@ -21,6 +21,7 @@ import { passwordHasherProvider } from './composition/providers/adapters/account
 import { resetLinkSecretsProvider } from './composition/providers/adapters/accounts/reset-link-secrets.provider.js';
 import { sessionOpenerProvider } from './composition/providers/adapters/accounts/session-opener.provider.js';
 import { avatarProviders } from './composition/providers/adapters/avatar/avatar.provider.js';
+import { statusMessageProviders } from './composition/providers/adapters/status-message/status-message.provider.js';
 import { federationExpirySweepHandlerProvider } from './composition/providers/adapters/federated-sign-in/federation-expiry-sweep-handler.provider.js';
 import { authenticatorAppSecretsProvider } from './composition/providers/adapters/two-step/authenticator-app-secrets.provider.js';
 import { backupCodeSecretsProvider } from './composition/providers/adapters/two-step/backup-code-secrets.provider.js';
@@ -76,6 +77,7 @@ import { ReauthenticationController } from './presentation/http/controllers/auth
 import { SignInChallengeController } from './presentation/http/controllers/authentication/sign-in-challenge.controller.js';
 import { AvatarsController } from './presentation/http/controllers/avatar/avatars.controller.js';
 import { PasswordResetController } from './presentation/http/controllers/password-reset/password-reset.controller.js';
+import { StatusMessageController } from './presentation/http/controllers/status-message/status-message.controller.js';
 import { TwoStepVerificationController } from './presentation/http/controllers/two-step/two-step-verification.controller.js';
 
 /**
@@ -107,6 +109,7 @@ import { TwoStepVerificationController } from './presentation/http/controllers/t
     NotificationRecipientController,
     VerifiedEmailController,
     AvatarsController,
+    StatusMessageController,
     AccountSecurityController,
     TwoStepVerificationController,
   ],
@@ -114,6 +117,7 @@ import { TwoStepVerificationController } from './presentation/http/controllers/t
     accountsUnitOfWorkProvider,
     authenticationCounterSweepProvider,
     ...avatarProviders,
+    ...statusMessageProviders,
     passwordHasherProvider,
     oneTimeCodeSecretsProvider,
     compromisedPasswordsProvider,

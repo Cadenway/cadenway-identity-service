@@ -9,10 +9,12 @@ import users from '../../schemas/accounts/user.schema.js';
 /** The columns of `users` read for a status message, by the primary key. */
 const statusColumns = {
   id: users.id,
+  timeZone: users.timeZone,
   statusMessageIcon: users.statusMessageIcon,
   statusMessageText: users.statusMessageText,
+  statusMessageClearAfter: users.statusMessageClearAfter,
   statusMessageClearsAt: users.statusMessageClearsAt,
-  statusMessageGeneration: users.statusMessageGeneration,
+  statusMessageVersion: users.statusMessageVersion,
 };
 
 /**
@@ -48,10 +50,10 @@ export class DrizzleStatusMessageRepository {
   }
 
   /**
-   * Writes the status columns and `updated_at` of the locked account, fenced on its previous
-   * generation; `version` stays as it is.
+   * Writes the status columns and `updated_at` of the locked account, fenced on its previous status
+   * message version; `version` stays as it is.
    *
-   * @throws {Error} When the account or its generation changed since it was locked.
+   * @throws {Error} When the account or its status message version changed since it was locked.
    */
   public async save(previous: AccountStatusMessage, next: AccountStatusMessage): Promise<void> {
     if (previous.userId !== next.userId) throw new Error('The status message account changed.');
@@ -61,13 +63,12 @@ export class DrizzleStatusMessageRepository {
       .set({
         statusMessageIcon: message?.icon ?? null,
         statusMessageText: message?.text ?? null,
+        statusMessageClearAfter: message?.clearAfter ?? null,
         statusMessageClearsAt: message?.clearsAt ?? null,
-        statusMessageGeneration: next.generation,
+        statusMessageVersion: next.version,
         updatedAt: sql`now()`,
       })
-      .where(
-        and(eq(users.id, previous.userId), eq(users.statusMessageGeneration, previous.generation)),
-      )
+      .where(and(eq(users.id, previous.userId), eq(users.statusMessageVersion, previous.version)))
       .returning({ id: users.id });
     if (rows.length !== 1) throw new Error('The status message changed since it was locked.');
   }
