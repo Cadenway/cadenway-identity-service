@@ -84,7 +84,10 @@ function offsetChangeAfter(
  *
  * The span is cut into segments of constant offset. Within one, the wall clock only moves forward,
  * so its first instant with a later date is its local midnight or its own start; the first
- * segment that holds one gives the answer. It relies on the time zone database of the runtime only.
+ * segment that holds one gives the answer. The offsets are probed only up to that candidate, and
+ * the candidate is computed again when the offset changes at or before it, so an ordinary day
+ * samples the hours until its midnight, never the whole span, which matters under the account
+ * lock. It relies on the time zone database of the runtime only.
  *
  * @throws {RangeError} When the runtime does not know the time zone; the profile only stores ones
  * it knows.
@@ -108,9 +111,11 @@ export function startOfNextDayIn(instant: Date, timeZone: string): Date {
   const nextMidnightWall: number = (Math.floor((from + offset) / DAY_MS) + 1) * DAY_MS;
   let segmentStart: number = from;
   while (segmentStart < limit) {
-    const segmentEnd: number = offsetChangeAfter(format, segmentStart, offset, limit);
     const candidate: number = Math.max(segmentStart, nextMidnightWall - offset);
-    if (candidate > from && candidate < segmentEnd) return new Date(candidate);
+    if (candidate >= limit) break;
+    // Only the offsets up to the candidate matter: without a change by then, it is the answer.
+    const segmentEnd: number = offsetChangeAfter(format, segmentStart, offset, candidate + 1);
+    if (segmentEnd > candidate) return new Date(candidate);
     segmentStart = segmentEnd;
     offset = offsetAt(format, segmentStart);
   }

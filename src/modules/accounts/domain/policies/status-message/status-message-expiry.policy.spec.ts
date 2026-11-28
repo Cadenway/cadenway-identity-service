@@ -1,5 +1,5 @@
 import { fc, test } from '@fast-check/vitest';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { clearsAtOf, startOfNextDayIn } from './status-message-expiry.policy.js';
 
@@ -120,6 +120,19 @@ describe('startOfNextDayIn', () => {
     expect(startOfNextDayIn(new Date('2011-12-29T22:00:00Z'), 'Pacific/Apia').toISOString()).toBe(
       '2011-12-30T10:00:00.000Z',
     );
+  });
+
+  it('probes the offsets of an ordinary day only up to its midnight', () => {
+    const formatToParts = vi.spyOn(Intl.DateTimeFormat.prototype, 'formatToParts');
+    try {
+      // 14 hours before midnight in Paris: one probe per hour and one at the candidate.
+      expect(startOfNextDayIn(SAVED_AT, 'Europe/Paris').toISOString()).toBe(
+        '2026-11-24T23:00:00.000Z',
+      );
+      expect(formatToParts.mock.calls.length).toBeLessThanOrEqual(17);
+    } finally {
+      formatToParts.mockRestore();
+    }
   });
 
   it('refuses a time zone the runtime does not know', () => {
