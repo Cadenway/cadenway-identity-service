@@ -45,6 +45,9 @@ const camilleId = '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b30';
 /** Inès Robert, of Atelier Nord, in America/Montreal. */
 const inesId = '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b31';
 
+/** Hugo Dupont (HD), of Atelier Nord, whose messages never clear. */
+const hugoId = '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b32';
+
 /** Atelier Nord, the organization a token may name and the route ignores. */
 const atelierNordId = '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c0001';
 
@@ -260,8 +263,9 @@ describe('identity-service status message', () => {
     await migrator.query(
       `insert into users (id, email, name, email_verified_at, version, time_zone)
        values ($1, 'camille.martin@ateliernord.fr', 'Camille Martin', now(), 2, 'Europe/Paris'),
-              ($2, 'ines.robert@ateliernord.fr', 'Inès Robert', now(), 2, 'America/Montreal')`,
-      [camilleId, inesId],
+              ($2, 'ines.robert@ateliernord.fr', 'Inès Robert', now(), 2, 'America/Montreal'),
+              ($3, 'hugo.dupont@ateliernord.fr', 'Hugo Dupont', now(), 2, 'Europe/Paris')`,
+      [camilleId, inesId, hugoId],
     );
 
     vi.stubEnv('PORT', '3010');
@@ -392,20 +396,32 @@ describe('identity-service status message', () => {
   });
 
   it('answers an identical save with the same version and appends nothing', async () => {
+    // A message that never clears, so that both saves compute the same clearsAt whatever the clock.
+    const first = await call('put', hugoId, {
+      body: { icon: 'headphones', text: 'Concentration', clearAfter: 'never' },
+      ifMatch: '"0"',
+    });
     const before = await statusEvents();
-    const response = await call('put', camilleId, {
-      body: { icon: 'house', text: ' Télétravail  ', clearAfter: 'today' },
-      ifMatch: '"2"',
+    const response = await call('put', hugoId, {
+      body: { icon: 'headphones', text: ' Concentration  ', clearAfter: 'never' },
+      ifMatch: '"1"',
     });
 
+    expect(first.status).toBe(200);
+    expect(first.headers.etag).toBe('"1"');
     expect(response.status).toBe(200);
-    expect(response.headers.etag).toBe('"2"');
-    expect(SetStatusMessageInternalResponse.parse(response.body)).toMatchObject({
-      statusMessage: { icon: 'house', text: 'Télétravail', clearAfter: 'today' },
-      version: 2,
+    expect(response.headers.etag).toBe('"1"');
+    expect(SetStatusMessageInternalResponse.parse(response.body)).toEqual({
+      statusMessage: {
+        icon: 'headphones',
+        text: 'Concentration',
+        clearAfter: 'never',
+        clearsAt: null,
+      },
+      version: 1,
     });
     expect(await statusEvents()).toEqual(before);
-    expect(await versionsOf(camilleId)).toEqual({ version: 2, status_message_version: 2 });
+    expect(await versionsOf(hugoId)).toEqual({ version: 2, status_message_version: 1 });
   });
 
   it('refuses a stale If-Match with the current version, changing and appending nothing', async () => {

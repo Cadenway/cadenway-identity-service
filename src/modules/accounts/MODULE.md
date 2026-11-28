@@ -256,7 +256,9 @@ answers `400 request.invalid` (issue on `If-Match`); a version that is not the s
 as a decimal string so that one beyond the safe integers is just another version, answers
 `412 request.version-mismatch` with `details.version`. `GET` drops `If-None-Match` and
 `If-Modified-Since` and always answers a full `200`: an expiry keeps the version, so a `304` would
-keep an expired message in the caller.
+keep an expired message in the caller. `GET` and `PUT` read the clock again once their transaction
+ended and answer a message whose `clearsAt` passed in between as `null`, with the same version and
+`ETag`.
 
 ## Events emitted
 

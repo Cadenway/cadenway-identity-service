@@ -145,7 +145,7 @@ describe('SetStatusMessage', () => {
     });
 
     expect(output.version).toBe(8);
-    expect(output.statusMessage.clearsAt).toEqual(new Date('2026-11-24T09:30:00Z'));
+    expect(output.statusMessage?.clearsAt).toEqual(new Date('2026-11-24T09:30:00Z'));
     expect(mocks.appendChanged).toHaveBeenCalledOnce();
   });
 
@@ -230,14 +230,14 @@ describe('SetStatusMessage', () => {
       clearAfter: 'today',
     });
 
-    expect(output.statusMessage.clearsAt).toEqual(new Date('2026-11-25T23:00:00Z'));
-    expect(now).toHaveBeenCalledOnce();
+    expect(output.statusMessage?.clearsAt).toEqual(new Date('2026-11-25T23:00:00Z'));
+    expect(now).toHaveBeenCalledTimes(2);
     expect(now.mock.invocationCallOrder[0]).toBeGreaterThan(
       mocks.lock.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
     );
   });
 
-  it('reads the clock once per transaction attempt', async () => {
+  it('reads the clock once per transaction attempt, and once more for the answer', async () => {
     const now = vi.fn((): Date => NOW);
     const store = {
       lock: vi.fn().mockResolvedValue(camille(null, 0)),
@@ -260,6 +260,44 @@ describe('SetStatusMessage', () => {
       clearAfter: 'never',
     });
 
-    expect(now).toHaveBeenCalledTimes(2);
+    expect(now).toHaveBeenCalledTimes(3);
+  });
+
+  it('answers null with the version of the save when clearsAt passes before the answer', async () => {
+    let clock: Date = new Date('2026-11-24T22:59:59.500Z');
+    const mocks = {
+      lock: vi.fn().mockResolvedValue(camille(null, 0)),
+      find: vi.fn(),
+      save: vi.fn().mockResolvedValue(undefined),
+      appendChanged: vi.fn().mockResolvedValue(undefined),
+    };
+    const store = mocks as unknown as StatusMessageStore;
+    const work: StatusMessageUnitOfWork = {
+      run: async (operation) => {
+        const result = await operation(store);
+        clock = new Date('2026-11-24T23:00:00.500Z');
+        return result;
+      },
+    };
+
+    const output = await new SetStatusMessage(work, () => clock).execute({
+      actorUserId: CAMILLE_ID,
+      userId: CAMILLE_ID,
+      icon: 'house',
+      text: 'Télétravail',
+      clearAfter: 'today',
+    });
+
+    expect(output).toEqual({ statusMessage: null, version: 1 });
+    expect(mocks.appendChanged).toHaveBeenCalledWith({
+      userId: CAMILLE_ID,
+      version: 1,
+      statusMessage: {
+        icon: 'house',
+        text: 'Télétravail',
+        clearAfter: 'today',
+        clearsAt: new Date('2026-11-24T23:00:00Z'),
+      },
+    });
   });
 });

@@ -89,13 +89,41 @@ describe('GetStatusMessage', () => {
     });
   });
 
-  it('answers user.not-found for another account without reading it', () => {
+  it('answers user.not-found for another account without reading it', async () => {
     const { find, useCase } = readerOf(null, new Date('2026-11-24T09:00:00Z'));
 
-    expect(() =>
+    await expect(
       useCase.execute({ actorUserId: '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b31', userId: CAMILLE_ID }),
-    ).toThrow(AccountRefusal);
+    ).rejects.toThrow(AccountRefusal);
     expect(find).not.toHaveBeenCalled();
+  });
+
+  it('answers null with the same version when clearsAt passes before the answer', async () => {
+    let clock: Date = new Date('2026-11-24T09:59:59.500Z');
+    const store = {
+      find: vi.fn().mockResolvedValue(
+        AccountStatusMessage.restore({
+          userId: CAMILLE_ID,
+          timeZone: 'Europe/Paris',
+          message: IN_REVIEW,
+          version: 4,
+        }),
+      ),
+    } as unknown as StatusMessageStore;
+    const work: StatusMessageUnitOfWork = {
+      run: async (operation) => {
+        const result = await operation(store);
+        clock = new Date('2026-11-24T10:00:00.500Z');
+        return result;
+      },
+    };
+
+    expect(
+      await new GetStatusMessage(work, () => clock).execute({
+        actorUserId: CAMILLE_ID,
+        userId: CAMILLE_ID,
+      }),
+    ).toEqual({ statusMessage: null, version: 4 });
   });
 
   it('answers user.not-found for an unknown account', async () => {

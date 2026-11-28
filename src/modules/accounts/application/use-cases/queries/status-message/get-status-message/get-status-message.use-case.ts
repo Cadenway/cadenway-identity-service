@@ -22,23 +22,25 @@ export class GetStatusMessage {
 
   // #region Methods
   /**
-   * Runs the read.
+   * Runs the read. The clock is read once the read-only transaction ended, for the answer, so a
+   * message whose `clearsAt` passed while it ran is answered as `null`, with the same version.
    *
    * @throws {AccountRefusal} `user-not-found` for another or an unknown account.
    */
-  public execute(input: GetStatusMessageInput): Promise<GetStatusMessageOutput> {
+  public async execute(input: GetStatusMessageInput): Promise<GetStatusMessageOutput> {
     const userId: string = ownAccountId(input);
-    return this.work.run(
+    const statusMessage: AccountStatusMessage = await this.work.run(
       async (store) => {
-        const statusMessage: AccountStatusMessage | null = await store.find(userId);
-        if (statusMessage === null) throw new AccountRefusal({ reason: 'user-not-found' });
-        return {
-          statusMessage: statusMessage.currentAt(this.now())?.snapshot ?? null,
-          version: statusMessage.version,
-        };
+        const found: AccountStatusMessage | null = await store.find(userId);
+        if (found === null) throw new AccountRefusal({ reason: 'user-not-found' });
+        return found;
       },
       { readOnly: true },
     );
+    return {
+      statusMessage: statusMessage.currentAt(this.now())?.snapshot ?? null,
+      version: statusMessage.version,
+    };
   }
   // #endregion
 }

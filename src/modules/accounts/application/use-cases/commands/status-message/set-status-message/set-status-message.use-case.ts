@@ -27,13 +27,16 @@ export class SetStatusMessage {
   /**
    * Runs the save. The clock is read once per transaction attempt, after the account row is locked
    * and `If-Match` checked: a save that waited for the lock across local midnight computes `today`
-   * from the day it is actually saved on, never a `clearsAt` already passed.
+   * from the day it is actually saved on, never a `clearsAt` already passed. It is read again once
+   * the transaction committed, for the answer: a message whose `clearsAt` passed in between (a
+   * `today` saved a second before local midnight, a slow commit) is answered as `null`, with the
+   * version of the save.
    *
    * @throws {AccountRefusal} `user-not-found` for another or an unknown account; `version-mismatch`
    * when `expectedVersion` is not the current version, before anything is written.
    */
-  public execute(input: SetStatusMessageInput): Promise<SetStatusMessageOutput> {
-    return this.work.run(async (store) => {
+  public async execute(input: SetStatusMessageInput): Promise<SetStatusMessageOutput> {
+    const saved: AccountStatusMessage = await this.work.run(async (store) => {
       const current: AccountStatusMessage = await lockStatusMessageOwner(
         store,
         input,
@@ -48,8 +51,12 @@ export class SetStatusMessage {
         await store.save(current, save.statusMessage);
         await store.appendChanged(save.changed);
       }
-      return { statusMessage: save.saved, version: save.statusMessage.version };
+      return save.statusMessage;
     });
+    return {
+      statusMessage: saved.currentAt(this.now())?.snapshot ?? null,
+      version: saved.version,
+    };
   }
   // #endregion
 }
