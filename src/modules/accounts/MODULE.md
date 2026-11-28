@@ -249,9 +249,14 @@ actor `user` whose id is `userId`, any organization claim ignored. `GET` and `PU
 the status message version, `0` before the first change); the three answer that version as `ETag`
 (`"<version>"`), the `204` of `DELETE` the version after the clear. `PUT` takes `StatusMessageInput`
 (`icon`, `text`, `clearAfter`, every member required, no other); its `clearsAt` is computed by the
-service. `PUT` and `DELETE` take an optional `If-Match` of one quoted version: another value answers
-`400 request.invalid` (issue on `If-Match`), another version `412 request.version-mismatch` with
-`details.version`.
+service. A `text` with an unpaired UTF-16 surrogate, which the generated validator accepts but
+PostgreSQL cannot store, answers `400 request.invalid` with an issue on `text` before any
+transaction. `PUT` and `DELETE` take an optional `If-Match` of one quoted version: another value
+answers `400 request.invalid` (issue on `If-Match`); a version that is not the stored one, compared
+as a decimal string so that one beyond the safe integers is just another version, answers
+`412 request.version-mismatch` with `details.version`. `GET` drops `If-None-Match` and
+`If-Modified-Since` and always answers a full `200`: an expiry keeps the version, so a `304` would
+keep an expired message in the caller.
 
 ## Events emitted
 
@@ -447,8 +452,10 @@ None.
 - The status message belongs to the account, never to an organization: only its owner reads, saves
   or clears it, another or an unknown id answers `user.not-found`, and an organization of the
   request is ignored. A save names the whole message (pictogram, text, `clearAfter`); the text is
-  stored trimmed, 1 to 80 UTF-16 code units on one line. `clearsAt` is computed with the service
-  clock read once for the request: 30 minutes, 1 hour or 4 hours of elapsed time after the save,
+  stored trimmed, 1 to 80 UTF-16 code units of well-formed UTF-16 on one line. `clearsAt` is
+  computed with the service clock, read once per transaction attempt after the account lock and
+  the `If-Match` check, so a write that waited for the lock across local midnight or an expiry
+  sees the instant it is actually applied at: 30 minutes, 1 hour or 4 hours of elapsed time after the save,
   the start of the next calendar day in the `timeZone` of the profile for `today` (local midnight,
   or the end of a gap that skips it), `null` for `never`. From its `clearsAt` on, a stored message
   no longer exists for any operation and reads as `null`; nothing runs, moves or is emitted at that
@@ -545,8 +552,8 @@ the sessions, api-tokens and memberships modules join the transaction of the use
   revocation of the sessions and of the tokens, the dropped change of address and the events commit
   together.
 - Status message: the read runs in a read-only system transaction. A save or a clearing locks the
-  account row (`for update`, the account lock every write takes), checks `If-Match`, compares with
-  the current message at the clock read once for the request and, for an actual change only, writes
+  account row (`for update`, the account lock every write takes), checks `If-Match`, reads the
+  clock, compares with the current message at that instant and, for an actual change only, writes
   the status columns and `updated_at`, fenced on the previous status message version, and appends
   its event together, in one system transaction of `SystemStatusMessageUnitOfWork`.
 - Completion of the deletion: the sweep (`EnqueueDueAccountDeletions`, job `account.deletion-sweep`,

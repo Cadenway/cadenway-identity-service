@@ -28,13 +28,12 @@ export class GetStatusMessage {
    */
   public execute(input: GetStatusMessageInput): Promise<GetStatusMessageOutput> {
     const userId: string = ownAccountId(input);
-    const now: Date = this.now();
     return this.work.run(
       async (store) => {
         const statusMessage: AccountStatusMessage | null = await store.find(userId);
         if (statusMessage === null) throw new AccountRefusal({ reason: 'user-not-found' });
         return {
-          statusMessage: statusMessage.currentAt(now)?.snapshot ?? null,
+          statusMessage: statusMessage.currentAt(this.now())?.snapshot ?? null,
           version: statusMessage.version,
         };
       },

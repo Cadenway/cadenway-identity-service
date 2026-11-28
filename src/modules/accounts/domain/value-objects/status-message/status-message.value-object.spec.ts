@@ -77,6 +77,8 @@ describe('StatusMessage', () => {
     ['a C1 control', `En${String.fromCharCode(0x85)}réunion`],
     ['a line separator', `En${String.fromCharCode(0x2028)}réunion`],
     ['a bidirectional control', `En${String.fromCharCode(0x202e)}réunion`],
+    ['an unpaired high surrogate', `En réunion${String.fromCharCode(0xd83d)}`],
+    ['an unpaired low surrogate', `${String.fromCharCode(0xde42)}En réunion`],
   ])('refuses a text with %s', (_case: string, text: string) => {
     expect(() => StatusMessage.of(forever(text))).toThrow(InvalidStatusMessageError);
   });

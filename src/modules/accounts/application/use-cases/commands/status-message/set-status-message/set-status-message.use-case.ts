@@ -25,19 +25,21 @@ export class SetStatusMessage {
 
   // #region Methods
   /**
-   * Runs the save, with the clock read once when the request is handled.
+   * Runs the save. The clock is read once per transaction attempt, after the account row is locked
+   * and `If-Match` checked: a save that waited for the lock across local midnight computes `today`
+   * from the day it is actually saved on, never a `clearsAt` already passed.
    *
    * @throws {AccountRefusal} `user-not-found` for another or an unknown account; `version-mismatch`
    * when `expectedVersion` is not the current version, before anything is written.
    */
   public execute(input: SetStatusMessageInput): Promise<SetStatusMessageOutput> {
-    const now: Date = this.now();
     return this.work.run(async (store) => {
       const current: AccountStatusMessage = await lockStatusMessageOwner(
         store,
         input,
         input.expectedVersion,
       );
+      const now: Date = this.now();
       const save: StatusMessageSave = current.set(
         { icon: input.icon, text: input.text, clearAfter: input.clearAfter },
         now,

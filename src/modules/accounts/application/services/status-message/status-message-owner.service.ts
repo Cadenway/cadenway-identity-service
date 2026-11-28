@@ -20,7 +20,9 @@ export function ownAccountId(input: StatusMessageOwner): string {
 /**
  * Locks the actor's own account and reads its status message before a write, then checks the
  * `If-Match` version against the stored one before anything else: an expiry does not move it, so
- * a version read before the expiry still matches.
+ * a version read before the expiry still matches. The version is compared as its decimal string,
+ * without a conversion to a number, so a well-formed version beyond the safe integers is simply
+ * another version.
  *
  * @throws {AccountRefusal} `user-not-found` for another or an unknown account; `version-mismatch`
  * with the stored version when `expectedVersion` is another one.
@@ -28,11 +30,11 @@ export function ownAccountId(input: StatusMessageOwner): string {
 export async function lockStatusMessageOwner(
   store: StatusMessageStore,
   input: StatusMessageOwner,
-  expectedVersion: number | undefined,
+  expectedVersion: string | undefined,
 ): Promise<AccountStatusMessage> {
   const statusMessage: AccountStatusMessage | null = await store.lock(ownAccountId(input));
   if (statusMessage === null) throw new AccountRefusal({ reason: 'user-not-found' });
-  if (expectedVersion !== undefined && expectedVersion !== statusMessage.version) {
+  if (expectedVersion !== undefined && expectedVersion !== String(statusMessage.version)) {
     throw new AccountRefusal({ reason: 'version-mismatch', version: statusMessage.version });
   }
   return statusMessage;

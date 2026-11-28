@@ -54,7 +54,7 @@ describe('ClearStatusMessage', () => {
     const output = await useCase.execute({
       actorUserId: CAMILLE_ID,
       userId: CAMILLE_ID,
-      expectedVersion: 3,
+      expectedVersion: '3',
     });
 
     expect(output).toEqual({ version: 4 });
@@ -85,7 +85,7 @@ describe('ClearStatusMessage', () => {
     );
 
     expect(
-      await useCase.execute({ actorUserId: CAMILLE_ID, userId: CAMILLE_ID, expectedVersion: 5 }),
+      await useCase.execute({ actorUserId: CAMILLE_ID, userId: CAMILLE_ID, expectedVersion: '5' }),
     ).toEqual({ version: 5 });
     expect(mocks.save).not.toHaveBeenCalled();
     expect(mocks.appendChanged).not.toHaveBeenCalled();
@@ -95,7 +95,7 @@ describe('ClearStatusMessage', () => {
     const { mocks, useCase } = storeWith(camille(IN_A_MEETING, 3));
 
     const refused: unknown = await useCase
-      .execute({ actorUserId: CAMILLE_ID, userId: CAMILLE_ID, expectedVersion: 2 })
+      .execute({ actorUserId: CAMILLE_ID, userId: CAMILLE_ID, expectedVersion: '2' })
       .catch((error: unknown) => error);
 
     expect((refused as AccountRefusal).refusal).toEqual({
@@ -121,5 +121,31 @@ describe('ClearStatusMessage', () => {
       expect((refused as AccountRefusal).refusal).toEqual({ reason: 'user-not-found' });
     }
     expect(other.mocks.lock).not.toHaveBeenCalled();
+  });
+
+  it('reads the clock after the lock: a clearing that waited past the expiry emits nothing', async () => {
+    let clock: Date = new Date('2026-11-24T09:59:59Z');
+    const mocks = {
+      lock: vi.fn(async (): Promise<AccountStatusMessage> => {
+        await Promise.resolve();
+        clock = new Date('2026-11-24T10:00:01Z');
+        return camille(IN_A_MEETING, 3);
+      }),
+      find: vi.fn(),
+      save: vi.fn().mockResolvedValue(undefined),
+      appendChanged: vi.fn().mockResolvedValue(undefined),
+    };
+    const store = mocks as unknown as StatusMessageStore;
+    const work: StatusMessageUnitOfWork = { run: (operation) => operation(store) };
+
+    const output = await new ClearStatusMessage(work, () => clock).execute({
+      actorUserId: CAMILLE_ID,
+      userId: CAMILLE_ID,
+      expectedVersion: '3',
+    });
+
+    expect(output).toEqual({ version: 3 });
+    expect(mocks.save).not.toHaveBeenCalled();
+    expect(mocks.appendChanged).not.toHaveBeenCalled();
   });
 });

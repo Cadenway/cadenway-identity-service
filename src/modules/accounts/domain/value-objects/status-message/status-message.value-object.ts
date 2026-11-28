@@ -12,12 +12,18 @@ const ICON_PATTERN: RegExp = /^[a-z]+(?:-[a-z]+)*$/u;
  * Whether a text holds a control character (U+0000 to U+001F, U+007F to U+009F, line breaks and
  * tabs included), a line or paragraph separator (U+2028, U+2029) or a bidirectional control
  * (U+202A to U+202E, U+2066 to U+2069), which the `StatusMessageText` pattern of the contract
- * refuses anywhere in the text.
+ * refuses anywhere in the text, or an unpaired surrogate, which is not well-formed UTF-16 and
+ * cannot be stored.
  */
 function hasForbiddenCharacter(text: string): boolean {
   for (let index: number = 0; index < text.length; index += 1) {
     const code: number = text.charCodeAt(index);
-    if (
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next: number = text.charCodeAt(index + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+      index += 1;
+    } else if (
+      (code >= 0xdc00 && code <= 0xdfff) ||
       code <= 0x1f ||
       (code >= 0x7f && code <= 0x9f) ||
       code === 0x2028 ||

@@ -162,8 +162,8 @@ describe('identity-service status message', () => {
    *
    * @param method - HTTP method.
    * @param userId - The actor.
-   * @param options - Body, `If-Match`, the account of the path (the actor by default) and the
-   * organization of the token.
+   * @param options - Body, `If-Match`, `If-None-Match`, the account of the path (the actor by
+   * default) and the organization of the token.
    * @returns The response.
    */
   async function call(
@@ -172,6 +172,7 @@ describe('identity-service status message', () => {
     options: {
       readonly body?: object;
       readonly ifMatch?: string;
+      readonly ifNoneMatch?: string;
       readonly path?: string;
       readonly organizationId?: string;
     } = {},
@@ -184,6 +185,9 @@ describe('identity-service status message', () => {
       [method](`/internal/v1/users/${options.path ?? userId}/status-message`)
       .set('Authorization', `Bearer ${await gateway.sign('identity-service', claims)}`);
     if (options.ifMatch !== undefined) pending = pending.set('If-Match', options.ifMatch);
+    if (options.ifNoneMatch !== undefined) {
+      pending = pending.set('If-None-Match', options.ifNoneMatch);
+    }
     return options.body === undefined ? pending : pending.send(options.body);
   }
 
@@ -426,6 +430,25 @@ describe('identity-service status message', () => {
     });
   });
 
+  it('refuses a well-formed If-Match beyond the safe integers with 412 and the current version', async () => {
+    const before = await statusEvents();
+    const put = await call('put', camilleId, {
+      body: { icon: 'coffee', text: 'Pause', clearAfter: 'never' },
+      ifMatch: '"9007199254740993"',
+    });
+    const remove = await call('delete', camilleId, { ifMatch: '"9007199254740993"' });
+
+    for (const response of [put, remove]) {
+      expect(response.status).toBe(412);
+      expect(response.body).toMatchObject({
+        code: 'request.version-mismatch',
+        details: { version: 2 },
+      });
+    }
+    expect(await statusEvents()).toEqual(before);
+    expect(await versionsOf(camilleId)).toEqual({ version: 2, status_message_version: 2 });
+  });
+
   it.each(['two', '*', 'W/"2"', '"02"', '"2", "3"', '2'])(
     'refuses the malformed If-Match %j',
     async (ifMatch: string) => {
@@ -466,6 +489,26 @@ describe('identity-service status message', () => {
 
     expect(response.status).toBe(400);
     expect(response.body).toMatchObject({ code: 'request.invalid' });
+    expect(await versionsOf(camilleId)).toEqual({ version: 2, status_message_version: 2 });
+  });
+
+  it('refuses an unpaired surrogate with one issue on text, before any write', async () => {
+    const before = await statusEvents();
+    const response = await call('put', camilleId, {
+      body: {
+        icon: 'chat',
+        text: `En réunion ${String.fromCharCode(0xd83d)}`,
+        clearAfter: 'never',
+      },
+      ifMatch: '"2"',
+    });
+
+    expect(response.status).toBe(400);
+    expect(response.body).toMatchObject({
+      code: 'request.invalid',
+      details: { issues: [expect.objectContaining({ in: 'body', path: 'text' }) as unknown] },
+    });
+    expect(await statusEvents()).toEqual(before);
     expect(await versionsOf(camilleId)).toEqual({ version: 2, status_message_version: 2 });
   });
 
@@ -531,19 +574,22 @@ describe('identity-service status message', () => {
     expect((await call('get', camilleId)).body).toEqual({ statusMessage: null, version: 3 });
   });
 
-  it('reads an expired message as null at the same version, emitting nothing at the expiry', async () => {
+  it('reads an expired message as null at the same version, never as a 304, emitting nothing at the expiry', async () => {
     const saved = await call('put', camilleId, {
       body: { icon: 'coffee', text: 'Pause', clearAfter: '30-minutes' },
       ifMatch: '"3"',
     });
     expect(saved.body).toMatchObject({ version: 4 });
+    const fresh = await call('get', camilleId, { ifNoneMatch: '"4"' });
+    expect(fresh.status).toBe(200);
+    expect(fresh.body).toMatchObject({ statusMessage: { text: 'Pause' }, version: 4 });
     const before = await statusEvents();
     await migrator.query(
       `update users set status_message_clears_at = now() - interval '1 second' where id = $1`,
       [camilleId],
     );
 
-    const read = await call('get', camilleId);
+    const read = await call('get', camilleId, { ifNoneMatch: '"4"' });
     const cleared = await call('delete', camilleId, { ifMatch: '"4"' });
 
     expect(read.status).toBe(200);

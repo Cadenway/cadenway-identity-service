@@ -24,20 +24,21 @@ export class ClearStatusMessage {
 
   // #region Methods
   /**
-   * Runs the clearing, with the clock read once when the request is handled.
+   * Runs the clearing. The clock is read once per transaction attempt, after the account row is
+   * locked and `If-Match` checked: a clearing that waited for the lock past the expiry of the
+   * message removes nothing and emits nothing.
    *
    * @throws {AccountRefusal} `user-not-found` for another or an unknown account; `version-mismatch`
    * when `expectedVersion` is not the current version, before anything is written.
    */
   public execute(input: ClearStatusMessageInput): Promise<ClearStatusMessageOutput> {
-    const now: Date = this.now();
     return this.work.run(async (store) => {
       const current: AccountStatusMessage = await lockStatusMessageOwner(
         store,
         input,
         input.expectedVersion,
       );
-      const change: StatusMessageChange = current.clear(now);
+      const change: StatusMessageChange = current.clear(this.now());
       if (change.changed !== null) {
         await store.save(current, change.statusMessage);
         await store.appendChanged(change.changed);

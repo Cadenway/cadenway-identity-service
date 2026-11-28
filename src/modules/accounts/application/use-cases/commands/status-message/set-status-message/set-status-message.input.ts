@@ -13,7 +13,10 @@ export interface SetStatusMessageInput extends StatusMessageOwner {
   /** The "Effacer après" choice, from which the service computes `clearsAt`. */
   readonly clearAfter: StatusMessageClearAfter;
 
-  /** The status message version of `If-Match`, or `undefined` without one (last write wins). */
-  readonly expectedVersion?: number;
+  /**
+   * The decimal status message version of `If-Match`, as written in the header, or `undefined`
+   * without one (last write wins). It is compared as a string, so any well-formed one is accepted.
+   */
+  readonly expectedVersion?: string;
   // #endregion
 }

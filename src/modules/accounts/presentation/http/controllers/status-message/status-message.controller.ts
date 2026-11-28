@@ -2,7 +2,6 @@ import type { CurrentStatusMessage } from '@cadenway/contracts/types/internal/id
 import {
   ClearStatusMessageInternalHeader,
   GetStatusMessageInternalParams,
-  SetStatusMessageInternalBody,
   SetStatusMessageInternalHeader,
 } from '@cadenway/contracts/validators/internal/identity-service';
 import {
@@ -13,23 +12,29 @@ import {
   zodDto,
 } from '@cadenway/nest-common';
 import type { OrganizationContext } from '@cadenway/nest-common';
-import { Body, Controller, Delete, Get, Headers, HttpCode, Param, Put, Res } from '@nestjs/common';
-import type { Response } from 'express';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Headers,
+  HttpCode,
+  Param,
+  Put,
+  Req,
+  Res,
+} from '@nestjs/common';
+import type { Request, Response } from 'express';
 
 import { ClearStatusMessage } from '../../../../application/use-cases/commands/status-message/clear-status-message/clear-status-message.use-case.js';
 import { SetStatusMessage } from '../../../../application/use-cases/commands/status-message/set-status-message/set-status-message.use-case.js';
 import { GetStatusMessage } from '../../../../application/use-cases/queries/status-message/get-status-message/get-status-message.use-case.js';
+import { SetStatusMessageBody } from '../../dto/input/status-message/set-status-message-body.dto.js';
 import { answerRefusals } from '../../errors/authentication/account-refusal.problem.js';
 import { toCurrentStatusMessage } from '../../mappers/status-message/current-status-message.mapper.js';
 
 /** Path of the three routes: a UUID, else `400 request.invalid`. */
 class StatusMessagePath extends zodDto(GetStatusMessageInternalParams) {}
-
-/**
- * Body of `PUT`, `StatusMessageInput` of the contract: every member required, no other one, the
- * text of 80 UTF-16 code units at most with one visible character on one line.
- */
-class StatusMessageBody extends zodDto(SetStatusMessageInternalBody) {}
 
 /**
  * The user the verified internal token acts for. The guard has already refused any other actor,
@@ -46,26 +51,26 @@ function actorUserId(): string {
 }
 
 /**
- * The status message version an optional `If-Match` names (`StatusMessageIfMatch`: one quoted
- * version, no list and no `*`), read with the header validator of the route.
+ * The decimal status message version an optional `If-Match` names (`StatusMessageIfMatch`: one
+ * quoted version without a leading zero, no list and no `*`), read with the header validator of
+ * the route. It stays a string: a version above `Number.MAX_SAFE_INTEGER` is well-formed, never
+ * the current one, and answers `412` with the current version once the account is checked.
  *
  * @throws {ProblemException} `400 request.invalid` with one issue on `If-Match` for any other value.
  */
 function expectedVersionOf(
   validator: typeof SetStatusMessageInternalHeader | typeof ClearStatusMessageInternalHeader,
   header: string | undefined,
-): number | undefined {
+): string | undefined {
   if (header === undefined) return undefined;
-  const valid: boolean = validator.safeParse({ 'If-Match': header }).success;
-  const version: number = valid ? Number(header.slice(1, -1)) : Number.NaN;
-  if (!Number.isSafeInteger(version)) {
+  if (!validator.safeParse({ 'If-Match': header }).success) {
     throw new ProblemException({
       status: 400,
       code: 'request.invalid',
       details: { issues: [{ in: 'header', path: 'If-Match', code: 'invalid_format' }] },
     });
   }
-  return version;
+  return header.slice(1, -1);
 }
 
 /**
@@ -75,7 +80,9 @@ function expectedVersionOf(
  * to the account. Another id, or an unknown one, answers `404 user.not-found`. `ETag`
  * (`"<version>"`) is the status message version: set by the `EtagInterceptor` of the kit from the
  * body of `GET` and `PUT`, and here on the `204` of `DELETE`. `If-Match` is optional on `PUT` and
- * `DELETE`; another version answers `412 request.version-mismatch` with `details.version`.
+ * `DELETE`; another version answers `412 request.version-mismatch` with `details.version`. `GET`
+ * ignores `If-None-Match` and `If-Modified-Since`: an expiry keeps the version, so a `304` would
+ * keep an expired message alive in the caller.
  */
 @Controller('internal/v1/users/:userId/status-message')
 @InternalAccess({ issuers: ['api-gateway'], actors: ['user'], organization: 'optional' })
@@ -90,12 +97,18 @@ export class StatusMessageController {
   // #endregion
 
   // #region Methods
-  /** Reads the current message, `null` when there is none or it expired, with its version. */
+  /**
+   * Reads the current message, `null` when there is none or it expired, with its version, always
+   * as a full `200`: the conditional headers are dropped so that Express never answers `304`.
+   */
   @Get()
   public async read(
     @Param() path: StatusMessagePath,
+    @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<CurrentStatusMessage> {
+    delete request.headers['if-none-match'];
+    delete request.headers['if-modified-since'];
     const actor: string = actorUserId();
     const result = await answerRefusals(response, () =>
       this.getStatusMessage.execute({ actorUserId: actor, userId: path.userId }),
@@ -107,12 +120,12 @@ export class StatusMessageController {
   @Put()
   public async save(
     @Param() path: StatusMessagePath,
-    @Body() body: StatusMessageBody,
+    @Body() body: SetStatusMessageBody,
     @Headers('if-match') ifMatch: string | undefined,
     @Res({ passthrough: true }) response: Response,
   ): Promise<CurrentStatusMessage> {
     const actor: string = actorUserId();
-    const expectedVersion: number | undefined = expectedVersionOf(
+    const expectedVersion: string | undefined = expectedVersionOf(
       SetStatusMessageInternalHeader,
       ifMatch,
     );
@@ -138,7 +151,7 @@ export class StatusMessageController {
     @Res({ passthrough: true }) response: Response,
   ): Promise<void> {
     const actor: string = actorUserId();
-    const expectedVersion: number | undefined = expectedVersionOf(
+    const expectedVersion: string | undefined = expectedVersionOf(
       ClearStatusMessageInternalHeader,
       ifMatch,
     );

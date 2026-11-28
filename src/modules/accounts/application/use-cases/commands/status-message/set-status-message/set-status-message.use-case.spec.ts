@@ -95,7 +95,7 @@ describe('SetStatusMessage', () => {
       icon: 'house',
       text: 'Télétravail ',
       clearAfter: 'today',
-      expectedVersion: 2,
+      expectedVersion: '2',
     });
 
     expect(output).toEqual({ statusMessage: REMOTE_TODAY.snapshot, version: 2 });
@@ -113,7 +113,7 @@ describe('SetStatusMessage', () => {
         icon: 'house',
         text: 'Télétravail',
         clearAfter: 'today',
-        expectedVersion: 1,
+        expectedVersion: '1',
       })
       .catch((error: unknown) => error);
 
@@ -141,7 +141,7 @@ describe('SetStatusMessage', () => {
       icon: 'coffee',
       text: 'Pause',
       clearAfter: '30-minutes',
-      expectedVersion: 7,
+      expectedVersion: '7',
     });
 
     expect(output.version).toBe(8);
@@ -159,7 +159,7 @@ describe('SetStatusMessage', () => {
         icon: 'coffee',
         text: 'Pause',
         clearAfter: 'never',
-        expectedVersion: 0,
+        expectedVersion: '0',
       })
       .catch((error: unknown) => error);
 
@@ -183,5 +183,83 @@ describe('SetStatusMessage', () => {
 
     expect((refused as AccountRefusal).refusal).toEqual({ reason: 'user-not-found' });
     expect(mocks.save).not.toHaveBeenCalled();
+  });
+
+  it('refuses a well-formed If-Match beyond the safe integers as another version', async () => {
+    const { mocks, useCase } = storeWith(camille(REMOTE_TODAY, 2));
+
+    const refused: unknown = await useCase
+      .execute({
+        actorUserId: CAMILLE_ID,
+        userId: CAMILLE_ID,
+        icon: 'house',
+        text: 'Télétravail',
+        clearAfter: 'today',
+        expectedVersion: '9007199254740993',
+      })
+      .catch((error: unknown) => error);
+
+    expect((refused as AccountRefusal).refusal).toEqual({
+      reason: 'version-mismatch',
+      version: 2,
+    });
+    expect(mocks.save).not.toHaveBeenCalled();
+  });
+
+  it('reads the clock after the lock: a save of today that waited across local midnight clears at the next one', async () => {
+    let clock: Date = new Date('2026-11-24T22:59:59Z');
+    const now = vi.fn((): Date => clock);
+    const mocks = {
+      lock: vi.fn(async (): Promise<AccountStatusMessage> => {
+        await Promise.resolve();
+        clock = new Date('2026-11-24T23:00:01Z');
+        return camille(null, 0);
+      }),
+      find: vi.fn(),
+      save: vi.fn().mockResolvedValue(undefined),
+      appendChanged: vi.fn().mockResolvedValue(undefined),
+    };
+    const store = mocks as unknown as StatusMessageStore;
+    const work: StatusMessageUnitOfWork = { run: (operation) => operation(store) };
+
+    const output = await new SetStatusMessage(work, now).execute({
+      actorUserId: CAMILLE_ID,
+      userId: CAMILLE_ID,
+      icon: 'house',
+      text: 'Télétravail',
+      clearAfter: 'today',
+    });
+
+    expect(output.statusMessage.clearsAt).toEqual(new Date('2026-11-25T23:00:00Z'));
+    expect(now).toHaveBeenCalledOnce();
+    expect(now.mock.invocationCallOrder[0]).toBeGreaterThan(
+      mocks.lock.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
+    );
+  });
+
+  it('reads the clock once per transaction attempt', async () => {
+    const now = vi.fn((): Date => NOW);
+    const store = {
+      lock: vi.fn().mockResolvedValue(camille(null, 0)),
+      find: vi.fn(),
+      save: vi.fn().mockResolvedValue(undefined),
+      appendChanged: vi.fn().mockResolvedValue(undefined),
+    } as unknown as StatusMessageStore;
+    const work: StatusMessageUnitOfWork = {
+      run: async (operation) => {
+        await operation(store).catch(() => undefined);
+        return operation(store);
+      },
+    };
+
+    await new SetStatusMessage(work, now).execute({
+      actorUserId: CAMILLE_ID,
+      userId: CAMILLE_ID,
+      icon: 'chat',
+      text: 'Disponible',
+      clearAfter: 'never',
+    });
+
+    expect(now).toHaveBeenCalledTimes(2);
   });
 });
