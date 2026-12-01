@@ -123,10 +123,16 @@ describe('ApplyOwnershipTransfer', () => {
     expect(store.rows.get(INES_MEMBER)).toEqual(stored(INES_MEMBER, INES, 'owner', 2));
   });
 
-  it('applies nothing when one of the two memberships is stored under another account', async () => {
-    store.rows.set(CAMILLE_MEMBER, stored(CAMILLE_MEMBER, INES, 'owner', 1));
+  it('rolls the first change back when the second one is refused', async () => {
+    // The rows are applied in the order of their ids: Camille's first, then Inès's, which is
+    // stored under another account and refused after Camille's update was written.
+    store.rows.set(INES_MEMBER, stored(INES_MEMBER, CAMILLE, 'admin', 3));
+    const writes: number = store.writes;
 
     await expect(apply.execute(transfer(4, 2))).rejects.toThrow(MembershipMismatchError);
-    expect(store.rows.get(INES_MEMBER)).toMatchObject({ role: 'admin', version: 3 });
+
+    expect(store.writes).toBe(writes);
+    expect(store.rows.get(CAMILLE_MEMBER)).toEqual(stored(CAMILLE_MEMBER, CAMILLE, 'owner', 1));
+    expect(store.rows.get(INES_MEMBER)).toEqual(stored(INES_MEMBER, CAMILLE, 'admin', 3));
   });
 });

@@ -715,8 +715,9 @@ describe('identity-service organization context', () => {
       );
       expect(processed).toEqual([{ count: 1 }]);
 
-      // The join of Hugo, older than the transfer, arrives last and changes nothing.
-      publishMemberEvent({
+      // The join of Hugo, older than the transfer, arrives last and changes nothing: once its
+      // consumer has processed it, the version check has run and the copy kept the transfer.
+      const lateJoin = publishMemberEvent({
         organizationId: transferred.second,
         memberId: members.hugoTransferred,
         userId: people.hugo,
@@ -724,7 +725,18 @@ describe('identity-service organization context', () => {
         role: 'member',
         version: 1,
       });
-      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      await vi.waitFor(
+        async () => {
+          await expect(
+            systemQuery<{ count: number }>(
+              `select count(*)::int as count from processed_events
+                where consumer = 'identity-service__project-member-joined' and event_id = $1`,
+              [lateJoin],
+            ),
+          ).resolves.toEqual([{ count: 1 }]);
+        },
+        { timeout: 20_000, interval: 200 },
+      );
       expect(await membership(members.hugoTransferred)).toMatchObject({
         role: 'owner',
         version: 4,
