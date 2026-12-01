@@ -7,6 +7,7 @@ import type { StatusMessageUnitOfWork } from '../../../../application/ports/outb
 import { ClearStatusMessage } from '../../../../application/use-cases/commands/status-message/clear-status-message/clear-status-message.use-case.js';
 import { SetStatusMessage } from '../../../../application/use-cases/commands/status-message/set-status-message/set-status-message.use-case.js';
 import { GetStatusMessage } from '../../../../application/use-cases/queries/status-message/get-status-message/get-status-message.use-case.js';
+import { LookupStatusMessages } from '../../../../application/use-cases/queries/status-message/lookup-status-messages/lookup-status-messages.use-case.js';
 import { SystemStatusMessageUnitOfWork } from '../../../../infrastructure/persistence/drizzle/transactions/status-message/system-status-message.unit-of-work.js';
 import { CLOCK } from '../../../tokens/accounts/clock.token.js';
 
@@ -37,6 +38,7 @@ export const statusMessageProviders: readonly FactoryProvider[] = [
     ): SystemStatusMessageUnitOfWork => new SystemStatusMessageUnitOfWork(runner, outbox, relay),
   },
   withClock(GetStatusMessage),
+  withClock(LookupStatusMessages),
   withClock(SetStatusMessage),
   withClock(ClearStatusMessage),
 ];

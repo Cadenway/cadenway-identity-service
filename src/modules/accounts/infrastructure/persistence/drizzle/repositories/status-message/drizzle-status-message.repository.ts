@@ -1,5 +1,5 @@
 import type { TransactionDatabase } from '@cadenway/nest-common/database';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 
 import type { AccountStatusMessage } from '../../../../../domain/aggregates/status-message/account-status-message.aggregate.js';
 import type { StatusMessage } from '../../../../../domain/value-objects/status-message/status-message.value-object.js';
@@ -47,6 +47,20 @@ export class DrizzleStatusMessageRepository {
       .where(eq(users.id, userId))
       .limit(1);
     return rows[0] === undefined ? null : toAccountStatusMessage(rows[0]);
+  }
+
+  /**
+   * Reads the status messages of several accounts in one statement on the primary key, without a
+   * lock or an order; an empty list reads nothing. Each row goes through the restore of `find`, so
+   * an unreadable stored message is read as absent there too.
+   */
+  public async findMany(userIds: readonly string[]): Promise<readonly AccountStatusMessage[]> {
+    if (userIds.length === 0) return [];
+    const rows = await this.db
+      .select(statusColumns)
+      .from(users)
+      .where(inArray(users.id, [...userIds]));
+    return rows.map(toAccountStatusMessage);
   }
 
   /**

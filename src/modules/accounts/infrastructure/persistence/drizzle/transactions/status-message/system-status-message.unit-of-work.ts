@@ -37,6 +37,7 @@ export class SystemStatusMessageUnitOfWork implements StatusMessageUnitOfWork {
         return work({
           lock: repository.lock.bind(repository),
           find: repository.find.bind(repository),
+          findMany: repository.findMany.bind(repository),
           save: repository.save.bind(repository),
           async appendChanged(event) {
             await events.appendChanged(event);
