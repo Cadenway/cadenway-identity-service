@@ -1,3 +1,5 @@
+import type { AccountPreferencesSnapshot } from '../preferences/account-preferences-snapshot.value-object.js';
+
 /**
  * Interface ProfilePatch
  *
@@ -5,9 +7,12 @@
  * A JSON Merge Patch of the profile ("Informations personnelles" and "Langue" of the mockup's
  * "Profil", `ProfilePatch` of `openapi/public/auth.yaml`): a member left out is unchanged, `null`
  * clears `displayName` or `jobTitle`. The time zone is an IANA name and the language one of the
- * four of the contract, both checked by the HTTP schema before the domain.
+ * four of the contract, both checked by the HTTP schema before the domain. The same patch carries
+ * the preferences of Compte › Préférences (`ProfilePatch` of
+ * `openapi/internal/identity-service.yaml`, `@cadenway/contracts` 0.50.0): each is optional, a
+ * preference left out is kept, and none takes `null`.
  */
-export interface ProfilePatch {
+export interface ProfilePatch extends Partial<AccountPreferencesSnapshot> {
   // #region Properties
   /**
    * Property name

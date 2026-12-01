@@ -1,4 +1,5 @@
 import type { EmailAddress } from '../../value-objects/email/email-address.value-object.js';
+import type { AccountPreferences } from '../../value-objects/preferences/account-preferences.value-object.js';
 
 /**
  * Interface UserState
@@ -84,6 +85,18 @@ export interface UserState {
    * @readonly
    */
   readonly timeZone: string;
+
+  /**
+   * Property preferences
+   *
+   * @description
+   * The preferences of Compte › Préférences, `AccountPreferences.DEFAULT` until the person sets
+   * them.
+   *
+   * @type {AccountPreferences}
+   * @readonly
+   */
+  readonly preferences: AccountPreferences;
 
   /** Current opaque avatar reference, absent on accounts restored from the older shape. */
   readonly avatarId?: string | null;

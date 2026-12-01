@@ -10,6 +10,8 @@ import type { AvatarChanged } from '../../events/avatar/avatar-changed.event.js'
 import { isAvatarUploadId } from '../../policies/avatar/avatar-upload-id.policy.js';
 import type { EmailAddress } from '../../value-objects/email/email-address.value-object.js';
 import type { SignUpPasswordCheck } from '../../value-objects/password/sign-up-password-check.value-object.js';
+import type { AccountPreferencesSnapshot } from '../../value-objects/preferences/account-preferences-snapshot.value-object.js';
+import { AccountPreferences } from '../../value-objects/preferences/account-preferences.value-object.js';
 import type { ProfilePatch } from '../../value-objects/profile/profile-patch.value-object.js';
 import type { ProfileUpdate } from '../../value-objects/profile/profile-update.value-object.js';
 import type { AvatarUpload } from '../avatar-upload/avatar-upload.aggregate.js';
@@ -42,6 +44,10 @@ import type { UserState } from './user-state.aggregate.js';
  *   display name is trimmed, 1 to 60 characters, the job title 1 to 120; the time zone is an IANA
  *   name, `Europe/Paris` until the person chooses another; a patch that changes something takes
  *   the next version (`user.profile-updated.v1`), one that changes nothing keeps it;
+ * - the same patch changes the preferences of Compte › Préférences (`AccountPreferences`,
+ *   `@cadenway/contracts` 0.50.0), each saved alone: a change of one takes the next version, once
+ *   per patch however many members moved, but the preferences concern the person's own clients
+ *   and do not travel, so they never appear in `changed` of `user.profile-updated.v1`;
  * - a password set by the sign-up, a change or a reset records when (`passwordChangedAt`); a change
  *   or a reset takes the next version (`user.password-changed.v1`);
  * - a change of address moves to a new address, never the current one (`auth.email-unchanged`),
@@ -254,6 +260,19 @@ export class User {
   }
 
   /**
+   * Property preferences
+   *
+   * @description
+   * The preferences of Compte › Préférences.
+   *
+   * @type {AccountPreferences}
+   * @readonly
+   */
+  public get preferences(): AccountPreferences {
+    return this.state.preferences;
+  }
+
+  /**
    * Property emailVerifiedAt
    *
    * @description
@@ -353,7 +372,8 @@ export class User {
    *
    * @description
    * The account a first sign-up creates, not verified, at version 1, signed up once, with no
-   * display name nor job title, in the default time zone, its password set now.
+   * display name nor job title, in the default time zone, with the default preferences, its
+   * password set now.
    *
    * @param {EmailAddress} email - The address signed up.
    * @param {string} name - The full name as typed.
@@ -370,6 +390,7 @@ export class User {
       displayName: null,
       jobTitle: null,
       timeZone: User.DEFAULT_TIME_ZONE,
+      preferences: AccountPreferences.DEFAULT,
       version: 1,
       signUpCount: 1,
     };
@@ -486,14 +507,16 @@ export class User {
    * Method updateProfile
    *
    * @description
-   * Applies a merge patch to the profile: each member given replaces the current one once
-   * normalized, and the account takes the next version when one of them moved.
+   * Applies a merge patch to the profile and the preferences: each member given replaces the
+   * current one once normalized, and the account takes the next version, once, when a member of
+   * the profile or a preference moved.
    *
    * @param {ProfilePatch} patch - The patch.
-   * @returns {ProfileUpdate} The account after the patch and the members that moved; this account
-   * and no member when nothing moved.
+   * @returns {ProfileUpdate} The account after the patch, the members of the profile that moved
+   * and, apart, the preferences that moved; this account and nothing moved otherwise.
    * @throws {InvalidUserNameError} When the trimmed name is empty or too long.
-   * @throws {InvalidProfileError} When another member breaks its rule.
+   * @throws {InvalidProfileError} When another member of the profile breaks its rule.
+   * @throws {InvalidPreferenceError} When a preference is outside its choices.
    */
   public updateProfile(patch: ProfilePatch): ProfileUpdate {
     const next: UserState = {
@@ -515,6 +538,7 @@ export class User {
         patch.language === undefined
           ? this.state.language
           : User.normalizeRequired(patch.language, User.LANGUAGE_MAX_LENGTH, 'language'),
+      preferences: this.state.preferences.with(patch),
     };
     const members: readonly ('name' | 'displayName' | 'jobTitle' | 'timeZone' | 'language')[] = [
       'name',
@@ -524,10 +548,16 @@ export class User {
       'language',
     ];
     const changed: string[] = members.filter((member) => next[member] !== this.state[member]);
-    if (changed.length === 0) {
-      return { user: this, changed };
+    const changedPreferences: readonly (keyof AccountPreferencesSnapshot)[] =
+      next.preferences.differencesFrom(this.state.preferences);
+    if (changed.length === 0 && changedPreferences.length === 0) {
+      return { user: this, changed, changedPreferences };
     }
-    return { user: new User({ ...next, version: this.state.version + 1 }), changed };
+    return {
+      user: new User({ ...next, version: this.state.version + 1 }),
+      changed,
+      changedPreferences,
+    };
   }
 
   /**

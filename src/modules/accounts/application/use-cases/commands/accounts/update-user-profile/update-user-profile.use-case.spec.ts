@@ -31,6 +31,11 @@ describe('UpdateUserProfile', () => {
       displayName: 'camille',
       jobTitle: 'Responsable produit',
       timeZone: 'Europe/Paris',
+      dateFormat: 'numeric',
+      weekStart: 'monday',
+      listDensity: 'standard',
+      reducedMotion: false,
+      singleKeyShortcuts: true,
       version: 3,
       passwordChangedAt: new Date('2026-08-12T09:30:00Z'),
     });
@@ -42,6 +47,57 @@ describe('UpdateUserProfile', () => {
         changed: ['displayName', 'jobTitle', 'language'],
       },
     ]);
+  });
+
+  it('saves a preference alone with the next version and appends nothing', async () => {
+    const view = await update.execute({
+      actorUserId: camille.id,
+      userId: camille.id,
+      expectedVersions: [2],
+      patch: { weekStart: 'sunday' },
+    });
+
+    expect(view).toMatchObject({
+      dateFormat: 'numeric',
+      weekStart: 'sunday',
+      listDensity: 'standard',
+      reducedMotion: false,
+      singleKeyShortcuts: true,
+      version: 3,
+    });
+    expect(accounts.state.users.get(camille.id)?.preferences.weekStart).toBe('sunday');
+    expect(accounts.state.users.get(camille.id)?.version).toBe(3);
+    expect(accounts.state.events).toEqual([]);
+  });
+
+  it('names the profile members only in the event of a mixed patch', async () => {
+    const view = await update.execute({
+      actorUserId: camille.id,
+      userId: camille.id,
+      expectedVersions: null,
+      patch: { jobTitle: 'Responsable produit', listDensity: 'comfortable', reducedMotion: true },
+    });
+
+    expect(view).toMatchObject({ listDensity: 'comfortable', reducedMotion: true, version: 3 });
+    expect(accounts.state.events).toEqual([
+      {
+        name: 'user.profile-updated.v1',
+        user: accounts.state.users.get(camille.id),
+        changed: ['jobTitle'],
+      },
+    ]);
+  });
+
+  it('refuses a preference change from a version If-Match does not accept', async () => {
+    await expect(
+      update.execute({
+        actorUserId: camille.id,
+        userId: camille.id,
+        expectedVersions: [1],
+        patch: { singleKeyShortcuts: false },
+      }),
+    ).rejects.toMatchObject({ refusal: { reason: 'version-mismatch', version: 2 } });
+    expect(accounts.state.users.get(camille.id)?.preferences.singleKeyShortcuts).toBe(true);
   });
 
   it('answers the same version and appends nothing for a patch that changes nothing', async () => {

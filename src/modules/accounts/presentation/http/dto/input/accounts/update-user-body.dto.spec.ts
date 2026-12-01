@@ -60,4 +60,50 @@ describe('UpdateUserBody', () => {
       expect(() => parse(body)).toThrow();
     }
   });
+
+  it('keeps each preference of Compte › Préférences a patch gives', () => {
+    expect(
+      parse({
+        dateFormat: 'abbreviated',
+        weekStart: 'saturday',
+        listDensity: 'comfortable',
+        reducedMotion: true,
+        singleKeyShortcuts: false,
+      }),
+    ).toEqual({
+      dateFormat: 'abbreviated',
+      weekStart: 'saturday',
+      listDensity: 'comfortable',
+      reducedMotion: true,
+      singleKeyShortcuts: false,
+    });
+  });
+
+  it.each([
+    ['dateFormat', { dateFormat: null }],
+    ['dateFormat', { dateFormat: 'long' }],
+    ['weekStart', { weekStart: null }],
+    ['weekStart', { weekStart: 'friday' }],
+    ['listDensity', { listDensity: null }],
+    ['listDensity', { listDensity: 'dense' }],
+    ['reducedMotion', { reducedMotion: null }],
+    ['reducedMotion', { reducedMotion: 'true' }],
+    ['singleKeyShortcuts', { singleKeyShortcuts: null }],
+    ['singleKeyShortcuts', { singleKeyShortcuts: 0 }],
+  ])('refuses null or a value outside the choices for %s, with an issue on it', (path, body) => {
+    let problem: unknown;
+    try {
+      parse(body);
+    } catch (error) {
+      problem = error;
+    }
+
+    expect(problem).toMatchObject({
+      problem: {
+        status: 400,
+        code: 'request.invalid',
+        details: { issues: [expect.objectContaining({ in: 'body', path }) as unknown] },
+      },
+    });
+  });
 });

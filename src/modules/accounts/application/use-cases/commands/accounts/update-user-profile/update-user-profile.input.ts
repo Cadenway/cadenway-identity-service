@@ -1,3 +1,5 @@
+import type { ProfilePatch } from '../../../../../domain/value-objects/profile/profile-patch.value-object.js';
+
 /**
  * Interface UpdateUserProfileInput
  *
@@ -44,17 +46,12 @@ export interface UpdateUserProfileInput {
    * Property patch
    *
    * @description
-   * The members to change: a member left out is kept, `null` clears `displayName` or `jobTitle`.
+   * The members of the profile and the preferences to change: a member left out is kept, `null`
+   * clears `displayName` or `jobTitle`.
    *
-   * @type {{ readonly name?: string; readonly displayName?: string | null; readonly jobTitle?: string | null; readonly timeZone?: string; readonly language?: string }}
+   * @type {ProfilePatch}
    * @readonly
    */
-  readonly patch: {
-    readonly name?: string;
-    readonly displayName?: string | null;
-    readonly jobTitle?: string | null;
-    readonly timeZone?: string;
-    readonly language?: string;
-  };
+  readonly patch: ProfilePatch;
   // #endregion
 }

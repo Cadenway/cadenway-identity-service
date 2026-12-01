@@ -200,6 +200,11 @@ describe('VerifySignUp', () => {
       displayName: null,
       jobTitle: null,
       timeZone: 'Europe/Paris',
+      dateFormat: 'numeric',
+      weekStart: 'monday',
+      listDensity: 'standard',
+      reducedMotion: false,
+      singleKeyShortcuts: true,
       version: 2,
       passwordChangedAt: user?.passwordChangedAt,
     });

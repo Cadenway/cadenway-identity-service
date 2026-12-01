@@ -20,6 +20,7 @@ export function toAccountView(user: User): AccountView {
     jobTitle: user.jobTitle,
     ...(user.avatarId === null ? {} : { avatarId: user.avatarId }),
     timeZone: user.timeZone,
+    ...user.preferences.snapshot,
     version: user.version,
     passwordChangedAt: user.passwordChangedAt,
   };

@@ -6,6 +6,7 @@ import { EmailAddress } from '../../../../../domain/value-objects/email/email-ad
 import type { AvatarStore } from '../../../../ports/outbound/transactions/avatar/avatar-store.port.js';
 import type { AvatarUnitOfWork } from '../../../../ports/outbound/transactions/avatar/avatar-unit-of-work.port.js';
 import { PublishAvatar } from './publish-avatar.use-case.js';
+import { AccountPreferences } from '../../../../../domain/value-objects/preferences/account-preferences.value-object.js';
 
 const userId = '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b30';
 const uploadId = '019a7003-4d5e-7f6a-8b9c-0d1e2f3a4b01';
@@ -20,6 +21,7 @@ function account(): User {
     displayName: null,
     jobTitle: null,
     timeZone: 'Europe/Paris',
+    preferences: AccountPreferences.DEFAULT,
     emailVerifiedAt: null,
     version: 1,
     signUpCount: 1,

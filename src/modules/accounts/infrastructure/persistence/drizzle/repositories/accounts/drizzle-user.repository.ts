@@ -125,6 +125,7 @@ export class DrizzleUserRepository implements UserRepository {
         displayName: registration.displayName,
         jobTitle: registration.jobTitle,
         timeZone: registration.timeZone,
+        ...registration.preferences.snapshot,
         version: registration.version,
         signUpCount: registration.signUpCount,
         passwordChangedAt: registration.passwordChangedAt,
@@ -141,8 +142,8 @@ export class DrizzleUserRepository implements UserRepository {
    * Method update
    *
    * @description
-   * Writes the name, the profile, the verification, the version and the sign-up count of an
-   * account whose stored version is the previous one.
+   * Writes the name, the profile, the preferences, the verification, the version and the sign-up
+   * count of an account whose stored version is the previous one.
    *
    * @param {User} user - The account after the change.
    * @returns {Promise<void>} Resolves once written.
@@ -156,6 +157,7 @@ export class DrizzleUserRepository implements UserRepository {
         displayName: user.displayName,
         jobTitle: user.jobTitle,
         timeZone: user.timeZone,
+        ...user.preferences.snapshot,
         language: user.language,
         emailVerifiedAt: user.emailVerifiedAt,
         version: user.version,

@@ -24,6 +24,11 @@ describe('GetUser', () => {
       displayName: null,
       jobTitle: null,
       timeZone: 'Europe/Paris',
+      dateFormat: 'numeric',
+      weekStart: 'monday',
+      listDensity: 'standard',
+      reducedMotion: false,
+      singleKeyShortcuts: true,
       version: 2,
       passwordChangedAt: new Date('2026-08-12T09:30:00Z'),
     });

@@ -59,6 +59,7 @@ import type { AccountsStore } from '../transactions/accounts-store.model.js';
 import type { SecurityKeyRecord } from '../two-step/security-key-record.model.js';
 import type { TwoStepSummary } from '../two-step/two-step-summary.model.js';
 import type { VerifiedRegistration } from '../two-step/verified-registration.model.js';
+import { AccountPreferences } from '../../../domain/value-objects/preferences/account-preferences.value-object.js';
 
 /**
  * Type RecordedEvent
@@ -481,6 +482,7 @@ export class InMemoryAccounts implements AccountsUnitOfWork {
       displayName: null,
       jobTitle: null,
       timeZone: 'Europe/Paris',
+      preferences: AccountPreferences.DEFAULT,
       emailVerifiedAt: verified ? new Date('2026-11-08T12:00:00Z') : null,
       version: verified ? (deleteAt === null ? 2 : 3) : 1,
       signUpCount: 1,

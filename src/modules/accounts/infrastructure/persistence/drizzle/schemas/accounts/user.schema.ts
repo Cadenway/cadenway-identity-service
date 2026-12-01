@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import {
+  boolean,
   check,
   index,
   integer,
@@ -31,6 +32,10 @@ import {
  * passed no longer exists, though its values stay until the next save. `status_message_version`
  * counts its actual changes, the `version` of `user.status-message-changed.v1` and the `ETag` of its
  * routes, apart from `version`, which a status message never moves.
+ * `date_format`, `week_start`, `list_density`, `reduced_motion` and `single_key_shortcuts` hold the
+ * preferences of Compte › Préférences (migration 0013), with the defaults of the contract
+ * (`numeric`, `monday`, `standard`, `false`, `true`) for an account that never set them; each
+ * enumeration is checked against the choices of `@cadenway/contracts` 0.50.0.
  */
 export default pgTable(
   'users',
@@ -60,6 +65,11 @@ export default pgTable(
     statusMessageClearAfter: text('status_message_clear_after'),
     statusMessageClearsAt: timestamp('status_message_clears_at', { withTimezone: true }),
     statusMessageVersion: integer('status_message_version').notNull().default(0),
+    dateFormat: text('date_format').notNull().default('numeric'),
+    weekStart: text('week_start').notNull().default('monday'),
+    listDensity: text('list_density').notNull().default('standard'),
+    reducedMotion: boolean('reduced_motion').notNull().default(false),
+    singleKeyShortcuts: boolean('single_key_shortcuts').notNull().default(true),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -87,6 +97,12 @@ export default pgTable(
     check(
       'users_status_message_clears_at_check',
       sql`case when ${table.statusMessageClearAfter} is null then ${table.statusMessageClearsAt} is null else (${table.statusMessageClearAfter} = 'never') = (${table.statusMessageClearsAt} is null) end`,
+    ),
+    check('users_date_format_check', sql`${table.dateFormat} in ('numeric', 'abbreviated', 'iso')`),
+    check('users_week_start_check', sql`${table.weekStart} in ('monday', 'sunday', 'saturday')`),
+    check(
+      'users_list_density_check',
+      sql`${table.listDensity} in ('compact', 'standard', 'comfortable')`,
     ),
   ],
 );

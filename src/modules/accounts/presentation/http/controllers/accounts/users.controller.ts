@@ -144,8 +144,10 @@ export class UsersController {
    * Method update
    *
    * @description
-   * `PATCH /internal/v1/users/{userId}`: `200` with the account after the merge patch, the same
-   * version when nothing changed; `404 user.not-found` for another or an unknown account;
+   * `PATCH /internal/v1/users/{userId}`: `200` with the account after the merge patch, its five
+   * preferences included, the same version when nothing changed; `400 request.invalid` for a
+   * preference outside its choices or `null`, refused by the contract validator;
+   * `404 user.not-found` for another or an unknown account;
    * `412 request.version-mismatch` with `details.version` when `If-Match` names another version.
    *
    * @param {UserPath} path - The id of the account.
@@ -174,6 +176,13 @@ export class UsersController {
           ...(body.jobTitle === undefined ? {} : { jobTitle: body.jobTitle }),
           ...(body.timeZone === undefined ? {} : { timeZone: body.timeZone }),
           ...(body.language === undefined ? {} : { language: body.language }),
+          ...(body.dateFormat === undefined ? {} : { dateFormat: body.dateFormat }),
+          ...(body.weekStart === undefined ? {} : { weekStart: body.weekStart }),
+          ...(body.listDensity === undefined ? {} : { listDensity: body.listDensity }),
+          ...(body.reducedMotion === undefined ? {} : { reducedMotion: body.reducedMotion }),
+          ...(body.singleKeyShortcuts === undefined
+            ? {}
+            : { singleKeyShortcuts: body.singleKeyShortcuts }),
         },
       }),
     );

@@ -271,6 +271,11 @@ describe('identity-service profile', () => {
       displayName: null,
       jobTitle: null,
       timeZone: 'Europe/Paris',
+      dateFormat: 'numeric',
+      weekStart: 'monday',
+      listDensity: 'standard',
+      reducedMotion: false,
+      singleKeyShortcuts: true,
       passwordChangedAt: expect.any(String) as unknown,
       version: 2,
     });
@@ -293,6 +298,11 @@ describe('identity-service profile', () => {
       displayName: 'camille',
       jobTitle: 'Responsable produit',
       timeZone: 'America/Montreal',
+      dateFormat: 'numeric',
+      weekStart: 'monday',
+      listDensity: 'standard',
+      reducedMotion: false,
+      singleKeyShortcuts: true,
       passwordChangedAt: expect.any(String) as unknown,
       version: 3,
     });
