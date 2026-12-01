@@ -75,7 +75,7 @@ describe('MembershipsModule composition of the member event consumers', () => {
     expect(moduleRef.get(MEMBER_EVENTS_REDELIVERY)).toEqual(productionSchedule);
   });
 
-  it('subscribes each of the three consumers with that schedule', () => {
+  it('subscribes each of the four consumers with that schedule', () => {
     expect(subscribe.mock.calls.map(([registration]) => registration)).toEqual([
       expect.objectContaining({
         handler: 'project-member-joined',
@@ -90,6 +90,11 @@ describe('MembershipsModule composition of the member event consumers', () => {
       expect.objectContaining({
         handler: 'project-member-removed',
         event: 'member.removed.v1',
+        redelivery: productionSchedule,
+      }),
+      expect.objectContaining({
+        handler: 'project-ownership-transferred',
+        event: 'organization.ownership-transferred.v1',
         redelivery: productionSchedule,
       }),
     ]);

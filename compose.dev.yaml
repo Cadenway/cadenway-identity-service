@@ -152,7 +152,12 @@ configs:
                   "$$JS.API.CONSUMER.CREATE.EVENTS.identity-service__project-member-removed.evt.member.removed.v1",
                   "$$JS.API.CONSUMER.INFO.EVENTS.identity-service__project-member-removed",
                   "$$JS.API.CONSUMER.MSG.NEXT.EVENTS.identity-service__project-member-removed",
-                  "$$JS.ACK.EVENTS.identity-service__project-member-removed.>"
+                  "$$JS.ACK.EVENTS.identity-service__project-member-removed.>",
+
+                  "$$JS.API.CONSUMER.CREATE.EVENTS.identity-service__project-ownership-transferred.evt.organization.ownership-transferred.v1",
+                  "$$JS.API.CONSUMER.INFO.EVENTS.identity-service__project-ownership-transferred",
+                  "$$JS.API.CONSUMER.MSG.NEXT.EVENTS.identity-service__project-ownership-transferred",
+                  "$$JS.ACK.EVENTS.identity-service__project-ownership-transferred.>"
                 ]
               }
               subscribe: { allow: ["_INBOX.identity.>", "rebuild.identity.>"] }

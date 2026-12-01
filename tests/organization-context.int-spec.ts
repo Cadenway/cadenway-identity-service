@@ -57,6 +57,12 @@ const studioSud = '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b40';
 /** An organization nobody of these specs belongs to. */
 const elsewhere = '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b41';
 
+/** The organizations whose ownership moves, apart from the others. */
+const transferred = {
+  first: '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b42',
+  second: '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b43',
+} as const;
+
 /** The accounts of the specs, people of the mockup. */
 const people = {
   camille: '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b30',
@@ -75,6 +81,10 @@ const members = {
   leaStudioSud: '019a6b10-0000-7000-8000-00000000000e',
   camilleStudioSud: '019a6b10-0000-7000-8000-00000000000f',
   camilleStudioSudAgain: '019a6b10-0000-7000-8000-000000000010',
+  camilleTransferred: '019a6b10-0000-7000-8000-000000000011',
+  inesTransferred: '019a6b10-0000-7000-8000-000000000012',
+  hugoTransferred: '019a6b10-0000-7000-8000-000000000013',
+  marcTransferred: '019a6b10-0000-7000-8000-000000000014',
 } as const;
 
 /** Every scope, which a session holds. */
@@ -179,6 +189,44 @@ function publishMemberEvent(event: MemberEvent): string {
   };
   const subject = `evt.member.${event.kind}.v1`;
   const body = JSON.stringify(payload);
+  published.set(id, { subject, body });
+  publish(subject, body, id);
+  return id;
+}
+
+/** A membership of a transfer of ownership, with its version after the transfer. */
+interface TransferParty {
+  readonly memberId: string;
+  readonly userId: string;
+  readonly membershipVersion: number;
+}
+
+/**
+ * Publishes an `organization.ownership-transferred.v1` on its `evt.` subject, as the outbox relay
+ * of organization-service does.
+ *
+ * @param organizationId - The organization.
+ * @param newOwner - The membership that became the owner, from `member`.
+ * @param previousOwner - The membership that was the owner.
+ * @returns The id of the event.
+ */
+function publishOwnershipTransfer(
+  organizationId: string,
+  newOwner: TransferParty,
+  previousOwner: TransferParty,
+): string {
+  const id = randomUUID();
+  const body = JSON.stringify({
+    id,
+    occurredAt: new Date().toISOString(),
+    organizationId,
+    actor: { type: 'user', id: newOwner.userId },
+    version: 2,
+    transferId: randomUUID(),
+    newOwner: { ...newOwner, role: 'owner', previousRole: 'member' },
+    previousOwner: { ...previousOwner, role: 'admin', previousRole: 'owner' },
+  });
+  const subject = 'evt.organization.ownership-transferred.v1';
   published.set(id, { subject, body });
   publish(subject, body, id);
   return id;
@@ -600,6 +648,87 @@ describe('identity-service organization context', () => {
         [early.inesJoined],
       );
       expect(processed).toEqual([{ count: 1 }]);
+    });
+
+    it('applies a transfer of ownership to both memberships once, by their versions', async () => {
+      const camille = {
+        organizationId: transferred.first,
+        memberId: members.camilleTransferred,
+        userId: people.camille,
+      } as const;
+      const ines = {
+        organizationId: transferred.first,
+        memberId: members.inesTransferred,
+        userId: people.ines,
+      } as const;
+      publishMemberEvent({ ...camille, kind: 'joined', role: 'owner', version: 1 });
+      publishMemberEvent({ ...ines, kind: 'joined', role: 'member', version: 1 });
+      await untilMembership(members.camilleTransferred, { role: 'owner', version: 1 });
+      await untilMembership(members.inesTransferred, { role: 'member', version: 1 });
+
+      // Camille, admin after the transfer, is made a member later: that change arrives first.
+      publishMemberEvent({ ...camille, kind: 'role-changed', role: 'member', version: 3 });
+      await untilMembership(members.camilleTransferred, { role: 'member', version: 3 });
+      const transfer = publishOwnershipTransfer(
+        transferred.first,
+        { memberId: members.inesTransferred, userId: people.ines, membershipVersion: 2 },
+        { memberId: members.camilleTransferred, userId: people.camille, membershipVersion: 2 },
+      );
+
+      await untilMembership(members.inesTransferred, { role: 'owner', version: 2, removed: false });
+      expect(await membership(members.camilleTransferred)).toMatchObject({
+        role: 'member',
+        version: 3,
+        removed: false,
+      });
+      await expect(
+        app
+          .get(FindActiveMembership, { strict: false })
+          .execute({ organizationId: transferred.first, userId: people.ines }),
+      ).resolves.toMatchObject({ role: 'owner' });
+
+      // A redelivery, then a later transfer on the same subject: one consumer handles one message
+      // at a time, in order. The later one names two memberships the copy has not seen yet.
+      const before = {
+        camille: await membership(members.camilleTransferred),
+        ines: await membership(members.inesTransferred),
+      };
+      const original = published.get(transfer);
+      if (original === undefined) {
+        throw new Error('The transfer was not published.');
+      }
+      publish(original.subject, original.body, `${transfer}-redelivered`);
+      publishOwnershipTransfer(
+        transferred.second,
+        { memberId: members.hugoTransferred, userId: people.hugo, membershipVersion: 4 },
+        { memberId: members.marcTransferred, userId: people.marc, membershipVersion: 5 },
+      );
+      await untilMembership(members.hugoTransferred, { role: 'owner', version: 4 });
+      await untilMembership(members.marcTransferred, { role: 'admin', version: 5 });
+
+      expect(await membership(members.camilleTransferred)).toEqual(before.camille);
+      expect(await membership(members.inesTransferred)).toEqual(before.ines);
+      const processed = await systemQuery<{ count: number }>(
+        `select count(*)::int as count from processed_events
+          where consumer = 'identity-service__project-ownership-transferred' and event_id = $1`,
+        [transfer],
+      );
+      expect(processed).toEqual([{ count: 1 }]);
+
+      // The join of Hugo, older than the transfer, arrives last and changes nothing.
+      publishMemberEvent({
+        organizationId: transferred.second,
+        memberId: members.hugoTransferred,
+        userId: people.hugo,
+        kind: 'joined',
+        role: 'member',
+        version: 1,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      expect(await membership(members.hugoTransferred)).toMatchObject({
+        role: 'owner',
+        version: 4,
+      });
     });
   });
 
