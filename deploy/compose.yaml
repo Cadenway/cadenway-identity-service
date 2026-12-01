@@ -14,7 +14,9 @@
 # INTERNAL_TOKEN_TRUSTED_ISSUERS lists who may call this service: the API gateway and the realtime
 # gateway (ticket redemption). The folded scalar gives the service one line of JSON. Stage the
 # optional Notification public keys in Identity before enabling the signed Notification caller.
-# Organization uses its own key for the verified-address lookup. Identity signs current
+# Organization uses its own key for the verified-address lookup, and Billing its own
+# (BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS, optional and empty until Billing calls it): stage
+# the Billing public keys in Identity before enabling the Billing caller. Identity signs current
 # membership requests with its separate key; Organization must trust that issuer before rollout.
 #
 # MIGRATION_DATABASE_URL is deliberately absent: the GitOps agent of cadenway-ops hands the
@@ -36,6 +38,7 @@ services:
         "realtime-gateway": [${REALTIME_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS}]}
       NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: ${NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS:-}
       ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: ${ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS:-}
+      BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: ${BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS:-}
       ORGANIZATION_SERVICE_URL: ${ORGANIZATION_SERVICE_URL:?required for membership authorization}
       IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK: ${IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK:?required for membership authorization}
       PASSWORD_PEPPER: ${IDENTITY_PASSWORD_PEPPER}

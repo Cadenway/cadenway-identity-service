@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   GetNotificationRecipientInternalResponse,
+  GetVerifiedEmailInternalResponse,
   ReserveAvatarUploadInternalResponse,
 } from '@cadenway/contracts/validators/internal/identity-service';
 import type { SearchMembership } from '@cadenway/contracts/types/internal/organization-service';
@@ -243,10 +244,12 @@ describe('identity-service wiring', () => {
   const gateway = keyPair();
   const notification = keyPair('test-notification-service');
   const organization = keyPair('test-organization-service');
+  const billing = keyPair('test-billing-service');
   let app: NestExpressApplication | undefined;
   let signer: InternalTokenSigner;
   let notificationSigner: InternalTokenSigner;
   let organizationSigner: InternalTokenSigner;
+  let billingSigner: InternalTokenSigner;
   let migrator: pg.Pool;
   let membershipAuthority:
     Awaited<ReturnType<typeof startOrganizationMembershipAuthority>> | undefined;
@@ -315,6 +318,7 @@ describe('identity-service wiring', () => {
       'ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS',
       JSON.stringify(organization.publicJwk),
     );
+    vi.stubEnv('BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS', JSON.stringify(billing.publicJwk));
     vi.stubEnv('PASSWORD_PEPPER', 'integration-test-password-pepper-000000000000');
     vi.stubEnv('WEBAUTHN_RP_ID', 'app.cadenway.localhost');
     vi.stubEnv('AUTHENTICATION_COUNTER_RETENTION_ENABLED', 'true');
@@ -360,6 +364,10 @@ describe('identity-service wiring', () => {
     organizationSigner = await InternalTokenSigner.create({
       issuer: 'organization-service',
       privateJwk: organization.privateJwk,
+    });
+    billingSigner = await InternalTokenSigner.create({
+      issuer: 'billing-service',
+      privateJwk: billing.privateJwk,
     });
   });
 
@@ -656,6 +664,102 @@ describe('identity-service wiring', () => {
         expect(malformed.status).toBe(400);
         expect(malformed.headers['cache-control']).toBe('no-store');
         expect(malformed.body).toMatchObject({ code: 'request.invalid' });
+      }
+    });
+
+    it('reads the verified address for Billing and Organization, each as its own system actor only', async () => {
+      const userId = randomUUID();
+      const unverifiedId = randomUUID();
+      const email = `${userId}@ateliernord.fr`;
+      await service()
+        .get(SystemTransactionRunner)
+        .run(({ client }) =>
+          client.query(
+            `insert into users (id, email, name, email_verified_at, language, time_zone, version)
+             values ($1, $3, 'Camille Martin', now(), 'fr', 'Europe/Paris', 1),
+                    ($2, $4, 'Unverified fixture', null, 'fr', 'Europe/Paris', 1)`,
+            [userId, unverifiedId, email, `${unverifiedId}@ateliernord.fr`],
+          ),
+        );
+      const server = request(service().getHttpServer());
+      const read = (id: string, token: string) =>
+        server
+          .get(`/internal/v1/users/${id}/verified-email`)
+          .set('Authorization', `Bearer ${token}`);
+      const billingActor = { type: 'system', id: 'billing-service' } as const;
+      const organizationActor = { type: 'system', id: 'organization-service' } as const;
+      const billingAuth = await billingSigner.sign('identity-service', {
+        actor: billingActor,
+        organizationId: null,
+      });
+      const organizationAuth = await organizationSigner.sign('identity-service', {
+        actor: organizationActor,
+        organizationId: null,
+      });
+
+      for (const token of [billingAuth, organizationAuth]) {
+        const allowed = await read(userId, token);
+        expect(allowed.status).toBe(200);
+        expect(allowed.headers['cache-control']).toBe('no-store');
+        expect(GetVerifiedEmailInternalResponse.parse(allowed.body)).toEqual({ email });
+      }
+      const unverified = await read(unverifiedId, billingAuth);
+      expect(unverified.status).toBe(404);
+      expect(unverified.headers['cache-control']).toBe('no-store');
+      expect(unverified.body).toMatchObject({ code: 'user.not-found' });
+
+      const anonymous = await server.get(`/internal/v1/users/${userId}/verified-email`);
+      expect(anonymous.status).toBe(401);
+      expect(anonymous.headers['cache-control']).toBe('no-store');
+      expect(anonymous.body).toMatchObject({ code: 'auth.token-missing' });
+
+      for (const token of [
+        await signer.sign('identity-service', { actor: billingActor, organizationId: null }),
+        await notificationSigner.sign('identity-service', {
+          actor: { type: 'system', id: 'notification-service' },
+          organizationId: null,
+        }),
+      ]) {
+        const wrongIssuer = await read(userId, token);
+        expect(wrongIssuer.status).toBe(403);
+        expect(wrongIssuer.headers['cache-control']).toBe('no-store');
+        expect(wrongIssuer.body).toMatchObject({ code: 'auth.issuer-not-allowed' });
+      }
+
+      for (const token of [
+        // Each issuer may act only as its own system actor, never as the other caller.
+        await billingSigner.sign('identity-service', {
+          actor: organizationActor,
+          organizationId: null,
+        }),
+        await organizationSigner.sign('identity-service', {
+          actor: billingActor,
+          organizationId: null,
+        }),
+        await billingSigner.sign('identity-service', {
+          actor: { type: 'user', id: userId },
+          organizationId: null,
+        }),
+        await billingSigner.sign('identity-service', {
+          actor: billingActor,
+          organizationId: atelierNordId,
+        }),
+        await billingSigner.sign('identity-service', {
+          actor: billingActor,
+          organizationId: null,
+          role: 'owner',
+        }),
+        await billingSigner.sign('identity-service', {
+          actor: billingActor,
+          organizationId: null,
+          scopes: ['billing:manage'],
+        }),
+      ]) {
+        const forbidden = await read(userId, token);
+        expect(forbidden.status).toBe(403);
+        expect(forbidden.headers['cache-control']).toBe('no-store');
+        expect(forbidden.body).toMatchObject({ code: 'auth.actor-not-allowed' });
+        expect(JSON.stringify(forbidden.body)).not.toContain(email);
       }
     });
 
