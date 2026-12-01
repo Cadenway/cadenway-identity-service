@@ -5,7 +5,8 @@
 The copy this service keeps of the memberships of cadenway-organization-service (decision 3 of the
 P2b plan): which account belongs to which organization, with which role. organization-service owns
 the organizations, the members and the invitations; this module only follows them from
-`member.joined.v1`, `member.role-changed.v1` and `member.removed.v1`, so that:
+`member.joined.v1`, `member.role-changed.v1`, `member.removed.v1` and
+`organization.ownership-transferred.v1`, so that:
 
 - the sessions module checks the choice of an organization and fills the `organizationId` and the
   `role` of a session introspection;
@@ -77,28 +78,37 @@ None.
 
 ## Events consumed
 
-| Event                    | Durable consumer                                | Effect                                     |
-| ------------------------ | ----------------------------------------------- | ------------------------------------------ |
-| `member.joined.v1`       | `identity-service__project-member-joined`       | Creates the membership, or nothing         |
-| `member.role-changed.v1` | `identity-service__project-member-role-changed` | Changes its role when its version is newer |
-| `member.removed.v1`      | `identity-service__project-member-removed`      | Marks it removed, for good                 |
+| Event                                   | Durable consumer                                  | Effect                                                                    |
+| --------------------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------- |
+| `member.joined.v1`                      | `identity-service__project-member-joined`         | Creates the membership, or nothing                                        |
+| `member.role-changed.v1`                | `identity-service__project-member-role-changed`   | Changes its role when its version is newer                                |
+| `member.removed.v1`                     | `identity-service__project-member-removed`        | Marks it removed, for good                                                |
+| `organization.ownership-transferred.v1` | `identity-service__project-ownership-transferred` | New owner `owner`, previous owner `admin`, each when its version is newer |
 
 - One durable pull consumer of `EVENTS` per event, filtered on its `evt.` subject, registered by
   `MemberEventsHandler` with the default `deliverPolicy: 'all'`: a new consumer reads every event
   the stream still holds, the events published before this service started included, as the
   contract requires of a copy. The handler has no outside effect, so reading again is harmless.
-- Grants: the `identity` NATS user may create, read, pull from and acknowledge on these three
+- Grants: the `identity` NATS user may create, read, pull from and acknowledge on these four
   consumers only, by their exact names and filters (cadenway-ops `compose/nats/nats-server.conf`,
   copied into `compose.dev.yaml`). A renamed handler, or one that consumes another event, is a new
   consumer: its grant reaches cadenway-ops and every environment before the release that adds it,
-  which otherwise fails at start-up.
+  which otherwise fails at start-up. `identity-service__project-ownership-transferred` (filter
+  `evt.organization.ownership-transferred.v1`) is such a consumer: cadenway-ops grants it before
+  this release deploys.
 - Deduplication: the deduplicator of `OutboxModule` runs each delivery in the tenant transaction of
   the organization of its envelope and records `(consumer, event id)` in `processed_events` there;
   a redelivery is skipped. The copy and the processed id commit together.
-- Order: the three events travel on three subjects and arrive in any order. The use case applies a
+- Order: the four events travel on four subjects and arrive in any order. The use cases apply a
   membership by its `version` (`Membership.apply`): an older or equal version changes nothing, a
   removal always applies and stays applied, a late join or role change never brings it back.
   `claimVersion` of the kit cannot order them: it keys versions per consumer.
+- Transfer of ownership: `ApplyOwnershipTransfer` applies the two changes of the event, the new
+  owner to `owner` and the previous owner to `admin`, each by its `membershipVersion`, exactly as a
+  `member.role-changed.v1` of that version (the contract emits no `member.role-changed.v1` for
+  them). Both run in the one tenant transaction of the event, locked in the order of their ids, and
+  commit together or not at all. organization-service accepts transfers only once this consumer,
+  task-service's and realtime-gateway's are deployed.
 - Redelivery schedule (P2b security follow-ups, decision 3): a failure (the database unavailable, a
   membership id stored under another account or organization) is redelivered by the kit after 1 s,
   5 s, 30 s, 2 min, 10 min, 30 min, then every hour, for 32 deliveries: the 31 failed deliveries
@@ -108,8 +118,9 @@ None.
   therefore outlasts any outage of the database shorter than a day, and the margin over 24 hours
   covers deliveries lost to a crashed replica, which the broker redelivers after the 30 s
   acknowledgement wait and which count as deliveries. Introspection backed by the current
-  authority does not rely on those deliveries to revoke access. The three consumers share the schedule: a
-  role change that lowers a role is a security projection as much as a removal, and a join given
+  authority does not rely on those deliveries to revoke access. The four consumers share the schedule: a
+  role change that lowers a role, a transfer of ownership included, is a security projection as much
+  as a removal, and a join given
   up would leave a member without access until an operator steps in.
   `memberEventsRedeliveryProvider` binds it to `MEMBER_EVENTS_REDELIVERY`; the kit sets
   `max_deliver` 32 on each durable consumer, updating an existing one in place, keeping its
@@ -157,7 +168,8 @@ then, within 7 days of its outbox retention, organization-service publishes the 
 - A membership is active from its first `member.joined.v1` or `member.role-changed.v1` until its
   `member.removed.v1`; a removed membership stays removed, and the person who joins again gets a
   new `memberId`, hence a new row.
-- The role is the role of the highest version applied.
+- The role is the role of the highest version applied. Only `organization.ownership-transferred.v1`
+  gives or takes the role `owner` after a membership begins.
 - A membership never moves: an event that names another organization or account than the stored
   copy is refused. In the tenant transaction of the event, row-level security hides the rows of any
   other organization: the insert of an id stored under another one inserts nothing, the row stays
@@ -171,6 +183,9 @@ then, within 7 days of its outbox retention, organization-service publishes the 
   organization of the event (`TenantMembershipsUnitOfWork` joins it). It locks the row; two events
   of a new membership handled at once both insert it with `on conflict do nothing`, the second then
   locks the stored row and applies itself.
+- `ApplyOwnershipTransfer` runs in the same tenant transaction of its event and applies its two
+  changes with the same steps, locking the two rows in the order of their ids so that it cannot
+  deadlock with another event of the same memberships.
 - `FindActiveMembership` runs in the system transaction of its caller (`SystemMembershipsUnitOfWork`
   joins it): the choice of an organization, the opening and the introspection of a session, the
   introspection of an API token.
@@ -205,8 +220,9 @@ then, within 7 days of its outbox retention, organization-service publishes the 
   (P2c-2, see the sessions module).
 - `tests/organization-context.int-spec.ts` proves, on real PostgreSQL and NATS, that member events
   published to the stream reach the copy, those published before the service started included,
-  in any order of versions, with a removal after a role change kept, and a redelivered event
-  applied once.
+  in any order of versions, with a removal after a role change kept, a redelivered event
+  applied once, and a transfer of ownership applied to both memberships once, a redelivery of it
+  changing nothing and an older transfer never undoing a later role change.
 - The schedule is the value of a token, not a constant of the handler, so that
   `tests/membership-redelivery.int-spec.ts` replaces it with delays of a fraction of a second and
   proves on real PostgreSQL and NATS, under the exact-name grant, that durable consumers left at
@@ -215,4 +231,4 @@ then, within 7 days of its outbox retention, organization-service publishes the 
   removal whose first five deliveries fail is applied by the sixth, each redelivered after its
   delay, that an event is given up after its last delivery, and that the broker refuses a
   consumer it does not grant. `member-events-handler.provider.spec.ts` pins the
-  production schedule the module subscribes the three consumers with.
+  production schedule the module subscribes the four consumers with.

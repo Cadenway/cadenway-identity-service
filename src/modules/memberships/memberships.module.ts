@@ -5,6 +5,7 @@ import { memberEventsRedeliveryProvider } from './composition/providers/adapters
 import { systemUnitOfWorkProvider } from './composition/providers/adapters/membership/system-unit-of-work.provider.js';
 import { tenantUnitOfWorkProvider } from './composition/providers/adapters/membership/tenant-unit-of-work.provider.js';
 import { applyMembershipChangeProvider } from './composition/providers/use-cases/membership/apply-membership-change.provider.js';
+import { applyOwnershipTransferProvider } from './composition/providers/use-cases/membership/apply-ownership-transfer.provider.js';
 import { findActiveMembershipProvider } from './composition/providers/use-cases/membership/find-active-membership.provider.js';
 import { findAuthoritativeMembershipProvider } from './composition/providers/use-cases/membership/find-authoritative-membership.provider.js';
 import { findOrganizationMemberProvider } from './composition/providers/use-cases/membership/find-organization-member.provider.js';
@@ -25,7 +26,8 @@ import { LockActiveMembership } from './public/membership/lock-active-membership
  *
  * @description
  * Composition root of the copy of the memberships of organization-service (see its `MODULE.md`):
- * the handler of the three member events with their redelivery schedule, and the reading the
+ * the handler of the three member events and of the transfer of ownership with their redelivery
+ * schedule, and the reading the
  * sessions and api-tokens modules consume through `FindActiveMembership`, the provider it exports.
  */
 @Module({
@@ -33,6 +35,7 @@ import { LockActiveMembership } from './public/membership/lock-active-membership
     tenantUnitOfWorkProvider,
     systemUnitOfWorkProvider,
     applyMembershipChangeProvider,
+    applyOwnershipTransferProvider,
     findActiveMembershipProvider,
     findAuthoritativeMembershipProvider,
     lockActiveMembershipProvider,

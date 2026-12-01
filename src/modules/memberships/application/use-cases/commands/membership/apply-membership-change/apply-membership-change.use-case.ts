@@ -1,7 +1,6 @@
-import { Membership } from '../../../../../domain/aggregates/membership/membership.aggregate.js';
-import { MembershipMismatchError } from '../../../../../domain/errors/membership/membership-mismatch.error.js';
 import type { MembershipRepository } from '../../../../ports/outbound/persistence/membership/membership-repository.port.js';
 import type { MembershipsUnitOfWork } from '../../../../ports/outbound/transactions/membership/memberships-unit-of-work.port.js';
+import { applyMembershipChangeTo } from '../../../../services/membership/membership-changes.service.js';
 import type { ApplyMembershipChangeInput } from './apply-membership-change.input.js';
 
 /**
@@ -59,25 +58,9 @@ export class ApplyMembershipChange {
    * it, then keeps it as a dead letter.
    */
   public async execute(input: ApplyMembershipChangeInput): Promise<void> {
-    await this.unitOfWork.run(async (memberships: MembershipRepository): Promise<void> => {
-      const stored: Membership | null = await memberships.lock(
-        input.organizationId,
-        input.memberId,
-      );
-      if (stored === null && (await memberships.insertIfAbsent(Membership.begin(input)))) {
-        return;
-      }
-      const current: Membership | null =
-        stored ?? (await memberships.lock(input.organizationId, input.memberId));
-      if (current === null) {
-        // The id exists, but row-level security hides it: it belongs to another organization.
-        throw new MembershipMismatchError();
-      }
-      const applied: Membership = current.apply(input);
-      if (applied !== current) {
-        await memberships.update(applied);
-      }
-    });
+    await this.unitOfWork.run((memberships: MembershipRepository): Promise<void> =>
+      applyMembershipChangeTo(memberships, input),
+    );
   }
   // #endregion
 }

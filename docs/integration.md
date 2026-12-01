@@ -16,7 +16,7 @@ Who the user is and how they sign in.
 
 **Events emitted**: `user.signed-up.v1`, `user.email-verified.v1`, `user.profile-updated.v1`, `user.password-changed.v1`, `user.email-changed.v1`, `user.deletion-scheduled.v1`, `user.deletion-cancelled.v1`, `user.deleted.v1`, `user.two-step-verification-changed.v1`, `session.revoked.v1`, `session.opened-on-new-device.v1` and the restricted `one-time-code.issued.v1` and `password-reset-link.issued.v1`, from `asyncapi/identity-service.yaml`. Planned, not in the contracts yet: `user.status-changed`, `api-token.created`, `api-token.revoked`.
 
-**Events consumed**: `member.joined.v1`, `member.role-changed.v1` and `member.removed.v1` of `asyncapi/organization-service.yaml`, for the copy of the memberships (module `memberships`). The choice of the current organization of a session checks it, and both introspections fill the organization and the role from it. A removal ends the organization of the member's sessions there, for good (a person who joins again gets a new membership and chooses the organization again), and makes its personal API tokens of that organization inactive.
+**Events consumed**: `member.joined.v1`, `member.role-changed.v1`, `member.removed.v1` and `organization.ownership-transferred.v1` of `asyncapi/organization-service.yaml`, for the copy of the memberships (module `memberships`). The choice of the current organization of a session checks it, and both introspections fill the organization and the role from it. A removal ends the organization of the member's sessions there, for good (a person who joins again gets a new membership and chooses the organization again), and makes its personal API tokens of that organization inactive.
 
 **External systems**: OAuth providers, customers' SAML identity providers, WebAuthn for security keys.
 
@@ -101,8 +101,8 @@ cite:
    organization for good, even if the person joins again.
 2. A new session starts in the organization the account last chose, when it is still a member
    there, else in none.
-3. The copy of the memberships follows `member.joined.v1`, `member.role-changed.v1` and
-   `member.removed.v1` from the start of the stream, by version, a removed membership staying
+3. The copy of the memberships follows `member.joined.v1`, `member.role-changed.v1`,
+   `member.removed.v1` and `organization.ownership-transferred.v1` from the start of the stream, by version, a removed membership staying
    removed; beyond the seven days of `EVENTS` it is rebuilt by organization-service (see the
    `MODULE.md` of the memberships module). A member event that fails is redelivered for about 25
    hours before its dead letter (P2b security follow-ups, decision 3), so that a removal outlasts

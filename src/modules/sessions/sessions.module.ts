@@ -38,6 +38,7 @@ import { checkSessionAuthenticationProvider } from './composition/providers/use-
 import { countOpenSessionsProvider } from './composition/providers/use-cases/session/count-open-sessions.provider.js';
 import { endRecentAuthenticationProvider } from './composition/providers/use-cases/session/end-recent-authentication.provider.js';
 import { eraseUserSessionsProvider } from './composition/providers/use-cases/session/erase-user-sessions.provider.js';
+import { getRecentAuthenticationProvider } from './composition/providers/use-cases/session/get-recent-authentication.provider.js';
 import { introspectTokenProvider } from './composition/providers/use-cases/session/introspect-token.provider.js';
 import { listUserSessionsProvider } from './composition/providers/use-cases/session/list-user-sessions.provider.js';
 import { openSessionProvider } from './composition/providers/use-cases/session/open-session.provider.js';
@@ -95,6 +96,7 @@ import { RevokeUserSessions } from './public/session/revoke-user-sessions.js';
     listUserSessionsProvider,
     checkSessionAuthenticationProvider,
     checkOrganizationSessionAuthenticationProvider,
+    getRecentAuthenticationProvider,
     authenticateSessionProvider,
     endRecentAuthenticationProvider,
     revokeUserSessionsProvider,

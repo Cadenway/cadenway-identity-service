@@ -6,6 +6,7 @@ import type { SearchMembership } from '@cadenway/contracts/types/internal/organi
 import {
   ChangePasswordInternalResponse,
   ConfirmPasswordResetInternalResponse,
+  GetRecentAuthenticationInternalResponse,
   InspectPasswordResetLinkInternalResponse,
   ListUserSessionsInternalResponse,
   ReauthenticateInternalResponse,
@@ -612,6 +613,109 @@ describe('identity-service account security', () => {
       expect(foreign.status).toBe(404);
       expect(foreign.body).toMatchObject({ code: 'session.not-found' });
       expect(await isActive(camille.token)).toBe(true);
+    });
+  });
+
+  describe('GET /internal/v1/sessions/{sessionId}/recent-authentication', () => {
+    it('answers the window of a fresh authentication, private and not cached, without extending it', async () => {
+      const camille = await signIn(await seedAccount('Camille'));
+      const path = `/internal/v1/sessions/${camille.sessionId}/recent-authentication`;
+      const [signedInAt] = await systemQuery<{ authenticated_at: Date }>(
+        'select authenticated_at from sessions where id = $1',
+        [camille.sessionId],
+      );
+
+      const first = await call('get', path, user(camille.userId));
+      const second = await call('get', path, user(camille.userId));
+
+      expect(first.status).toBe(200);
+      expect(first.headers['cache-control']).toBe('private, no-store');
+      const body = GetRecentAuthenticationInternalResponse.parse(first.body);
+      expect(Date.parse(body.authenticatedAt)).toBe(signedInAt?.authenticated_at.getTime());
+      expect(Date.parse(body.expiresAt) - Date.parse(body.authenticatedAt)).toBe(10 * 60_000);
+      expect(second.status).toBe(200);
+      expect(GetRecentAuthenticationInternalResponse.parse(second.body)).toEqual(body);
+      await expect(
+        systemQuery('select authenticated_at from sessions where id = $1', [camille.sessionId]),
+      ).resolves.toEqual([{ authenticated_at: signedInAt?.authenticated_at }]);
+    });
+
+    it('refuses a stale authentication with the methods that confirm it, then answers once confirmed', async () => {
+      const camille = await signIn(await seedAccount('Camille'));
+      const path = `/internal/v1/sessions/${camille.sessionId}/recent-authentication`;
+      await staleAuthentication(camille.sessionId);
+
+      const stale = await call('get', path, user(camille.userId));
+      const confirmed = await call(
+        'post',
+        `/internal/v1/sessions/${camille.sessionId}/reauthentication`,
+        user(camille.userId),
+        { password },
+      );
+      const fresh = await call('get', path, user(camille.userId));
+
+      expect(stale.status).toBe(403);
+      expect(stale.body).toMatchObject({
+        code: 'auth.reauthentication-required',
+        details: { methods: ['password'] },
+      });
+      expect(confirmed.status).toBe(200);
+      expect(fresh.status).toBe(200);
+      expect(GetRecentAuthenticationInternalResponse.parse(fresh.body)).toEqual(
+        ReauthenticateInternalResponse.parse(confirmed.body),
+      );
+    });
+
+    it('answers not found for a session of another user, an unknown one and an ended one', async () => {
+      const camille = await signIn(await seedAccount('Camille'));
+      const ines = await signIn(await seedAccount('Ines'));
+      const ended = await signIn(await seedAccount('Camille'));
+      expect(
+        (await call('delete', `/internal/v1/sessions/${ended.sessionId}`, user(ended.userId)))
+          .status,
+      ).toBe(204);
+
+      const responses = await Promise.all([
+        call(
+          'get',
+          `/internal/v1/sessions/${ines.sessionId}/recent-authentication`,
+          user(camille.userId),
+        ),
+        call(
+          'get',
+          `/internal/v1/sessions/${randomUUID()}/recent-authentication`,
+          user(camille.userId),
+        ),
+        call(
+          'get',
+          `/internal/v1/sessions/${ended.sessionId}/recent-authentication`,
+          user(ended.userId),
+        ),
+      ]);
+
+      for (const response of responses) {
+        expect(response.status).toBe(404);
+        expect(response.body).toMatchObject({ code: 'session.not-found' });
+      }
+    });
+
+    it('refuses a call without the internal token, by another actor, or with a malformed id', async () => {
+      const camille = await signIn(await seedAccount('Camille'));
+      const path = `/internal/v1/sessions/${camille.sessionId}/recent-authentication`;
+
+      const withoutToken = await request(app.getHttpServer()).get(path);
+      const bySystem = await call('get', path, system);
+      const malformed = await call(
+        'get',
+        '/internal/v1/sessions/not-a-session/recent-authentication',
+        user(camille.userId),
+      );
+
+      expect(withoutToken.status).toBe(401);
+      expect(withoutToken.body).toMatchObject({ code: 'auth.token-missing' });
+      expect(bySystem.status).toBe(403);
+      expect(bySystem.body).toMatchObject({ code: 'auth.actor-not-allowed' });
+      expect(malformed.status).toBe(400);
     });
   });
 
