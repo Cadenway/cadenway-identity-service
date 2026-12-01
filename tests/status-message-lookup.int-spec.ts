@@ -18,6 +18,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { AppModule } from '../src/app.module.js';
 import { appConfigSchema } from '../src/config/app-config.js';
+import { configurePrivateHttpPolicies } from '../src/infrastructure/private-http-policies.js';
 
 // `POST /internal/v1/status-messages/lookup` (the status messages of the members the gateway
 // lists for `GET /v1/members`) on the service as main.ts assembles it, against a disposable
@@ -244,6 +245,7 @@ describe('identity-service status message lookup', () => {
       },
       logDestination: { write: (): void => undefined },
     });
+    configurePrivateHttpPolicies(app);
     await app.init();
     gateway = await InternalTokenSigner.create({
       issuer: 'api-gateway',
@@ -376,6 +378,44 @@ describe('identity-service status message lookup', () => {
         })}`,
       );
     expect(ownRead.status).toBe(500);
+  });
+
+  it('reads a message stored with a clearsAt after year 9999 as absent, without failing the batch', async () => {
+    // PostgreSQL stores the instant and the checks of `users` allow it; the contract cannot write it.
+    const { rows } = await migrator.query<{ id: string }>(
+      `insert into users (email, name, email_verified_at, status_message_icon, status_message_text,
+                          status_message_clear_after, status_message_clears_at, status_message_version)
+       values ('far-future@ateliernord.fr', 'Far Future', now(), 'chat', 'En réunion', 'today',
+               '10000-01-01T00:00:00Z', 5)
+       returning id`,
+    );
+    const farFutureId = rows[0]?.id ?? '';
+
+    const items = itemsOf(await lookup({ userIds: [farFutureId, hugoId] }));
+
+    expect(items.get(farFutureId)).toEqual({
+      userId: farFutureId,
+      statusMessage: null,
+      version: 5,
+    });
+    expect(items.get(hugoId)).toMatchObject({ statusMessage: { text: 'Concentration' } });
+  });
+
+  it('keeps a malformed JSON body private', async () => {
+    const response = await request(app.getHttpServer())
+      .post('/internal/v1/status-messages/lookup')
+      .set(
+        'Authorization',
+        `Bearer ${await gateway.sign('identity-service', {
+          actor: { type: 'user', id: camilleId },
+          organizationId: atelierNordId,
+        })}`,
+      )
+      .set('Content-Type', 'application/json')
+      .send('{"userIds": [');
+
+    expect(response.status).toBe(400);
+    expect(response.headers['cache-control']).toBe('no-store');
   });
 
   it('reads 100 accounts at once', async () => {
