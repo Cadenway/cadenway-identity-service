@@ -17,7 +17,8 @@ The sign-in sessions of the browsers:
   not use in the last 90 days);
 - the recent authentication of each session (decision 4 of P2c): when its person last proved who
   they are, which the change of address, the scheduling of the deletion and the creation of a
-  personal API token require within 10 minutes;
+  personal API token require within 10 minutes, and which the API gateway reads before it forwards
+  a request of a transfer of ownership to organization-service;
 - the current organization of a session (P2b plan, decision 2): its choice, the last organization
   each account chose, where its next sessions start, and the organization, the role and the scopes
   of the introspection;
@@ -137,19 +138,29 @@ binary cannot read.
 From `openapi/internal/identity-service.yaml` of the installed `@cadenway/contracts`; issuer
 `api-gateway` only, no organization (one the internal token carries is ignored).
 
-| Route                                                   | Actor    | Success                     | Refusals                                                        |
-| ------------------------------------------------------- | -------- | --------------------------- | --------------------------------------------------------------- |
-| `POST /internal/v1/tokens/introspect`                   | `system` | 200, `active` true or false | 400, 503 if the configured membership authority is unavailable  |
-| `DELETE /internal/v1/sessions/{sessionId}`              | `user`   | 204                         | 400, 404 `session.not-found`                                    |
-| `PUT /internal/v1/sessions/{sessionId}/organization`    | `user`   | 200, organization and role  | 400, 404 `session.not-found`, 404 `organization.not-found`      |
-| `POST /internal/v1/sessions/{sessionId}/revoke-others`  | `user`   | 200, `revokedCount`         | 400, 404 `session.not-found`                                    |
-| `GET /internal/v1/users/{userId}/sessions`              | `user`   | 200, one page               | 400, 404 `user.not-found`, 404 `session.not-found`              |
-| `GET /internal/v1/organization/authentication-policy`   | `user`   | 200, policy and `ETag`      | 403 `organization.role-forbidden`, 404 `organization.not-found` |
-| `PATCH /internal/v1/organization/authentication-policy` | `user`   | 200, policy and `ETag`      | 400, 403, 404, 409 `auth.two-step-not-enabled`, 412             |
+| Route                                                         | Actor    | Success                              | Refusals                                                           |
+| ------------------------------------------------------------- | -------- | ------------------------------------ | ------------------------------------------------------------------ |
+| `POST /internal/v1/tokens/introspect`                         | `system` | 200, `active` true or false          | 400, 503 if the configured membership authority is unavailable     |
+| `DELETE /internal/v1/sessions/{sessionId}`                    | `user`   | 204                                  | 400, 404 `session.not-found`                                       |
+| `PUT /internal/v1/sessions/{sessionId}/organization`          | `user`   | 200, organization and role           | 400, 404 `session.not-found`, 404 `organization.not-found`         |
+| `POST /internal/v1/sessions/{sessionId}/revoke-others`        | `user`   | 200, `revokedCount`                  | 400, 404 `session.not-found`                                       |
+| `GET /internal/v1/sessions/{sessionId}/recent-authentication` | `user`   | 200, the window, `private, no-store` | 400, 403 `auth.reauthentication-required`, 404 `session.not-found` |
+| `GET /internal/v1/users/{userId}/sessions`                    | `user`   | 200, one page                        | 400, 404 `user.not-found`, 404 `session.not-found`                 |
+| `GET /internal/v1/organization/authentication-policy`         | `user`   | 200, policy and `ETag`               | 403 `organization.role-forbidden`, 404 `organization.not-found`    |
+| `PATCH /internal/v1/organization/authentication-policy`       | `user`   | 200, policy and `ETag`               | 400, 403, 404, 409 `auth.two-step-not-enabled`, 412                |
 
 `POST /internal/v1/sessions/{sessionId}/reauthentication` is served by the accounts module, which
 owns the password, the authenticator app and their lockouts, and records the recent authentication
 through `AuthenticateSession`.
+
+`GET .../recent-authentication` (`GetRecentAuthentication`) is what the gateway checks before it
+calls organization-service for `POST /v1/organization/ownership-transfer`. It applies the rule of
+the guarded routes of this service (`Session.recentAuthenticationAt`: 10 minutes, a second factor
+only for an account with two-step verification) and answers the window (`authenticatedAt`,
+`expiresAt`), else `403 auth.reauthentication-required` with `details.methods` (`[password]` or
+`[authenticator-app]`). It reads one session by its id and the user of the internal token, in a
+system transaction, and writes nothing: the window is neither opened nor extended, and no activity
+is recorded. A session of another user, an unknown or an ended one answers `404 session.not-found`.
 
 The two routes of the authentication policy require the organization of the internal token, the
 current one of the session, and run in its tenant transaction; only its owner and its admins read

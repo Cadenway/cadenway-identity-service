@@ -314,6 +314,18 @@ describe('Session and two-step verification (P2c-2)', () => {
     expect(session.isRecentlyAuthenticatedAt(twoStepAt(10 * MINUTE), true)).toBe(false);
   });
 
+  it('reads the window that counts for the account, from the proof to 10 minutes later', () => {
+    const twoStep: Session = openedTwoStep('two-step');
+    const password: Session = openedTwoStep('password');
+    const window = { authenticatedAt: twoStepAt(0), expiresAt: twoStepAt(10 * MINUTE) };
+
+    expect(twoStep.recentAuthenticationAt(twoStepAt(9 * MINUTE), true)).toEqual(window);
+    expect(password.recentAuthenticationAt(twoStepAt(9 * MINUTE), false)).toEqual(window);
+    expect(password.recentAuthenticationAt(twoStepAt(MINUTE), true)).toBeNull();
+    expect(twoStep.recentAuthenticationAt(twoStepAt(10 * MINUTE), true)).toBeNull();
+    expect(openedTwoStep(null).recentAuthenticationAt(twoStepAt(0), false)).toBeNull();
+  });
+
   it('opens no window for a sign-in on a trusted device', () => {
     const session: Session = openedTwoStep(null);
 

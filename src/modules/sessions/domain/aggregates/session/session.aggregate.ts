@@ -1,5 +1,6 @@
 import { InvalidSessionStateError } from '../../errors/session/invalid-session-state.error.js';
 import { SessionEndedError } from '../../errors/session/session-ended.error.js';
+import type { RecentAuthenticationWindow } from '../../value-objects/session/recent-authentication-window.value-object.js';
 import type { SessionAuthenticationMethod } from '../../value-objects/session/session-authentication-method.value-object.js';
 import type { SessionMembership } from '../../value-objects/session/session-membership.value-object.js';
 import type { SessionStart } from '../../value-objects/session/session-start.value-object.js';
@@ -406,12 +407,30 @@ export class Session {
    * @returns {boolean} `true` inside a window that counts.
    */
   public isRecentlyAuthenticatedAt(now: Date, twoStepRequired: boolean = false): boolean {
+    return this.recentAuthenticationAt(now, twoStepRequired) !== null;
+  }
+
+  /**
+   * Method recentAuthenticationAt
+   *
+   * @description
+   * The window of recent authentication that counts for the account at an instant, by the rules of
+   * `isRecentlyAuthenticatedAt`, or `null` outside one. Reading it neither opens nor extends it.
+   *
+   * @param {Date} now - The instant.
+   * @param {boolean} twoStepRequired - Whether the account has two-step verification.
+   * @returns {RecentAuthenticationWindow | null} The window, or `null` outside one that counts.
+   */
+  public recentAuthenticationAt(
+    now: Date,
+    twoStepRequired: boolean = false,
+  ): RecentAuthenticationWindow | null {
     const authenticatedAt: Date | null = this.state.authenticatedAt;
-    return (
-      authenticatedAt !== null &&
-      now.getTime() < authenticatedAt.getTime() + Session.RECENT_AUTHENTICATION_MS &&
-      (!twoStepRequired || this.opensByTwoStep())
-    );
+    if (authenticatedAt === null || (twoStepRequired && !this.opensByTwoStep())) {
+      return null;
+    }
+    const expiresAt: Date = new Date(authenticatedAt.getTime() + Session.RECENT_AUTHENTICATION_MS);
+    return now.getTime() < expiresAt.getTime() ? { authenticatedAt, expiresAt } : null;
   }
 
   /**
