@@ -87,6 +87,26 @@ describe('appConfigSchema', () => {
     ).toThrow(/ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS/u);
   });
 
+  it('trusts the separate public Billing issuer without replacing existing issuers', () => {
+    const key = { kty: 'OKP', crv: 'Ed25519', x: 'D'.repeat(43), kid: 'billing-fixture' };
+    const config = loadConfig(appConfigSchema, {
+      ...complete,
+      BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: JSON.stringify(key),
+    });
+    expect(config.INTERNAL_TOKEN_TRUSTED_ISSUERS).toMatchObject({ 'billing-service': [key] });
+    expect(config.INTERNAL_TOKEN_TRUSTED_ISSUERS['api-gateway']).toHaveLength(1);
+    expect(
+      loadConfig(appConfigSchema, { ...complete, BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: '' })
+        .INTERNAL_TOKEN_TRUSTED_ISSUERS,
+    ).not.toHaveProperty('billing-service');
+    expect(() =>
+      loadConfig(appConfigSchema, {
+        ...complete,
+        BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: JSON.stringify({ ...key, d: 'fixture' }),
+      }),
+    ).toThrow(/BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS/u);
+  });
+
   describe('current membership authority', () => {
     const origin = 'http://organization-service:3011';
     const signingKey = {

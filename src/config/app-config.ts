@@ -34,9 +34,11 @@ import { socialSignInConfigShape, type SocialSignInConfig } from './social-sign-
  *   accepts an anonymous local broker, but every broker of Cadenway refuses a connection without
  *   them.
  * - `INTERNAL_TOKEN_AUDIENCE` and `INTERNAL_TOKEN_TRUSTED_ISSUERS`: the `aud` this service accepts
- *   and the public keys of the backends allowed to call it. Hosting can add verified Notification
- *   public keys through `NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS` and
- *   `ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`.
+ *   and the public keys of the backends allowed to call it. Hosting can add the verified public
+ *   keys of the Notification, Organization and Billing issuers through
+ *   `NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`,
+ *   `ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS` and
+ *   `BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`.
  * - `ORGANIZATION_SERVICE_URL` and `IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`: optional
  *   Organization service origin and signing key, supplied together for proof-dependent routes.
  *   The hosted Compose definition requires both. Local calls that require a proof fail closed when
@@ -260,6 +262,7 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
     ...internalTokenVerifierConfigShape,
     NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: optionalPublicKeys('notification-service'),
     ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: optionalPublicKeys('organization-service'),
+    BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: optionalPublicKeys('billing-service'),
     ORGANIZATION_SERVICE_URL: z
       .string()
       .trim()
@@ -303,12 +306,14 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
     ({
       NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: notificationKeys,
       ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: organizationKeys,
+      BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: billingKeys,
       ...config
     }): AppConfig => ({
       ...config,
       INTERNAL_TOKEN_TRUSTED_ISSUERS: {
         ...notificationKeys,
         ...organizationKeys,
+        ...billingKeys,
         ...config.INTERNAL_TOKEN_TRUSTED_ISSUERS,
       },
     }),

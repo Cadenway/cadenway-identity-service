@@ -7,6 +7,7 @@ import {
   InternalAccess,
   ProblemException,
   getOrganizationContext,
+  principalOf,
   zodDto,
 } from '@cadenway/nest-common';
 import { Controller, Get, Param, Req } from '@nestjs/common';
@@ -16,9 +17,29 @@ import { GetNotificationRecipient } from '../../../../application/use-cases/quer
 
 class VerifiedEmailPath extends zodDto(GetVerifiedEmailInternalParams) {}
 
-/** Gives Organization the current verified address needed to resolve addressed invitations. */
+/**
+ * Constant verifiedEmailCallers
+ *
+ * @description
+ * The issuers `getVerifiedEmailInternal` accepts, each only with its own unscoped `system` actor:
+ * Organization for its invitation operations and Billing for its sales requests.
+ *
+ * @type {readonly ['organization-service', 'billing-service']}
+ */
+const verifiedEmailCallers = ['organization-service', 'billing-service'] as const;
+
+/**
+ * Class VerifiedEmailController
+ *
+ * @description
+ * `GET /internal/v1/users/{userId}/verified-email`: gives Organization (addressed invitations) and
+ * Billing (the sales request e-mail) the current verified address of the authenticated actor of
+ * their operation. The kit's guard refuses any other issuer (`403 auth.issuer-not-allowed`); the
+ * route then refuses an actor that is not the unscoped `system` actor named after the issuer of its
+ * token, or a token carrying an organization, a role or scopes (`403 auth.actor-not-allowed`).
+ */
 @Controller('internal/v1/users/:userId/verified-email')
-@InternalAccess({ issuers: ['organization-service'], actors: ['system'], organization: 'optional' })
+@InternalAccess({ issuers: verifiedEmailCallers, actors: ['system'], organization: 'optional' })
 export class VerifiedEmailController {
   // #region Constructor
   /** Binds the lookup for the account's current verified email. */
@@ -26,16 +47,19 @@ export class VerifiedEmailController {
   // #endregion
 
   // #region Methods
-  /** Returns only the verified email to Organization's unscoped system actor. */
+  /** Returns only the verified email to the caller's own unscoped system actor. */
   @Get()
   public async read(
     @Param() { userId }: VerifiedEmailPath,
     @Req() request: Request,
   ): Promise<VerifiedEmail> {
     const context = getOrganizationContext();
+    const issuer = principalOf(request)?.issuer;
     if (
+      issuer === undefined ||
+      !(verifiedEmailCallers as readonly string[]).includes(issuer) ||
       context?.actor.type !== 'system' ||
-      context.actor.id !== 'organization-service' ||
+      context.actor.id !== issuer ||
       context.organizationId !== null ||
       context.role !== null ||
       context.scopes.length !== 0

@@ -256,7 +256,13 @@ An account state the service cannot read returns `503 upstream.unavailable`. All
 `Cache-Control: no-store`. The read appends no event.
 
 Organization calls `GET /internal/v1/users/{userId}/verified-email` to resolve addressed
-invitations. Only its unscoped system token is accepted. This read applies the same account
+invitations, and Billing calls it for the e-mail of a sales request. Each caller is accepted only
+as its own unscoped system actor: issuer `organization-service` with actor
+`{system, organization-service}`, or issuer `billing-service` with actor `{system, billing-service}`.
+Another issuer answers `403 auth.issuer-not-allowed`; another actor type or id (the other caller's
+included), or a token with an organization, role or scopes, answers `403 auth.actor-not-allowed`.
+Identity cannot check that the path names the authenticated actor of the caller's operation: each
+caller is bound by the contract to ask only for that account. This read applies the same account
 eligibility check and exposes just the current verified email, with the same cache and error policy.
 
 The avatar routes are under `/internal/v1/users/{userId}`. The API gateway reserves an upload

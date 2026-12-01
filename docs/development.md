@@ -103,7 +103,10 @@ For hosted deployment, release Identity with the recipient route first. Ops then
 `NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS` to Identity as comma-separated public JWKs and
 verifies the trust before enabling the signed caller in Notification. An absent, empty or `null`
 value leaves Notification untrusted. The explicit issuer map takes precedence when it already
-contains `notification-service`.
+contains `notification-service`. `ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS` and
+`BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS` work the same way for the `organization-service` and
+`billing-service` issuers, which may only read the verified address of the actor of their own
+operation. Ops supplies the Billing keys to Identity before Billing enables its caller.
 
 ### Calling the service locally
 
