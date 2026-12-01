@@ -1253,6 +1253,11 @@ describe('identity-service authentication flows', () => {
         displayName: null,
         jobTitle: null,
         timeZone: 'Europe/Paris',
+        dateFormat: 'numeric',
+        weekStart: 'monday',
+        listDensity: 'standard',
+        reducedMotion: false,
+        singleKeyShortcuts: true,
         passwordChangedAt: anyString,
         version: 3,
       });
@@ -1873,6 +1878,11 @@ describe('identity-service authentication flows', () => {
         displayName: null,
         jobTitle: null,
         timeZone: 'Europe/Paris',
+        dateFormat: 'numeric',
+        weekStart: 'monday',
+        listDensity: 'standard',
+        reducedMotion: false,
+        singleKeyShortcuts: true,
         passwordChangedAt: anyString,
         version: 3,
       });

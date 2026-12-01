@@ -17,6 +17,12 @@ import type { UpdateUserProfileInput } from './update-user-profile.input.js';
  * (`User.updateProfile`), writes the account and appends `user.profile-updated.v1` together; a
  * patch that changes nothing writes nothing and appends nothing.
  *
+ * - A patch that moves preferences only writes the account with the next version and appends
+ *   nothing: the preferences concern the person's own clients and do not travel
+ *   (`updateUser` of `openapi/internal/identity-service.yaml`, `@cadenway/contracts` 0.50.0).
+ * - A patch that moves both appends the event once, its `changed` naming the members of the
+ *   profile only.
+ *
  * - Another id, or an unknown one, answers `user.not-found`: a user changes its own profile only.
  * - A version `If-Match` does not accept answers `request.version-mismatch`, with the current one.
  */
@@ -74,8 +80,10 @@ export class UpdateUserProfile {
         throw new AccountRefusal({ reason: 'version-mismatch', version: user.version });
       }
       const update: ProfileUpdate = user.updateProfile(input.patch);
-      if (update.changed.length > 0) {
+      if (update.changed.length > 0 || update.changedPreferences.length > 0) {
         await store.users.update(update.user);
+      }
+      if (update.changed.length > 0) {
         await store.events.userProfileUpdated(update.user, update.changed);
       }
       return toAccountView(update.user);

@@ -1,4 +1,5 @@
 import type { User } from '../../aggregates/account/user.aggregate.js';
+import type { AccountPreferencesSnapshot } from '../preferences/account-preferences-snapshot.value-object.js';
 
 /**
  * Interface ProfileUpdate
@@ -6,7 +7,8 @@ import type { User } from '../../aggregates/account/user.aggregate.js';
  * @description
  * The account after a profile patch and the members that moved, in the order of the contract
  * (`changed` of `user.profile-updated.v1`): `name`, `displayName`, `jobTitle`, `timeZone`,
- * `language`. An empty `changed` means the patch changed nothing and `user` is the same account.
+ * `language`, and apart from them the preferences that moved, which never travel in an event. Both
+ * empty mean the patch changed nothing and `user` is the same account.
  */
 export interface ProfileUpdate {
   // #region Properties
@@ -25,11 +27,23 @@ export interface ProfileUpdate {
    * Property changed
    *
    * @description
-   * The members that moved.
+   * The members of the profile that moved, the `changed` of `user.profile-updated.v1`.
    *
    * @type {readonly string[]}
    * @readonly
    */
   readonly changed: readonly string[];
+
+  /**
+   * Property changedPreferences
+   *
+   * @description
+   * The preferences that moved, in the order of the contract: they take the next version of the
+   * account but emit nothing.
+   *
+   * @type {readonly (keyof AccountPreferencesSnapshot)[]}
+   * @readonly
+   */
+  readonly changedPreferences: readonly (keyof AccountPreferencesSnapshot)[];
   // #endregion
 }

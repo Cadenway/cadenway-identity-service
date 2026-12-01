@@ -1,8 +1,13 @@
+import type { DateFormat } from '../../../domain/value-objects/preferences/date-format.value-object.js';
+import type { ListDensity } from '../../../domain/value-objects/preferences/list-density.value-object.js';
+import type { WeekStart } from '../../../domain/value-objects/preferences/week-start.value-object.js';
+
 /**
  * Interface AccountView
  *
  * @description
- * An account as the use cases return it (`User` of the contract).
+ * An account as the use cases return it (`User` of the contract), its five preferences always
+ * present.
  */
 export interface AccountView {
   // #region Properties
@@ -85,6 +90,21 @@ export interface AccountView {
    * @readonly
    */
   readonly timeZone: string;
+
+  /** "Format de date" of Compte › Préférences. */
+  readonly dateFormat: DateFormat;
+
+  /** "Début de semaine" of Compte › Préférences. */
+  readonly weekStart: WeekStart;
+
+  /** "Densité des listes" of Compte › Préférences. */
+  readonly listDensity: ListDensity;
+
+  /** "Réduire les animations" of Compte › Préférences. */
+  readonly reducedMotion: boolean;
+
+  /** "Raccourcis à une touche" of Compte › Préférences. */
+  readonly singleKeyShortcuts: boolean;
 
   /**
    * Property version

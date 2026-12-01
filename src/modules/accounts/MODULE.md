@@ -5,8 +5,10 @@
 Who the person is and how they prove it, before and after a session exists:
 
 - users: name, address, language, the verified flag, the version of the account and its count of
-  accepted sign-ups, the profile of the mockup's "Profil" (display name, job title, time zone), when
-  the password was last set, and a scheduled deletion;
+  accepted sign-ups, the profile of the mockup's "Profil" (display name, job title, time zone), the
+  five preferences of Compte › Préférences (date format, first day of the week, list density,
+  reduced motion, single-key shortcuts; the theme stays on each device), when the password was
+  last set, and a scheduled deletion;
 - password credentials: the argon2id hash of each password, with the pepper;
 - one-time codes: the 6-digit codes of the email verification, of the sign-in by email and of the
   change of address, stored as keyed hashes, with their expiry and their wrong attempts;
@@ -97,6 +99,15 @@ version) are added `NOT VALID`, like those of 0010, so the migration takes the l
 briefly without scanning it; every existing row holds them, and new and updated rows are checked. A
 choice added to the contract later needs a migration that replaces the check. Rolling back to the
 previous image leaves the columns unread and unwritten.
+`users.date_format` (default `numeric`), `users.week_start` (`monday`), `users.list_density`
+(`standard`), `users.reduced_motion` (`false`) and `users.single_key_shortcuts` (`true`), all
+`not null`, come from `migrations/0013_account_preferences.sql`, expand only and without a
+backfill: a constant default is a metadata-only change, so every existing account reads the
+defaults of the contract, and the three checks that close the enumerations to the choices of
+`@cadenway/contracts` 0.50.0 are added `NOT VALID`, like those of 0012. Rolling back to the
+previous image leaves the columns unread and unwritten (its inserts take the defaults). A choice
+added to the contract later needs a migration that replaces its check, and a release that reads
+the new value before one writes it, since this release refuses to restore an account holding it.
 The six tables of two-step verification come from `migrations/0005_two_step_verification.sql`, which
 only creates them (expand only): `two_step_verifications` holds the sealed secret of the app
 (`authenticator_secret`), when it was configured, the last accepted time step, the WebAuthn handle of
@@ -215,6 +226,12 @@ where applicable, then uses the ordinary session and two-step policies.
 | `POST .../security-keys/{securityKeyId}/remove`                 | `user`      | 204                          | 400, 403 `auth.reauthentication-required`, 404 `user.not-found`, `session.not-found`, `security-key.not-found`                                                                                                      |
 
 Every route also answers the 401 and 403 of the internal token guard. A 429 carries `Retry-After`.
+Every `User` this module answers (the read, the profile patch, the change of password, the
+confirmation of an address and the `user` of each issued session) carries the five preferences,
+always present since `@cadenway/contracts` 0.50.0: the gateway and the clients read their presence
+as the sign that this service saves them. `PATCH /internal/v1/users/{userId}` takes them in the same
+merge patch as the profile, each optional; `null` or a value outside the closed enumeration of
+`ProfilePatch` answers `400 request.invalid` with an issue on the member.
 The sign-ins answer `deletionCancelled` in their `200`, and the answers of a challenge
 `trustedDevice` when asked. `403 auth.reauthentication-required` carries `details.methods`:
 `[password]` for an account without two-step verification, `[authenticator-app]` with it;
@@ -269,7 +286,7 @@ All appended to the outbox in the transaction of the use case, in a system trans
 | --------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
 | `user.signed-up.v1`                     | Each accepted sign-up, again with the next version                                                             | The user                                 |
 | `user.email-verified.v1`                | The code of a sign-up is accepted                                                                              | The user                                 |
-| `user.profile-updated.v1`               | A profile patch changed something                                                                              | The user                                 |
+| `user.profile-updated.v1`               | A profile patch changed a member of the profile (never for preferences alone)                                  | The user                                 |
 | `user.avatar-changed.v1`                | The account adopts, replaces or clears its opaque avatar reference                                             | The user                                 |
 | `user.avatar-upload-abandoned.v1`       | The bounded expiry worker commits a terminal unused upload decision                                            | `system`, identity-service               |
 | `user.status-message-changed.v1`        | A save or a clear changed the current status message                                                           | The user                                 |
@@ -357,6 +374,15 @@ None.
   profile and the members that moved; one that moves nothing answers the same version and emits
   nothing. `If-Match`, optional, must name the current version (`request.version-mismatch` with
   `details.version`); `*` matches any.
+- The same patch saves the preferences of Compte › Préférences, each alone as the person picks it:
+  `dateFormat` (`numeric`, `abbreviated`, `iso`), `weekStart` (`monday`, `sunday`, `saturday`),
+  `listDensity` (`compact`, `standard`, `comfortable`), `reducedMotion` and `singleKeyShortcuts`
+  (booleans); an account that never set them has `numeric`, `monday`, `standard`, `false` and
+  `true`. A patch that moves a preference takes the next version, once whatever else moves, under
+  the same `If-Match`; preferences concern the person's own clients and do not travel, so a patch
+  that moves only preferences emits nothing and one that also moves the profile emits
+  `user.profile-updated.v1` with `changed` naming the profile members only. The theme stays on
+  each device and is not stored.
 - `passwordChangedAt` is set by the sign-up (and a later sign-up of a pending account), a change and
   a reset; a change and a reset take the next version.
 - A change of password checks, in this order, the account and the session, the new password
@@ -715,6 +741,17 @@ the sessions, api-tokens and memberships modules join the transaction of the use
   opaque kebab-case name: the contract validator restricts the saved one to `StatusMessageIcon` and
   returns it as the extensible `StatusMessageIconValue`, and this service has no behavior per
   pictogram, so the domain and the table carry no enumeration of it.
+- The preferences are five columns of `users`, like the profile, rather than a separate table or a
+  JSON document: they belong to the account, are read with it by every `User` answer, change under
+  its row lock and its `version` (the contract says a change of one moves the account version), and
+  are erased with it. Each enumeration is `text` with a check (`cw-database-conventions`), and the
+  domain (`AccountPreferences`) closes it to the same choices, so a stored account always matches
+  the response schema.
+- `tests/account-preferences.int-spec.ts` proves, on real PostgreSQL and NATS, the defaults of an
+  account written before migration 0013, each preference saved alone with the next version, a
+  patch of saved values answering the same version, `412` on a stale `If-Match`, `400` for `null`
+  and unknown values, no event for preferences alone, the `changed` of a mixed patch, and the
+  checks of 0013, every `200` parsed with the validators of the contract.
 - `tests/status-message.int-spec.ts` proves, on real PostgreSQL and NATS, the three routes with
   their `ETag`, `If-Match` and `412`, the computed `clearsAt`, the identical save, the expiry read
   as `null` at the same version without an event, the payload of `user.status-message-changed.v1`

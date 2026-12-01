@@ -7,11 +7,13 @@ import { InvalidProfileError } from '../../errors/accounts/invalid-profile.error
 import { InvalidUserStateError } from '../../errors/accounts/invalid-user-state.error.js';
 import { SignUpReplacedError } from '../../errors/accounts/sign-up-replaced.error.js';
 import { DeletionAlreadyScheduledError } from '../../errors/deletion/deletion-already-scheduled.error.js';
+import { InvalidPreferenceError } from '../../errors/preferences/invalid-preference.error.js';
 import { EmailAddress } from '../../value-objects/email/email-address.value-object.js';
 import { AvatarUpload } from '../avatar-upload/avatar-upload.aggregate.js';
 import type { UserRegistration } from './user-registration.aggregate.js';
 import type { UserState } from './user-state.aggregate.js';
 import { User } from './user.aggregate.js';
+import { AccountPreferences } from '../../value-objects/preferences/account-preferences.value-object.js';
 
 /** When the sign-ups of the specs set the password. */
 const SIGNED_UP_AT: Date = new Date('2026-11-08T13:07:00Z');
@@ -42,6 +44,7 @@ function unverified(): User {
     displayName: null,
     jobTitle: null,
     timeZone: 'Europe/Paris',
+    preferences: AccountPreferences.DEFAULT,
     emailVerifiedAt: null,
     version: 1,
     signUpCount: 1,
@@ -65,6 +68,7 @@ describe('User', () => {
       displayName: null,
       jobTitle: null,
       timeZone: 'Europe/Paris',
+      preferences: AccountPreferences.DEFAULT,
       version: 1,
       signUpCount: 1,
       passwordChangedAt: SIGNED_UP_AT,
@@ -146,6 +150,7 @@ describe('User', () => {
       displayName: null,
       jobTitle: null,
       timeZone: 'Europe/Paris',
+      preferences: AccountPreferences.DEFAULT,
       emailVerifiedAt: null,
       version: 1,
       signUpCount: 1,
@@ -205,6 +210,7 @@ describe('User', () => {
     const update = account.updateProfile({ name: ' Camille Martin ', language: 'fr' });
 
     expect(update.changed).toEqual([]);
+    expect(update.changedPreferences).toEqual([]);
     expect(update.user).toBe(account);
     expect(account.updateProfile({}).user).toBe(account);
   });
@@ -219,6 +225,53 @@ describe('User', () => {
     );
     expect(() => account.updateProfile({ jobTitle: 'x'.repeat(121) })).toThrow(InvalidProfileError);
     expect(() => account.updateProfile({ timeZone: '' })).toThrow(InvalidProfileError);
+  });
+});
+
+describe('User preferences', () => {
+  it('registers an account with the default preferences of Compte › Préférences', () => {
+    expect(User.register(CAMILLE, 'Camille Martin', SIGNED_UP_AT).preferences).toBe(
+      AccountPreferences.DEFAULT,
+    );
+  });
+
+  it('saves a preference alone with the next version, outside the changed profile members', () => {
+    const update = unverified().updateProfile({ listDensity: 'compact' });
+
+    expect(update.changed).toEqual([]);
+    expect(update.changedPreferences).toEqual(['listDensity']);
+    expect(update.user.version).toBe(2);
+    expect(update.user.preferences.snapshot).toEqual({
+      ...AccountPreferences.DEFAULT.snapshot,
+      listDensity: 'compact',
+    });
+  });
+
+  it('takes one next version for a patch that moves the profile and preferences together', () => {
+    const update = unverified().updateProfile({
+      jobTitle: 'Responsable produit',
+      dateFormat: 'iso',
+      reducedMotion: true,
+    });
+
+    expect(update.changed).toEqual(['jobTitle']);
+    expect(update.changedPreferences).toEqual(['dateFormat', 'reducedMotion']);
+    expect(update.user.version).toBe(2);
+  });
+
+  it('changes nothing, and keeps the version, for preferences equal to the current ones', () => {
+    const account: User = unverified();
+    const update = account.updateProfile({ weekStart: 'monday', singleKeyShortcuts: true });
+
+    expect(update.changed).toEqual([]);
+    expect(update.changedPreferences).toEqual([]);
+    expect(update.user).toBe(account);
+  });
+
+  it('refuses a preference outside its choices with a typed error', () => {
+    const patch = { weekStart: 'friday' } as unknown as Parameters<User['updateProfile']>[0];
+
+    expect(() => unverified().updateProfile(patch)).toThrow(InvalidPreferenceError);
   });
 });
 
@@ -426,6 +479,7 @@ describe('User security', () => {
       displayName: null,
       jobTitle: null,
       timeZone: 'Europe/Paris',
+      preferences: AccountPreferences.DEFAULT,
       emailVerifiedAt: null,
       version: 3,
       signUpCount: 1,

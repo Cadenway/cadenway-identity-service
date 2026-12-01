@@ -46,6 +46,7 @@ function checkProfile(body: z.infer<typeof UpdateUserSchema>, context: z.Refinem
  * Body of `PATCH /internal/v1/users/{userId}`, a JSON Merge Patch (`ProfilePatch`), validated with
  * the schema of the contract and `checkProfile`: `400 request.invalid` with one issue per refused
  * member, never echoing a value. A member left out stays absent; `null` clears `displayName` or
- * `jobTitle` and is refused for the others.
+ * `jobTitle` and is refused for the others, the five preferences included, which the schema also
+ * closes to their choices.
  */
 export class UpdateUserBody extends zodDto(UpdateUserSchema.superRefine(checkProfile)) {}
