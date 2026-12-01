@@ -701,6 +701,8 @@ describe('identity-service wiring', () => {
         const allowed = await read(userId, token);
         expect(allowed.status).toBe(200);
         expect(allowed.headers['cache-control']).toBe('no-store');
+        // The schema strips unknown fields: the raw body must hold the address and nothing else.
+        expect(allowed.body).toStrictEqual({ email });
         expect(GetVerifiedEmailInternalResponse.parse(allowed.body)).toEqual({ email });
       }
       const unverified = await read(unverifiedId, billingAuth);
