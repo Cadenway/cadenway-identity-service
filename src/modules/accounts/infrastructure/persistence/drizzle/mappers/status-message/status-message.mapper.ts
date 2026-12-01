@@ -77,3 +77,32 @@ export function toAccountStatusMessage(row: StatusMessageRow): AccountStatusMess
     version: row.statusMessageVersion,
   });
 }
+
+/**
+ * Maps a row of the member lookup like `toAccountStatusMessage`, but never lets one row fail the
+ * others: a row the restore refuses (such as a message stored at version 0) is reported at `warn`
+ * with the account id, its version and the broken rule, never the text, and read as an unreadable
+ * message at its stored version, so the lookup answers `statusMessage: null` for it; without a
+ * readable version (not a nonnegative safe integer) the account is left out (`null`). Only the
+ * lookup uses it: the owner's read and the writes keep refusing such a row.
+ */
+export function toLookedUpStatusMessage(row: StatusMessageRow): AccountStatusMessage | null {
+  try {
+    return toAccountStatusMessage(row);
+  } catch (error: unknown) {
+    if (!(error instanceof InvalidStatusMessageError)) throw error;
+    logger.warn(
+      { userId: row.id, version: row.statusMessageVersion, reason: error.message },
+      'stored status message breaks a rule and is left out of the lookup',
+    );
+    const version: number = row.statusMessageVersion;
+    if (!Number.isSafeInteger(version) || version < 0) return null;
+    return AccountStatusMessage.restore({
+      userId: row.id,
+      timeZone: row.timeZone,
+      message: null,
+      unreadable: true,
+      version,
+    });
+  }
+}

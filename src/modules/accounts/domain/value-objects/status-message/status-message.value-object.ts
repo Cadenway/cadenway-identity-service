@@ -60,6 +60,19 @@ function hasVisibleCharacter(text: string): boolean {
   return false;
 }
 
+/** First instant after year 9999, where `toISOString` leaves the RFC 3339 form. */
+const AFTER_YEAR_9999: number = Date.UTC(10_000, 0, 1);
+
+/**
+ * Whether an instant can be written as the RFC 3339 `date-time` of the contract: a finite instant
+ * from year 0000 to 9999. PostgreSQL stores later ones, which `toISOString` writes with an expanded
+ * year (`+010000-…`) that the response and event validators refuse.
+ */
+function isContractInstant(instant: Date): boolean {
+  const time: number = instant.getTime();
+  return Number.isFinite(time) && instant.getUTCFullYear() >= 0 && time < AFTER_YEAR_9999;
+}
+
 /**
  * The status message of an account ("Message de statut" of Compte › Profil, schemas
  * `StatusMessageInput` and `StatusMessage` of `@cadenway/contracts`): a pictogram, a one-line text,
@@ -142,7 +155,7 @@ export class StatusMessage {
       throw new InvalidStatusMessageError('clearAfter');
     }
     if (
-      (values.clearsAt !== null && !Number.isFinite(values.clearsAt.getTime())) ||
+      (values.clearsAt !== null && !isContractInstant(values.clearsAt)) ||
       (values.clearAfter === 'never') !== (values.clearsAt === null)
     ) {
       throw new InvalidStatusMessageError('clearsAt');

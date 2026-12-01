@@ -106,6 +106,16 @@ describe('StatusMessage', () => {
     expect(() => StatusMessage.of({ ...IN_A_MEETING, clearsAt: new Date(Number.NaN) })).toThrow(
       InvalidStatusMessageError,
     );
+    expect(() =>
+      StatusMessage.of({ ...IN_A_MEETING, clearsAt: new Date('+010000-01-01T00:00:00Z') }),
+    ).toThrow(InvalidStatusMessageError);
+    expect(() =>
+      StatusMessage.of({ ...IN_A_MEETING, clearsAt: new Date('-000001-12-31T23:59:59Z') }),
+    ).toThrow(InvalidStatusMessageError);
+    expect(
+      StatusMessage.of({ ...IN_A_MEETING, clearsAt: new Date('9999-12-31T23:59:59.999Z') })
+        .clearsAt,
+    ).toEqual(new Date('9999-12-31T23:59:59.999Z'));
     expect(() => StatusMessage.of({ ...IN_A_MEETING, clearsAt: null })).toThrow(
       InvalidStatusMessageError,
     );

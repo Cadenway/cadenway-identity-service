@@ -77,6 +77,7 @@ import { ReauthenticationController } from './presentation/http/controllers/auth
 import { SignInChallengeController } from './presentation/http/controllers/authentication/sign-in-challenge.controller.js';
 import { AvatarsController } from './presentation/http/controllers/avatar/avatars.controller.js';
 import { PasswordResetController } from './presentation/http/controllers/password-reset/password-reset.controller.js';
+import { StatusMessageLookupController } from './presentation/http/controllers/status-message/status-message-lookup.controller.js';
 import { StatusMessageController } from './presentation/http/controllers/status-message/status-message.controller.js';
 import { TwoStepVerificationController } from './presentation/http/controllers/two-step/two-step-verification.controller.js';
 
@@ -110,6 +111,7 @@ import { TwoStepVerificationController } from './presentation/http/controllers/t
     VerifiedEmailController,
     AvatarsController,
     StatusMessageController,
+    StatusMessageLookupController,
     AccountSecurityController,
     TwoStepVerificationController,
   ],
@@ -180,14 +182,17 @@ import { TwoStepVerificationController } from './presentation/http/controllers/t
 })
 export class AccountsModule implements NestModule {
   // #region Methods
-  /** Keeps avatar responses private, including guard and validation refusals. */
+  /**
+   * Keeps the avatar responses and the status message lookup private, including guard and
+   * validation refusals.
+   */
   public configure(consumer: MiddlewareConsumer): void {
     consumer
       .apply((_request: Request, response: Response, next: NextFunction): void => {
         response.setHeader('Cache-Control', 'no-store');
         next();
       })
-      .forRoutes(AvatarsController);
+      .forRoutes(AvatarsController, StatusMessageLookupController);
   }
   // #endregion
 }

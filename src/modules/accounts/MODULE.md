@@ -27,7 +27,8 @@ Who the person is and how they prove it, before and after a session exists:
   of the app; and the disabling, refused while the policy of an organization requires it;
 - the personal status message of the account (Compte › Profil, "Message de statut"): a pictogram, a
   one-line text, the "Effacer après" choice and the `clearsAt` computed from it, with its own
-  version, read, saved and cleared by its owner.
+  version, read, saved and cleared by its owner, and read in bulk for the members the gateway
+  lists.
 
 It does not own sessions: a successful sign-in opens one through the sessions module, which owns
 them, their introspection, their list, their revocation and their recent authentication, the
@@ -212,6 +213,7 @@ where applicable, then uses the ordinary session and two-step policies.
 | `GET /internal/v1/users/{userId}/status-message`                | `user`      | 200, `ETag`                  | 400, 404 `user.not-found`                                                                                                                                                                                           |
 | `PUT /internal/v1/users/{userId}/status-message`                | `user`      | 200, `ETag`                  | 400, 404 `user.not-found`, 412 `request.version-mismatch`                                                                                                                                                           |
 | `DELETE /internal/v1/users/{userId}/status-message`             | `user`      | 204, `ETag`                  | 400, 404 `user.not-found`, 412 `request.version-mismatch`                                                                                                                                                           |
+| `POST /internal/v1/status-messages/lookup`                      | `user`      | 200, `no-store`              | 400                                                                                                                                                                                                                 |
 | `PUT /internal/v1/users/{userId}/password`                      | `user`      | 200, `ETag`                  | 400, 403 `auth.reauthentication-required`, 404 `user.not-found`, `session.not-found`, 422 password rules or `auth.password-incorrect`, 429 `auth.account-locked`                                                    |
 | `POST /internal/v1/users/{userId}/email-change`                 | `user`      | 202                          | 400, 403 `auth.reauthentication-required`, 404, 409 `auth.email-taken`, 422 `auth.email-unchanged`, 429 `auth.code-throttled`                                                                                       |
 | `POST /internal/v1/users/{userId}/email-change/confirmation`    | `user`      | 200, `ETag`                  | 400, 404, 409 `auth.email-taken`, 422 `auth.code-invalid`, `auth.code-expired`                                                                                                                                      |
@@ -276,6 +278,27 @@ as a decimal string so that one beyond the safe integers is just another version
 keep an expired message in the caller. `GET` and `PUT` read the clock again once their transaction
 ended and answer a message whose `clearsAt` passed in between as `null`, with the same version and
 `ETag`.
+
+`POST /internal/v1/status-messages/lookup` (`@cadenway/contracts` 0.49.0) reads the status messages
+of the members the gateway lists for `GET /v1/members`, `QUERY /v1/members` and
+`GET /v1/members/{memberId}`: issuer `api-gateway` only, actor `user`, an organization required
+(`403 auth.organization-required` without one). It takes `StatusMessageLookup` (`userIds`, 0 to 100
+UUIDs, no other member, else `400 request.invalid`) and answers `StatusMessageLookupResult`: one
+item per known account (`userId`, `statusMessage`, `version`), as `GET .../status-message` reads it
+for its owner, in no particular order. Repeated and case-equivalent ids give one item; an unknown
+or deleted account is omitted; an empty list answers `items: []` without a transaction. Every
+answer, refusals of the guard and of the validation included, carries `Cache-Control: no-store`. It
+appends no event. One row never fails the others: a row the restore refuses (such as a message
+stored at version 0) is logged at `warn` with the account id, its version and the broken rule,
+never the text, and answered as `statusMessage: null` at its stored version, or left out without a
+readable version; `GET .../status-message` keeps refusing that row.
+
+**Trust boundary.** This service does not decide who may see these messages and does not check the
+accounts against its copy of the memberships, which can lag behind organization-service: the
+gateway is the authority, calling only after organization-service answered for the verified actor
+and organization of the request, and passing only the accounts of that answer. The organization
+of the token is required and recorded for tracing (the request log of the kit carries
+`organizationId` and `userId`), never compared with the memberships module.
 
 ## Events emitted
 
@@ -477,10 +500,11 @@ None.
 - The disabling is refused while an organization of the copy of the memberships requires two-step
   verification for the role of the person (`auth.mfa-required-by-organization`); already off, it
   answers `204` without a change.
-- The status message belongs to the account, never to an organization: only its owner reads, saves
-  or clears it, another or an unknown id answers `user.not-found`, and an organization of the
-  request is ignored. A save names the whole message (pictogram, text, `clearAfter`); the text is
-  stored trimmed, 1 to 80 UTF-16 code units of well-formed UTF-16 on one line, with one visible
+- The status message belongs to the account, never to an organization: only its owner saves or
+  clears it, another or an unknown id answers `user.not-found`, and an organization of the request
+  is ignored. Besides its owner, only the gateway's member lookup reads it, for the accounts the
+  gateway passes, with the same expiry and unreadable rules (see the trust boundary under API). A
+  save names the whole message (pictogram, text, `clearAfter`); the text is stored trimmed, 1 to 80 UTF-16 code units of well-formed UTF-16 on one line, with one visible
   character (neither white space nor U+200B to U+200D, U+2060, U+3164 or U+2800), whether it is
   saved or restored. `clearsAt` is
   computed with the service clock, read once per transaction attempt after the account lock and
@@ -583,8 +607,10 @@ the sessions, api-tokens and memberships modules join the transaction of the use
 - Scheduling of the deletion: the account is locked; the ownership, the session, the account, the
   revocation of the sessions and of the tokens, the dropped change of address and the events commit
   together.
-- Status message: the read runs in a read-only system transaction. A save or a clearing locks the
-  account row (`for update`, the account lock every write takes), checks `If-Match`, reads the
+- Status message: the read runs in a read-only system transaction; the lookup reads all its
+  accounts in one statement on the primary key (`id in (...)`), without a lock, in one read-only
+  system transaction, and reads the clock once after it for every item. A save or a clearing locks
+  the account row (`for update`, the account lock every write takes), checks `If-Match`, reads the
   clock, compares with the current message at that instant and, for an actual change only, writes
   the status columns and `updated_at`, fenced on the previous status message version, and appends
   its event together, in one system transaction of `SystemStatusMessageUnitOfWork`.
@@ -737,7 +763,10 @@ the sessions, api-tokens and memberships modules join the transaction of the use
   owner from replacing it, while absent is what the contract can show and the next save overwrites
   it. It is restored apart from an empty row (unreadable), so that a clear writes the empty columns
   with the next version and its event instead of leaving it for a release or a rollback that would
-  read it again and break its response schema. The pictogram is kept as an
+  read it again and break its response schema. A row the restore refuses outright (a message at
+  version 0) still answers `500` to its owner, but the member lookup answers it as `null` at its
+  version and the other accounts as usual: one corrupted row must not fail, through the gateway's
+  `503`, the Members page of every organization of that account. The pictogram is kept as an
   opaque kebab-case name: the contract validator restricts the saved one to `StatusMessageIcon` and
   returns it as the extensible `StatusMessageIconValue`, and this service has no behavior per
   pictogram, so the domain and the table carry no enumeration of it.
@@ -756,7 +785,10 @@ the sessions, api-tokens and memberships modules join the transaction of the use
   their `ETag`, `If-Match` and `412`, the computed `clearsAt`, the identical save, the expiry read
   as `null` at the same version without an event, the payload of `user.status-message-changed.v1`
   validated by the contract, the checks of 0012, the rollback of a failed change and the
-  publication.
+  publication. `tests/status-message-lookup.int-spec.ts` proves the lookup: the token it accepts,
+  `no-store` on every answer, the refused bodies, unknown and repeated accounts, the expiry and an
+  unreadable row read as `null` at the same version, a row stored at version 0 answered as `null`
+  beside the others, and 100 accounts, validated by the contract.
 - `tests/two-step-verification.int-spec.ts` proves, on real PostgreSQL and NATS, the setup and its
   confirmation, a sign-in answering 202 then 200 with a code of the app, a backup code working
   once, a trusted device skipping the challenge and forgotten after a change of the password, a

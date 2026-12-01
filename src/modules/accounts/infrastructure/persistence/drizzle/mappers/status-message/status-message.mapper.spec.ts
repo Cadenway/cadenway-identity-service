@@ -2,7 +2,8 @@ import { Logger } from '@nestjs/common';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { AccountStatusMessage } from '../../../../../domain/aggregates/status-message/account-status-message.aggregate.js';
-import { toAccountStatusMessage } from './status-message.mapper.js';
+import { InvalidStatusMessageError } from '../../../../../domain/errors/status-message/invalid-status-message.error.js';
+import { toAccountStatusMessage, toLookedUpStatusMessage } from './status-message.mapper.js';
 
 /** The account of Camille Martin, of Atelier Nord. */
 const CAMILLE_ID: string = '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b30';
@@ -61,5 +62,55 @@ describe('toAccountStatusMessage', () => {
     expect(restored.version).toBe(3);
     expect(restored.unreadable).toBe(true);
     expect(warn).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a message stored at version 0, for the owner and the writes', () => {
+    expect(() => toAccountStatusMessage({ ...ROW, statusMessageVersion: 0 })).toThrow(
+      InvalidStatusMessageError,
+    );
+  });
+});
+
+describe('toLookedUpStatusMessage', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('restores a valid row as toAccountStatusMessage does, without a warning', () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    expect(toLookedUpStatusMessage(ROW)?.stored?.snapshot).toMatchObject({ text: 'En réunion' });
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('reads a message stored at version 0 as unreadable at version 0, with one warning without the text', () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    const restored: AccountStatusMessage | null = toLookedUpStatusMessage({
+      ...ROW,
+      statusMessageVersion: 0,
+    });
+
+    expect(restored?.userId).toBe(CAMILLE_ID);
+    expect(restored?.stored).toBeNull();
+    expect(restored?.unreadable).toBe(true);
+    expect(restored?.version).toBe(0);
+    expect(warn).toHaveBeenCalledOnce();
+    expect(warn).toHaveBeenCalledWith(
+      {
+        userId: CAMILLE_ID,
+        version: 0,
+        reason: 'The version of the status message breaks its rule.',
+      },
+      expect.any(String),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('En réunion');
+  });
+
+  it('leaves out an account whose version is unreadable', () => {
+    vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    expect(toLookedUpStatusMessage({ ...ROW, statusMessageVersion: -1 })).toBeNull();
+    expect(toLookedUpStatusMessage({ ...ROW, statusMessageVersion: 1.5 })).toBeNull();
   });
 });
