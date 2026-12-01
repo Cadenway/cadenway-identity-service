@@ -342,6 +342,42 @@ describe('identity-service status message lookup', () => {
     expect(items.get(hugoId)).toMatchObject({ statusMessage: { text: 'Concentration' } });
   });
 
+  it('answers the other accounts when one row breaks the version rule, which the owner read still refuses', async () => {
+    // A whole valid message stored at version 0, as a hand-corrupted row would be: the checks of
+    // `users` allow it, the restore refuses it.
+    const { rows } = await migrator.query<{ id: string }>(
+      `insert into users (email, name, email_verified_at, status_message_icon, status_message_text,
+                          status_message_clear_after, status_message_version)
+       values ('corrupted@ateliernord.fr', 'Corrupted Row', now(), 'chat', 'En réunion', 'never', 0)
+       returning id`,
+    );
+    const corruptedId = rows[0]?.id ?? '';
+
+    const items = itemsOf(await lookup({ userIds: [camilleId, corruptedId, hugoId] }));
+
+    expect(items.size).toBe(3);
+    expect(items.get(corruptedId)).toEqual({
+      userId: corruptedId,
+      statusMessage: null,
+      version: 0,
+    });
+    expect(items.get(camilleId)).toEqual({ userId: camilleId, statusMessage: null, version: 0 });
+    expect(items.get(hugoId)).toMatchObject({
+      statusMessage: { text: 'Concentration' },
+      version: 2,
+    });
+    const ownRead = await request(app.getHttpServer())
+      .get(`/internal/v1/users/${corruptedId}/status-message`)
+      .set(
+        'Authorization',
+        `Bearer ${await gateway.sign('identity-service', {
+          actor: { type: 'user', id: corruptedId },
+          organizationId: null,
+        })}`,
+      );
+    expect(ownRead.status).toBe(500);
+  });
+
   it('reads 100 accounts at once', async () => {
     const { rows } = await migrator.query<{ id: string }>(
       `insert into users (email, name, email_verified_at, status_message_icon, status_message_text,

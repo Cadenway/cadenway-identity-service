@@ -271,7 +271,10 @@ item per known account (`userId`, `statusMessage`, `version`), as `GET .../statu
 for its owner, in no particular order. Repeated and case-equivalent ids give one item; an unknown
 or deleted account is omitted; an empty list answers `items: []` without a transaction. Every
 answer, refusals of the guard and of the validation included, carries `Cache-Control: no-store`. It
-appends no event.
+appends no event. One row never fails the others: a row the restore refuses (such as a message
+stored at version 0) is logged at `warn` with the account id, its version and the broken rule,
+never the text, and answered as `statusMessage: null` at its stored version, or left out without a
+readable version; `GET .../status-message` keeps refusing that row.
 
 **Trust boundary.** This service does not decide who may see these messages and does not check the
 accounts against its copy of the memberships, which can lag behind organization-service: the
@@ -734,7 +737,10 @@ the sessions, api-tokens and memberships modules join the transaction of the use
   owner from replacing it, while absent is what the contract can show and the next save overwrites
   it. It is restored apart from an empty row (unreadable), so that a clear writes the empty columns
   with the next version and its event instead of leaving it for a release or a rollback that would
-  read it again and break its response schema. The pictogram is kept as an
+  read it again and break its response schema. A row the restore refuses outright (a message at
+  version 0) still answers `500` to its owner, but the member lookup answers it as `null` at its
+  version and the other accounts as usual: one corrupted row must not fail, through the gateway's
+  `503`, the Members page of every organization of that account. The pictogram is kept as an
   opaque kebab-case name: the contract validator restricts the saved one to `StatusMessageIcon` and
   returns it as the extensible `StatusMessageIconValue`, and this service has no behavior per
   pictogram, so the domain and the table carry no enumeration of it.
@@ -744,7 +750,8 @@ the sessions, api-tokens and memberships modules join the transaction of the use
   validated by the contract, the checks of 0012, the rollback of a failed change and the
   publication. `tests/status-message-lookup.int-spec.ts` proves the lookup: the token it accepts,
   `no-store` on every answer, the refused bodies, unknown and repeated accounts, the expiry and an
-  unreadable row read as `null` at the same version, and 100 accounts, validated by the contract.
+  unreadable row read as `null` at the same version, a row stored at version 0 answered as `null`
+  beside the others, and 100 accounts, validated by the contract.
 - `tests/two-step-verification.int-spec.ts` proves, on real PostgreSQL and NATS, the setup and its
   confirmation, a sign-in answering 202 then 200 with a code of the app, a backup code working
   once, a trusted device skipping the challenge and forgotten after a change of the password, a
