@@ -14,6 +14,14 @@ export interface StatusMessageStore extends StatusMessageEvents {
   find(userId: string): Promise<AccountStatusMessage | null>;
 
   /**
+   * Reads the status messages of several accounts in one statement, without a lock: one per known
+   * account, in no particular order; an unknown id has none. Unlike `find`, a stored row that breaks
+   * a rule never fails the read: it is restored as unreadable at its stored version, or left out
+   * when even its version is unreadable.
+   */
+  findMany(userIds: readonly string[]): Promise<readonly AccountStatusMessage[]>;
+
+  /**
    * Writes the status message of the locked account with a check on its previous version. Never
    * moves the account version.
    */

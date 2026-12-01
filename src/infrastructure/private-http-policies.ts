@@ -20,6 +20,7 @@ export function configurePrivateHttpPolicies(app: Pick<NestExpressApplication, '
   app.use(
     [
       '/internal/v1/realtime/tickets',
+      '/internal/v1/status-messages/lookup',
       federationPath,
       /^\/internal\/v1\/users\/[^/]+\/avatar(?:-reference|\/uploads(?:\/[^/]+)?)?\/?$/iu,
     ],

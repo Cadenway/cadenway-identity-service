@@ -1,9 +1,12 @@
 import type { TransactionDatabase } from '@cadenway/nest-common/database';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 
 import type { AccountStatusMessage } from '../../../../../domain/aggregates/status-message/account-status-message.aggregate.js';
 import type { StatusMessage } from '../../../../../domain/value-objects/status-message/status-message.value-object.js';
-import { toAccountStatusMessage } from '../../mappers/status-message/status-message.mapper.js';
+import {
+  toAccountStatusMessage,
+  toLookedUpStatusMessage,
+} from '../../mappers/status-message/status-message.mapper.js';
 import users from '../../schemas/accounts/user.schema.js';
 
 /** The columns of `users` read for a status message, by the primary key. */
@@ -47,6 +50,23 @@ export class DrizzleStatusMessageRepository {
       .where(eq(users.id, userId))
       .limit(1);
     return rows[0] === undefined ? null : toAccountStatusMessage(rows[0]);
+  }
+
+  /**
+   * Reads the status messages of several accounts in one statement on the primary key, without a
+   * lock or an order; an empty list reads nothing. A row the restore refuses does not fail the
+   * others: it is read as unreadable at its stored version, or left out without a readable one
+   * (see `toLookedUpStatusMessage`).
+   */
+  public async findMany(userIds: readonly string[]): Promise<readonly AccountStatusMessage[]> {
+    if (userIds.length === 0) return [];
+    const rows = await this.db
+      .select(statusColumns)
+      .from(users)
+      .where(inArray(users.id, [...userIds]));
+    return rows
+      .map(toLookedUpStatusMessage)
+      .filter((statusMessage): statusMessage is AccountStatusMessage => statusMessage !== null);
   }
 
   /**
