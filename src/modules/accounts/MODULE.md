@@ -106,7 +106,12 @@ previous image leaves the columns unread and unwritten.
 backfill: a constant default is a metadata-only change, so every existing account reads the
 defaults of the contract, and the three checks that close the enumerations to the choices of
 `@cadenway/contracts` 0.50.0 are added `NOT VALID`, like those of 0012. Rolling back to the
-previous image leaves the columns unread and unwritten (its inserts take the defaults). A choice
+previous image leaves the columns unread and unwritten (its inserts take the defaults). The
+migration keeps every account `version`, though the `User` it tags gains five members: the only
+caller of `GET /internal/v1/users/{userId}`, the API gateway, sends it no `If-None-Match` or
+`If-Modified-Since` (its `getUser` adds no header and accepts only a `200`, and its
+`unconditionalRead` drops both from every public read), so no ETag taken before the migration can
+turn into a `304` that hides them. A choice
 added to the contract later needs a migration that replaces its check, and a release that reads
 the new value before one writes it, since this release refuses to restore an account holding it.
 The six tables of two-step verification come from `migrations/0005_two_step_verification.sql`, which

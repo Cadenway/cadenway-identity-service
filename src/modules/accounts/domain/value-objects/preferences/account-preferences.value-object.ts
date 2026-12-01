@@ -97,21 +97,42 @@ export class AccountPreferences {
   }
 
   /**
-   * Applies a change: each preference given replaces the current one, a preference left out is
-   * kept.
+   * Applies a change: each preference given replaces the current one, a preference left out
+   * (`undefined`) is kept. No preference takes `null` (`ProfilePatch`), so a `null` that reaches
+   * the domain is checked like any other value, and refused.
    *
    * @param change - The preferences to change; other members of a wider patch are ignored.
    * @returns The preferences after the change.
-   * @throws {InvalidPreferenceError} When a preference given is outside its choices.
+   * @throws {InvalidPreferenceError} When a preference given is outside its choices or `null`.
    */
   public with(change: Partial<AccountPreferencesSnapshot>): AccountPreferences {
     return AccountPreferences.of({
-      dateFormat: change.dateFormat ?? this.state.dateFormat,
-      weekStart: change.weekStart ?? this.state.weekStart,
-      listDensity: change.listDensity ?? this.state.listDensity,
-      reducedMotion: change.reducedMotion ?? this.state.reducedMotion,
-      singleKeyShortcuts: change.singleKeyShortcuts ?? this.state.singleKeyShortcuts,
+      dateFormat: this.changedOrCurrent(change, 'dateFormat'),
+      weekStart: this.changedOrCurrent(change, 'weekStart'),
+      listDensity: this.changedOrCurrent(change, 'listDensity'),
+      reducedMotion: this.changedOrCurrent(change, 'reducedMotion'),
+      singleKeyShortcuts: this.changedOrCurrent(change, 'singleKeyShortcuts'),
     });
+  }
+
+  /**
+   * The value a change gives a preference, or the current one when the change leaves it out.
+   * Only `undefined` means left out: `??` would also keep the current value for a `null`, which
+   * `of` must see to refuse it.
+   *
+   * @param change - The preferences to change.
+   * @param member - The preference.
+   * @returns The value to check.
+   */
+  private changedOrCurrent<K extends keyof AccountPreferencesSnapshot>(
+    change: Partial<AccountPreferencesSnapshot>,
+    member: K,
+  ): AccountPreferencesSnapshot[K] {
+    const value: AccountPreferencesSnapshot[K] | undefined = change[member];
+    if (value === undefined) {
+      return this.state[member];
+    }
+    return value;
   }
 
   /**

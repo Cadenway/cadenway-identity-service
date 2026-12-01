@@ -72,6 +72,21 @@ describe('AccountPreferences', () => {
     expect(camille.with({}).snapshot).toEqual(CAMILLE);
   });
 
+  it.each(['dateFormat', 'weekStart', 'listDensity', 'reducedMotion', 'singleKeyShortcuts'])(
+    'refuses null for %s in a change instead of keeping the current value',
+    (member) => {
+      const change = { [member]: null } as unknown as Partial<AccountPreferencesSnapshot>;
+
+      expect(() => AccountPreferences.of(CAMILLE).with(change)).toThrow(InvalidPreferenceError);
+    },
+  );
+
+  it('keeps a preference a change gives as undefined', () => {
+    expect(AccountPreferences.of(CAMILLE).with({ dateFormat: undefined }).snapshot).toEqual(
+      CAMILLE,
+    );
+  });
+
   it('names the preferences that differ, in the order of the contract', () => {
     const camille: AccountPreferences = AccountPreferences.of(CAMILLE);
 

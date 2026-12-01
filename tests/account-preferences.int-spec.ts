@@ -344,13 +344,11 @@ describe('identity-service account preferences', () => {
   });
 
   it('answers 200 with the same version and emits nothing for preferences already saved', async () => {
+    const saved = { dateFormat: 'abbreviated', weekStart: 'saturday', singleKeyShortcuts: false };
+    expect((await patch(camilleId, saved)).status).toBe(200);
     const before = (await read(camilleId)).body as Record<string, unknown> & { version: number };
 
-    const response = await patch(camilleId, {
-      dateFormat: 'abbreviated',
-      weekStart: 'saturday',
-      singleKeyShortcuts: false,
-    });
+    const response = await patch(camilleId, saved);
 
     expect(response.status).toBe(200);
     expect(response.headers.etag).toBe(`"${String(before.version)}"`);
