@@ -249,8 +249,9 @@ the 90 days before has the same type, browser and operating system, read from it
 browser, and the address, name, language and time zone of the account, which the accounts module
 passes in; never the token nor the `User-Agent`.
 
-`user.activity-recorded.v1` is appended by `IntrospectToken` when the request carries
-`recordActivity: true` and the answer gives the session an organization context: the organization
+`user.activity-recorded.v1` is appended by `IntrospectToken` when `IDENTITY_MEMBER_ACTIVITY_ENABLED`
+is on, the request carries `recordActivity: true` and the answer gives the session an
+organization context: the organization
 is neither withheld nor missing, and the membership the session acts through is the one of the
 current proof. It is the only event of the module with an organization (`organizationId` of the
 membership), appended in the system transaction of the introspection, which the outbox policy
@@ -362,13 +363,21 @@ later write wins. With a live authority, the HTTP lookup happens between local t
 The second transaction reloads the session, validates it, and applies the local MFA policy to the
 proven role. A concurrent change of selection withholds the organization for that response and
 the next introspection starts from the new selection. A marked introspection then records the
-window of the membership in that same transaction, after the session's own activity: one upsert
-by organization and membership that moves the row only to a later window, and the event when it
-did. The window, the event and the session activity commit together or not at all, so a failed
-transaction leaves the window unrecorded and the next marked request records it. Concurrent
-introspections of one membership wait on its row and record its window once
-(`tests/organization-context.int-spec.ts` proves the throttle, the concurrent requests and the
-rollback through a refused outbox insert).
+window of the membership in that same transaction, after the session's own activity. A read of
+the row by its key, without a lock, ends there when the current window is already recorded, so
+the requests of a recorded window neither write nor queue. Otherwise it locks the session row, as
+the clearance of an organization and the revocation and erasure of an account lock it, and
+records only while the locked session is still active and acting through that membership: a
+request that read the session before an erasure never recreates a window the erasure deleted
+(an organization erasure runs only once no unended session names the organization, and an
+account erasure deletes the sessions before the windows). Then one upsert by organization and
+membership moves the row only to a later window, and the event follows when it did. The window,
+the event and the session activity commit together or not at all, so a failed transaction leaves
+the window unrecorded and the next marked request records it. Concurrent introspections of one
+membership meet on the session lock or the upsert and record its window once
+(`tests/organization-context.int-spec.ts` proves the throttle, the concurrent requests, the
+rollback through a refused outbox insert, and a marked request racing the erasure of the
+organization and the deletion of the account on PostgreSQL row locks).
 
 The operations of the accounts module (`CheckSessionAuthentication`, `AuthenticateSession`,
 `EndRecentAuthentication`, `RevokeUserSessions`, `CountOpenSessions`, `EraseUserSessions`) join the
@@ -458,6 +467,13 @@ in `session.realtime-ticket-expiry.dead-letter` and verify that subsequent sweep
 - The windows of a removed membership are not deleted on `member.removed.v1`: organization-service
   ignores the activity of a removed membership, a new membership has another id, and the erasure of
   the organization or of the account deletes them.
+- Rollout of member activity: `IDENTITY_MEMBER_ACTIVITY_ENABLED` (default `false`) must be on for
+  the marker to record anything. This release is deployed to every replica, then the variable is
+  turned on, and only then does the gateway send `recordActivity`. From the first recorded window
+  this release is the rollback floor: an older release would leave the windows of a deleted
+  account or organization behind, since its erasures do not know `member_activity_windows`. To go
+  below it, turn the variable off first, roll back, and delete the windows of the accounts and
+  organizations erased since (`docs/development.md`).
 - The scopes of a session are the four of `ApiTokenScope`, kept in the domain
   (`SESSION_SCOPES`); a spec compares them with the installed contract.
 - A session without "Rester connecté pendant 30 jours" has the same 30-day absolute bound as one

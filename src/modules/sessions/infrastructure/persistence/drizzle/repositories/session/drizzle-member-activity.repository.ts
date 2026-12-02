@@ -1,11 +1,22 @@
 import type { TransactionDatabase } from '@cadenway/nest-common/database';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 
 import type { MemberActivity } from '../../../../../application/models/session/member-activity.model.js';
 import type { RecordedActivityWindow } from '../../../../../application/models/session/recorded-activity-window.model.js';
 import type { MemberActivityRepository } from '../../../../../application/ports/outbound/persistence/session/member-activity-repository.port.js';
 import { MEMBER_ACTIVITY_WINDOW_MINUTES } from '../../../../../domain/policies/session/member-activity-window.policy.js';
 import windows from '../../schemas/session/member-activity-window.schema.js';
+
+/**
+ * The start of the five-minute UTC window that holds the time of the transaction, in SQL: one
+ * instant for the whole transaction, the one the outbox writes as `occurredAt`.
+ *
+ * @returns {SQL} The expression.
+ */
+function currentWindow(): SQL {
+  return sql`date_bin(make_interval(mins => ${MEMBER_ACTIVITY_WINDOW_MINUTES}::int), now(), timestamptz '1970-01-01 00:00:00+00')`;
+}
 
 /**
  * Class DrizzleMemberActivityRepository
@@ -47,14 +58,39 @@ export class DrizzleMemberActivityRepository implements MemberActivityRepository
 
   // #region Methods
   /**
+   * Method hasCurrentWindow
+   *
+   * @description
+   * Whether the membership already recorded the window of the transaction, by a read through the
+   * key that takes no row lock: the requests of a recorded window never queue on its row.
+   *
+   * @param {MemberActivity} activity - The membership and its organization.
+   * @returns {Promise<boolean>} `true` when the current window is recorded.
+   */
+  public async hasCurrentWindow(activity: MemberActivity): Promise<boolean> {
+    const recorded: { current: boolean }[] = await this.db
+      .select({ current: sql<boolean>`${windows.lastActiveAt} >= ${currentWindow()}` })
+      .from(windows)
+      .where(
+        and(
+          eq(windows.organizationId, activity.organizationId),
+          eq(windows.memberId, activity.memberId),
+        ),
+      )
+      .limit(1);
+    return recorded[0]?.current === true;
+  }
+
+  /**
    * Method recordWindow
    *
    * @description
    * One upsert through the key: inserts version 1 for a membership without a row, or moves its row
-   * to the window of the transaction with the next version when that window is later than the
-   * recorded one; otherwise updates nothing and returns no row. A concurrent transaction of the
-   * same membership waits on the row the first one wrote and, once that commits, finds its window
-   * recorded; if the first rolls back, the waiting one records the window itself.
+   * to the window of the transaction with the next version when that window is still later than
+   * the recorded one; otherwise updates nothing and returns no row. Concurrent transactions that
+   * both found an older window meet here: the second waits on the row the first wrote and, once
+   * that commits, finds its window recorded; if the first rolls back, the waiting one records the
+   * window itself.
    *
    * @param {MemberActivity} activity - The membership, its organization and its account.
    * @returns {Promise<RecordedActivityWindow | null>} The new window and version, or `null`.
@@ -66,7 +102,7 @@ export class DrizzleMemberActivityRepository implements MemberActivityRepository
         organizationId: activity.organizationId,
         memberId: activity.memberId,
         userId: activity.userId,
-        lastActiveAt: sql`date_bin(make_interval(mins => ${MEMBER_ACTIVITY_WINDOW_MINUTES}::int), now(), timestamptz '1970-01-01 00:00:00+00')`,
+        lastActiveAt: currentWindow(),
         version: 1,
       })
       .onConflictDoUpdate({

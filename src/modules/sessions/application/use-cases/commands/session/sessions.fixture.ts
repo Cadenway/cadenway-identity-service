@@ -229,6 +229,17 @@ export class InMemorySessions implements SessionsUnitOfWork {
     );
     const activityEvents: (MemberActivity & RecordedActivityWindow)[] = [...this.activityEvents];
     const memberActivity: MemberActivityRepository = {
+      hasCurrentWindow: (activity: MemberActivity): Promise<boolean> => {
+        if (this.databaseClock === null) {
+          return Promise.reject(new Error('The spec set no time of the database.'));
+        }
+        const previous = activityWindows.get(`${activity.organizationId}/${activity.memberId}`);
+        return Promise.resolve(
+          previous !== undefined &&
+            previous.lastActiveAt.getTime() >=
+              memberActivityWindowOf(this.databaseClock.now()).getTime(),
+        );
+      },
       recordWindow: (activity: MemberActivity): Promise<RecordedActivityWindow | null> => {
         if (this.databaseClock === null) {
           return Promise.reject(new Error('The spec set no time of the database.'));

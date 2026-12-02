@@ -34,7 +34,8 @@ import type { IntrospectTokenOutput } from './introspect-token.output.js';
  * `withheldOrganizationId` names it ("Withheld organization" of the internal contract).
  *
  * With `recordActivity`, which the gateway sets on member activity requests only ("Member
- * activity" of the internal contract), an answer with an organization also records the
+ * activity" of the internal contract) and while `IDENTITY_MEMBER_ACTIVITY_ENABLED` is on, an
+ * answer with an organization, whose session is still acting through it once locked, records the
  * five-minute window of activity of the membership, at most once per window, and appends
  * `user.activity-recorded.v1` in the same transaction as the session's own activity: both commit
  * together or not at all. The answer itself is the same with or without the marker.
@@ -87,6 +88,13 @@ export class IntrospectToken {
 
   /** The live authority, configured independently of the projection used for selection. */
   private readonly authority: Pick<ActiveMemberships, 'find'> | null;
+
+  /**
+   * Whether the `recordActivity` marker records member activity (`IDENTITY_MEMBER_ACTIVITY_ENABLED`):
+   * off, a marked introspection answers the same and records nothing, so operations decide when
+   * the writes start, once this release is the rollback floor of the environment.
+   */
+  private readonly memberActivityEnabled: boolean;
   // #endregion
 
   // #region Constructor
@@ -101,6 +109,7 @@ export class IntrospectToken {
    * @param {ActiveMemberships} memberships - The copy of the memberships.
    * @param {Clock} clock - The time of the request.
    * @param {Pick<ActiveMemberships, 'find'> | null} authority - The live membership authority.
+   * @param {boolean} memberActivityEnabled - Whether the marker records member activity.
    * @constructor
    */
   public constructor(
@@ -109,12 +118,14 @@ export class IntrospectToken {
     memberships: ActiveMemberships,
     clock: Clock,
     authority: Pick<ActiveMemberships, 'find'> | null = null,
+    memberActivityEnabled: boolean = false,
   ) {
     this.unitOfWork = unitOfWork;
     this.tokens = tokens;
     this.memberships = memberships;
     this.clock = clock;
     this.authority = authority;
+    this.memberActivityEnabled = memberActivityEnabled;
   }
   // #endregion
 
@@ -226,12 +237,17 @@ export class IntrospectToken {
       acting !== null &&
       (await isOrganizationWithheld(store, acting.organizationId, active.userId, acting.role));
     const current = withheld ? null : acting;
-    if (memberActivityRequest && current !== null) {
-      await this.recordMemberActivity(store, {
-        organizationId: current.organizationId,
-        memberId: current.memberId,
-        userId: active.userId,
-      });
+    if (this.memberActivityEnabled && memberActivityRequest && current !== null) {
+      await this.recordMemberActivity(
+        store,
+        active.id,
+        {
+          organizationId: current.organizationId,
+          memberId: current.memberId,
+          userId: active.userId,
+        },
+        now,
+      );
     }
     return {
       active: true,
@@ -248,12 +264,34 @@ export class IntrospectToken {
 
   /**
    * Records the current five-minute window of a membership once, and appends its event only when
-   * the window is new: a window already recorded writes and emits nothing.
+   * the window is new: a window already recorded writes, locks and emits nothing.
+   *
+   * Before a write it locks the session, as the clearance of a deleted organization and the revocation or
+   * erasure of a deleted account do, and records only while the locked session is still active and
+   * acting through that very membership. The read of the introspection takes no lock (the session
+   * activity is written at most once a minute), so without it a request that read the session
+   * before an erasure could recreate a window the erasure had just deleted: an organization erasure
+   * runs only once no session acts on the organization, and an account erasure deletes the
+   * sessions before the windows, so the lock orders the two.
    */
   private async recordMemberActivity(
     store: SessionsStore,
+    sessionId: string,
     activity: MemberActivity,
+    now: Date,
   ): Promise<void> {
+    if (await store.memberActivity.hasCurrentWindow(activity)) {
+      return;
+    }
+    const locked = await store.sessions.findForUpdate(sessionId);
+    if (
+      locked === null ||
+      !locked.isActiveAt(now) ||
+      locked.organizationId !== activity.organizationId ||
+      !locked.isActingThrough(activity.memberId)
+    ) {
+      return;
+    }
     const window = await store.memberActivity.recordWindow(activity);
     if (window !== null) {
       await store.events.memberActivityRecorded(activity, window);

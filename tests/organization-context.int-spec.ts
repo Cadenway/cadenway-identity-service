@@ -525,6 +525,7 @@ describe('identity-service organization context', () => {
       JSON.stringify({ 'api-gateway': [apiGateway.publicJwk] }),
     );
     vi.stubEnv('PASSWORD_PEPPER', 'integration-test-password-pepper-organization-00');
+    vi.stubEnv('IDENTITY_MEMBER_ACTIVITY_ENABLED', 'true');
     vi.stubEnv('WEBAUTHN_RP_ID', 'app.cadenway.localhost');
     vi.stubEnv('WEBAUTHN_ORIGINS', 'http://app.cadenway.localhost');
 
@@ -1036,10 +1037,19 @@ describe('identity-service organization context', () => {
       const [window] = await activityWindow(members.inesAtelierNord);
       const events = await activityEvents(members.inesAtelierNord);
       const first = events[0];
-      if (window === undefined || first === undefined) {
+      const newest = events.at(-1);
+      if (window === undefined || first === undefined || newest === undefined) {
         throw new Error('The activity of Inès Robert was not recorded.');
       }
-      expect(window).toMatchObject({ version: 1, user_id: people.ines });
+      // The two marked requests fall in one window, or in two when a five-minute boundary passes
+      // between them: each window is recorded once, and the row holds the newest one.
+      expect(events.length).toBeLessThanOrEqual(2);
+      expect(new Set(events.map((event) => event.lastActiveAt)).size).toBe(events.length);
+      expect(events.map((event) => event.version)).toEqual(
+        events.map((_event, index) => index + 1),
+      );
+      expect(window).toMatchObject({ version: newest.version, user_id: people.ines });
+      expect(newest.lastActiveAt).toBe(window.last_active_at.toISOString().replace('.000Z', 'Z'));
       expect(first).toEqual({
         id: expect.any(String) as unknown,
         occurredAt: expect.any(String) as unknown,
@@ -1048,14 +1058,13 @@ describe('identity-service organization context', () => {
         version: 1,
         userId: people.ines,
         memberId: members.inesAtelierNord,
-        lastActiveAt: window.last_active_at.toISOString().replace('.000Z', 'Z'),
+        lastActiveAt: expect.stringMatching(/T\d{2}:\d[05]:00Z$/u) as unknown,
       });
-      expect(first.lastActiveAt).toMatch(/T\d{2}:\d[05]:00Z$/u);
-      const recordedAfter = Date.parse(first.occurredAt) - Date.parse(first.lastActiveAt);
-      expect(recordedAfter).toBeGreaterThanOrEqual(0);
-      expect(recordedAfter).toBeLessThan(5 * 60_000);
-      // Two marked requests of one window record it once; a later window would be another event.
-      expect(events.filter((event) => event.lastActiveAt === first.lastActiveAt)).toHaveLength(1);
+      for (const event of events) {
+        const recordedAfter = Date.parse(event.occurredAt) - Date.parse(event.lastActiveAt);
+        expect(recordedAfter).toBeGreaterThanOrEqual(0);
+        expect(recordedAfter).toBeLessThan(5 * 60_000);
+      }
       await vi.waitFor(
         async () => {
           expect(
@@ -1172,6 +1181,96 @@ describe('identity-service organization context', () => {
       expect(await activityEvents(members.camilleAtelierNord)).toEqual([
         expect.objectContaining({ version: 1, memberId: members.camilleAtelierNord }),
       ]);
+    });
+
+    /**
+     * Races a marked introspection against an erasure: a transaction of the migrator locks the
+     * session row, as the clearance of an organization and the deletion of an account lock it,
+     * the marked introspection starts and must wait for that lock before it records anything, and
+     * `erase` then applies, in the same transaction, the statements of the erasure, which commits.
+     * The session was opened just before, so the introspection is inside the one-minute throttle
+     * of the session activity and writes nothing else to the session that would wait.
+     *
+     * @param sessionId - The session of the marked request.
+     * @param token - Its token.
+     * @param erase - The statements of the erasure, run while the introspection waits.
+     * @returns The status of the introspection.
+     */
+    async function raceErasure(
+      sessionId: string,
+      token: string,
+      erase: (client: pg.PoolClient) => Promise<void>,
+    ): Promise<number> {
+      const holder = await migrator.connect();
+      let pending: Promise<Response> | undefined;
+      try {
+        await holder.query('begin');
+        await holder.query(`select set_config('app.system_access', 'on', true)`);
+        await holder.query('select id from sessions where id = $1 for update', [sessionId]);
+        pending = call('post', '/internal/v1/tokens/introspect', system, {
+          token,
+          recordActivity: true,
+        });
+        await vi.waitFor(
+          async () => {
+            const [locks] = await systemQuery<{ waiting: number }>(
+              'select count(*)::int as waiting from pg_locks where not granted',
+            );
+            expect(locks?.waiting).toBeGreaterThan(0);
+          },
+          { timeout: 10_000, interval: 50 },
+        );
+        await erase(holder);
+        await holder.query('commit');
+      } catch (error) {
+        await holder.query('rollback');
+        throw error;
+      } finally {
+        holder.release();
+      }
+      return (await pending).status;
+    }
+
+    it('records nothing for a marked request that waited on the erasure of the organization', async () => {
+      const session = await memberSession(people.lea, studioSud);
+
+      const status = await raceErasure(session.id, session.token, async (client) => {
+        // ClearOrganizationSessions makes the session leave the organization, then
+        // EraseOrganizationSessionData deletes the windows of the organization.
+        await client.query(
+          `update sessions set organization_id = null, member_id = null, version = version + 1
+            where id = $1`,
+          [session.id],
+        );
+        await client.query('delete from member_activity_windows where organization_id = $1', [
+          studioSud,
+        ]);
+      });
+
+      expect(status).toBe(200);
+      expect(await activityWindow(members.leaStudioSud)).toEqual([]);
+      expect(await activityEvents(members.leaStudioSud)).toEqual([]);
+    });
+
+    it('records nothing for a marked request that waited on the deletion of the account', async () => {
+      const session = await memberSession(people.hugo, atelierNord);
+      await systemQuery(
+        `update member_activity_windows
+            set last_active_at = last_active_at - interval '5 minutes'
+          where member_id = $1`,
+        [members.hugoAtelierNord],
+      );
+      const before = await activityEvents(members.hugoAtelierNord);
+
+      const status = await raceErasure(session.id, session.token, async (client) => {
+        // EraseUserSessions deletes the sessions of the account, then its windows.
+        await client.query('delete from sessions where user_id = $1', [people.hugo]);
+        await client.query('delete from member_activity_windows where user_id = $1', [people.hugo]);
+      });
+
+      expect(status).toBe(200);
+      expect(await activityWindow(members.hugoAtelierNord)).toEqual([]);
+      expect(await activityEvents(members.hugoAtelierNord)).toEqual(before);
     });
   });
 

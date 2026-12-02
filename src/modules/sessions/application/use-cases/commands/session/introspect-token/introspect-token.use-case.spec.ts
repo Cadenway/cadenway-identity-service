@@ -291,6 +291,7 @@ describe('IntrospectToken', () => {
 
     beforeEach(async () => {
       store.databaseClock = clock;
+      introspect = new IntrospectToken(store, tokens, memberships, clock, null, true);
       memberships.join(CAMILLE_ID, membership);
       await new SwitchSessionOrganization(store, memberships, clock, memberships).execute({
         actorUserId: CAMILLE_ID,
@@ -395,7 +396,7 @@ describe('IntrospectToken', () => {
 
     it('records the membership of the current proof of the authority', async () => {
       const find = vi.fn(() => Promise.resolve<ActiveMembership | null>(membership));
-      introspect = new IntrospectToken(store, tokens, memberships, clock, { find });
+      introspect = new IntrospectToken(store, tokens, memberships, clock, { find }, true);
 
       await introspect.execute({ token: opened.token, recordActivity: true });
       find.mockResolvedValueOnce(null);
@@ -405,6 +406,44 @@ describe('IntrospectToken', () => {
       ).resolves.toMatchObject({ organizationId: null });
 
       expect(store.activityEvents).toEqual([firstWindow]);
+    });
+
+    it('records nothing while member activity is switched off, and answers the same', async () => {
+      const switchedOff = new IntrospectToken(store, tokens, memberships, clock);
+
+      const marked = await switchedOff.execute({ token: opened.token, recordActivity: true });
+
+      expect(marked).toEqual(await introspect.execute({ token: opened.token }));
+      expect(store.activityEvents).toEqual([]);
+      expect(store.activityWindows.size).toBe(0);
+    });
+
+    it('takes no lock on the session for a window already recorded', async () => {
+      await introspect.execute({ token: opened.token, recordActivity: true });
+      const lock = vi.spyOn(store, 'run');
+      let locks = 0;
+      lock.mockImplementation((work) =>
+        InMemorySessions.prototype.run.call(store, (transaction) =>
+          work({
+            ...transaction,
+            sessions: {
+              ...transaction.sessions,
+              findForUpdate: (id: string) => {
+                locks += 1;
+                return transaction.sessions.findForUpdate(id);
+              },
+            },
+          }),
+        ),
+      );
+
+      clock.advance(60_000);
+      await introspect.execute({ token: opened.token, recordActivity: true });
+      expect(locks).toBe(0);
+      clock.advance(4 * 60_000);
+      await introspect.execute({ token: opened.token, recordActivity: true });
+      expect(locks).toBe(1);
+      expect(store.activityEvents).toHaveLength(2);
     });
   });
 

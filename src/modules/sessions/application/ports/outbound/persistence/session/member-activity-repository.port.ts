@@ -12,6 +12,18 @@ import type { RecordedActivityWindow } from '../../../../models/session/recorded
 export interface MemberActivityRepository {
   // #region Methods
   /**
+   * Method hasCurrentWindow
+   *
+   * @description
+   * Whether the membership already recorded the five-minute UTC window that holds the time of the
+   * transaction, read without a lock.
+   *
+   * @param {MemberActivity} activity - The membership and its organization.
+   * @returns {Promise<boolean>} `true` when that window is recorded.
+   */
+  hasCurrentWindow(activity: MemberActivity): Promise<boolean>;
+
+  /**
    * Method recordWindow
    *
    * @description

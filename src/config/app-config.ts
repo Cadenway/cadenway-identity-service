@@ -53,6 +53,10 @@ import { socialSignInConfigShape, type SocialSignInConfig } from './social-sign-
  *   `organization.deleted.v1`) and schedules the recovery of missed deletions from
  *   organization-service, which then requires `ORGANIZATION_SERVICE_URL`. Defaults to false until
  *   cadenway-ops grants the durable consumers and organization-service trusts the export call.
+ * - `IDENTITY_MEMBER_ACTIVITY_ENABLED`: lets the `recordActivity` marker of a session introspection
+ *   record the window of activity of its membership and emit `user.activity-recorded.v1`.
+ *   Defaults to false; turned on once this release runs on every replica, which then becomes the
+ *   rollback floor, since older releases do not erase the windows with an account or organization.
  * - `WEBAUTHN_RP_ID` and `WEBAUTHN_ORIGINS`: `webAuthnConfigShape`, the relying party of the
  *   security keys and the exact origins a key may answer from.
  *
@@ -70,6 +74,7 @@ export type AppConfig = BaseConfig &
   SamlSignInConfig & {
     readonly AUTHENTICATION_COUNTER_RETENTION_ENABLED: boolean;
     readonly IDENTITY_ORGANIZATION_DELETION_ENABLED: boolean;
+    readonly IDENTITY_MEMBER_ACTIVITY_ENABLED: boolean;
     readonly ORGANIZATION_SERVICE_URL?: string;
     readonly IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK?: InternalTokenSignerConfig['INTERNAL_TOKEN_PRIVATE_JWK'];
   };
@@ -283,6 +288,10 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
       .default('false')
       .transform((value) => value === 'true'),
     IDENTITY_ORGANIZATION_DELETION_ENABLED: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((value) => value === 'true'),
+    IDENTITY_MEMBER_ACTIVITY_ENABLED: z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),
