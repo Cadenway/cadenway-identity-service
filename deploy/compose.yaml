@@ -19,6 +19,10 @@
 # the Billing public keys in Identity before enabling the Billing caller. Identity signs current
 # membership requests with its separate key; Organization must trust that issuer before rollout.
 #
+# SOCIAL_SIGN_IN_CONFIG, the JSON of the OAuth sign-in providers (client secrets and state keys
+# included), is optional: empty, every social sign-in provider stays off. cadenway-ops keeps it with
+# the secrets of the environment and documents it in docs/service-environment.md.
+#
 # MIGRATION_DATABASE_URL is deliberately absent: the GitOps agent of cadenway-ops hands the
 # migrator's URL to the one-off migration container only (docs/database.md there), so the running
 # service never holds the owner credentials of its schema.
@@ -47,6 +51,7 @@ services:
       IDENTITY_MEMBER_ACTIVITY_ENABLED: ${IDENTITY_MEMBER_ACTIVITY_ENABLED:-false}
       WEBAUTHN_RP_ID: app.${DOMAIN}
       WEBAUTHN_ORIGINS: ${PUBLIC_SCHEME:-https}://app.${DOMAIN}
+      SOCIAL_SIGN_IN_CONFIG: ${SOCIAL_SIGN_IN_CONFIG:-}
     networks:
       - internal
     healthcheck:
