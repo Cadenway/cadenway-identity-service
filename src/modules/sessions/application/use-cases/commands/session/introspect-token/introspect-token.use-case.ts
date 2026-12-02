@@ -237,25 +237,32 @@ export class IntrospectToken {
       acting !== null &&
       (await isOrganizationWithheld(store, acting.organizationId, active.userId, acting.role));
     const current = withheld ? null : acting;
-    if (this.memberActivityEnabled && memberActivityRequest && current !== null) {
-      await this.recordMemberActivity(
-        store,
-        active.id,
-        {
-          organizationId: current.organizationId,
-          memberId: current.memberId,
-          userId: active.userId,
-        },
-        now,
-      );
+    const outcome =
+      this.memberActivityEnabled && memberActivityRequest && current !== null
+        ? await this.recordMemberActivity(
+            store,
+            active.id,
+            {
+              organizationId: current.organizationId,
+              memberId: current.memberId,
+              userId: active.userId,
+            },
+            now,
+          )
+        : 'unlocked';
+    if (outcome === 'session-ended') {
+      return { active: false };
     }
+    // What the locked session shows wins over the read without a lock: a session that left the
+    // organization, or acts on one deleted for good, answers without its context.
+    const answered = outcome === 'organization-left' ? null : current;
     return {
       active: true,
       tokenType: 'session',
       sessionId: active.id,
       userId: active.userId,
-      organizationId: current?.organizationId ?? null,
-      role: current?.role ?? null,
+      organizationId: answered?.organizationId ?? null,
+      role: answered?.role ?? null,
       scopes: [...SESSION_SCOPES],
       expiresAt: active.snapshot.expiresAt,
       withheldOrganizationId: withheld ? acting.organizationId : null,
@@ -266,36 +273,47 @@ export class IntrospectToken {
    * Records the current five-minute window of a membership once, and appends its event only when
    * the window is new: a window already recorded writes, locks and emits nothing.
    *
-   * Before a write it locks the session, as the clearance of a deleted organization and the revocation or
-   * erasure of a deleted account do, and records only while the locked session is still active and
-   * acting through that very membership. The read of the introspection takes no lock (the session
-   * activity is written at most once a minute), so without it a request that read the session
-   * before an erasure could recreate a window the erasure had just deleted: an organization erasure
-   * runs only once no session acts on the organization, and an account erasure deletes the
-   * sessions before the windows, so the lock orders the two.
+   * Before a write it locks the session, as the clearance of a scheduled deletion and the
+   * revocation and erasure of a deleted account do, and goes on only while the locked session is
+   * still active and acting through that very membership: the read of the introspection takes no
+   * lock (the session activity is written at most once a minute), and an account erasure deletes
+   * the sessions before the windows. A revoked or deleted session answers `session-ended`, one
+   * that left the membership `organization-left`, so the answer never keeps what the read without
+   * a lock saw.
+   *
+   * It then reads the tombstone of the organization under its shared advisory lock, which the
+   * record of the tombstone at the final deletion takes exclusively and holds with the deletion
+   * state: a window written before the tombstone commits is deleted by the erasure enqueued with
+   * it, and once the tombstone is there nothing is written and the session answers without the
+   * organization (`organization-left`). The session lock alone would not do: the erasure skips an
+   * expired session, so a request held across the expiry of its session would otherwise write
+   * after the erasure.
    */
   private async recordMemberActivity(
     store: SessionsStore,
     sessionId: string,
     activity: MemberActivity,
     now: Date,
-  ): Promise<void> {
+  ): Promise<'unlocked' | 'checked' | 'session-ended' | 'organization-left'> {
     if (await store.memberActivity.hasCurrentWindow(activity)) {
-      return;
+      return 'unlocked';
     }
     const locked = await store.sessions.findForUpdate(sessionId);
+    if (!locked?.isActiveAt(now)) {
+      return 'session-ended';
+    }
     if (
-      locked === null ||
-      !locked.isActiveAt(now) ||
       locked.organizationId !== activity.organizationId ||
-      !locked.isActingThrough(activity.memberId)
+      !locked.isActingThrough(activity.memberId) ||
+      (await this.memberships.isOrganizationDeleted(activity.organizationId))
     ) {
-      return;
+      return 'organization-left';
     }
     const window = await store.memberActivity.recordWindow(activity);
     if (window !== null) {
       await store.events.memberActivityRecorded(activity, window);
     }
+    return 'checked';
   }
   // #endregion
 }

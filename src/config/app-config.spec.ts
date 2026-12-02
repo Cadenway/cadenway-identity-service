@@ -73,11 +73,25 @@ describe('appConfigSchema', () => {
     ).toThrow(/IDENTITY_ORGANIZATION_DELETION_ENABLED/u);
   });
 
-  it('requires an explicit opt-in for the recording of member activity', () => {
+  it('requires an explicit opt-in for the recording of member activity, with the deletion consumer', () => {
     expect(
-      loadConfig(appConfigSchema, { ...complete, IDENTITY_MEMBER_ACTIVITY_ENABLED: 'true' })
-        .IDENTITY_MEMBER_ACTIVITY_ENABLED,
+      loadConfig(appConfigSchema, {
+        ...complete,
+        ORGANIZATION_SERVICE_URL: 'http://organization-service:3011',
+        IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK: JSON.stringify({
+          kty: 'OKP',
+          crv: 'Ed25519',
+          kid: 'identity-fixture',
+          x: 'A'.repeat(43),
+          d: 'B'.repeat(43),
+        }),
+        IDENTITY_ORGANIZATION_DELETION_ENABLED: 'true',
+        IDENTITY_MEMBER_ACTIVITY_ENABLED: 'true',
+      }).IDENTITY_MEMBER_ACTIVITY_ENABLED,
     ).toBe(true);
+    expect(() =>
+      loadConfig(appConfigSchema, { ...complete, IDENTITY_MEMBER_ACTIVITY_ENABLED: 'true' }),
+    ).toThrow(/IDENTITY_ORGANIZATION_DELETION_ENABLED/u);
     expect(() =>
       loadConfig(appConfigSchema, { ...complete, IDENTITY_MEMBER_ACTIVITY_ENABLED: '1' }),
     ).toThrow(/IDENTITY_MEMBER_ACTIVITY_ENABLED/u);

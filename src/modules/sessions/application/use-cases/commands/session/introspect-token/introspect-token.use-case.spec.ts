@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AuthenticationPolicy } from '../../../../../domain/aggregates/authentication-policy/authentication-policy.aggregate.js';
+import { Session } from '../../../../../domain/aggregates/session/session.aggregate.js';
 import type { ActiveMembership } from '../../../../models/session/active-membership.model.js';
 import type { OpenSessionOutput } from '../open-session/open-session.output.js';
 import { OpenSession } from '../open-session/open-session.use-case.js';
@@ -418,32 +419,83 @@ describe('IntrospectToken', () => {
       expect(store.activityWindows.size).toBe(0);
     });
 
-    it('takes no lock on the session for a window already recorded', async () => {
-      await introspect.execute({ token: opened.token, recordActivity: true });
-      const lock = vi.spyOn(store, 'run');
-      let locks = 0;
-      lock.mockImplementation((work) =>
+    /**
+     * Makes the locked read of the session answer what a concurrent transaction committed between
+     * the read of the introspection and the lock.
+     *
+     * @param change - The session as the lock finds it, from the one stored.
+     * @returns How many times the session was locked.
+     */
+    function onLock(change: (stored: Session | null) => Session | null = (stored) => stored): {
+      count: number;
+    } {
+      const locks = { count: 0 };
+      vi.spyOn(store, 'run').mockImplementation((work) =>
         InMemorySessions.prototype.run.call(store, (transaction) =>
           work({
             ...transaction,
             sessions: {
               ...transaction.sessions,
-              findForUpdate: (id: string) => {
-                locks += 1;
-                return transaction.sessions.findForUpdate(id);
+              findForUpdate: async (id: string) => {
+                locks.count += 1;
+                return change(await transaction.sessions.findForUpdate(id));
               },
             },
           }),
         ),
       );
+      return locks;
+    }
+
+    it('takes no lock on the session for a window already recorded', async () => {
+      await introspect.execute({ token: opened.token, recordActivity: true });
+      const locks = onLock();
 
       clock.advance(60_000);
       await introspect.execute({ token: opened.token, recordActivity: true });
-      expect(locks).toBe(0);
+      expect(locks.count).toBe(0);
       clock.advance(4 * 60_000);
       await introspect.execute({ token: opened.token, recordActivity: true });
-      expect(locks).toBe(1);
+      expect(locks.count).toBe(1);
       expect(store.activityEvents).toHaveLength(2);
+    });
+
+    it('answers inactive and records nothing when the locked session was revoked or deleted', async () => {
+      onLock(() => null);
+
+      await expect(
+        introspect.execute({ token: opened.token, recordActivity: true }),
+      ).resolves.toEqual({ active: false });
+      expect(store.activityWindows.size).toBe(0);
+      expect(store.activityEvents).toEqual([]);
+    });
+
+    it('answers no organization and records nothing when the locked session left it', async () => {
+      onLock((stored) =>
+        stored === null
+          ? null
+          : Session.restore({ ...stored.snapshot, organizationId: null, memberId: null }),
+      );
+
+      await expect(
+        introspect.execute({ token: opened.token, recordActivity: true }),
+      ).resolves.toMatchObject({ active: true, organizationId: null, role: null });
+      expect(store.activityWindows.size).toBe(0);
+    });
+
+    it('answers no organization and records nothing once the organization is deleted for good', async () => {
+      memberships.deletedOrganizations.add(ATELIER_NORD);
+
+      await expect(
+        introspect.execute({ token: opened.token, recordActivity: true }),
+      ).resolves.toMatchObject({
+        active: true,
+        organizationId: null,
+        role: null,
+        withheldOrganizationId: null,
+      });
+      expect(store.activityWindows.size).toBe(0);
+      expect(store.activityEvents).toEqual([]);
     });
   });
 

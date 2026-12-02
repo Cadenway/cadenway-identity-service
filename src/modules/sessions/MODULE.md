@@ -41,8 +41,8 @@ The sign-in sessions of the browsers:
 
 It does not own accounts, passwords, codes or the factors of two-step verification (the accounts
 module), nor the cookies, which the API gateway sets from the tokens, nor the memberships, which it
-reads through the `FindActiveMembership` and `FindUserMemberships` providers of the memberships
-module behind its own `ActiveMemberships` port, and through `FindOrganizationMember` and
+reads through the `FindActiveMembership`, `FindUserMemberships` and `CheckOrganizationDeleted`
+providers of the memberships module behind its own `ActiveMemberships` port, and through `FindOrganizationMember` and
 `ListOrganizationMembers` behind its `OrganizationMembers` port. The realtime ticket access
 port uses `LockActiveMembership` to hold the active membership in the ticket transaction.
 
@@ -367,17 +367,30 @@ window of the membership in that same transaction, after the session's own activ
 the row by its key, without a lock, ends there when the current window is already recorded, so
 the requests of a recorded window neither write nor queue. Otherwise it locks the session row, as
 the clearance of an organization and the revocation and erasure of an account lock it, and
-records only while the locked session is still active and acting through that membership: a
-request that read the session before an erasure never recreates a window the erasure deleted
-(an organization erasure runs only once no unended session names the organization, and an
-account erasure deletes the sessions before the windows). Then one upsert by organization and
+goes on only while the locked session is still active and acting through that membership; a
+revoked or deleted session then answers `active: false`, and one that left the membership answers
+without an organization, so the answer never keeps what the read without a lock saw. An account
+erasure deletes the sessions before the windows, so it cannot be overtaken. It then reads the
+tombstone of the organization (`CheckOrganizationDeleted` of the memberships module, joined) under
+the shared advisory lock that the final deletion takes exclusively with its tombstone and its
+state: a window written before the tombstone commits is deleted by the erasure enqueued with it,
+and after it nothing is written and the session answers without the organization. The session
+lock alone would not do, since the erasure skips an expired session: a request held across the
+expiry of its session would otherwise write after the erasure. A pending deletion is not read
+here: the deletion state belongs to the organization-deletions module, which imports this one,
+and organization-service's live proof already refuses an organization whose deletion is pending,
+so such a request answers without an organization and records nothing; a request whose proof
+came just before the scheduling records a window that the final deletion erases, or that stays
+true after a cancellation. Then one upsert by organization and
 membership moves the row only to a later window, and the event follows when it did. The window,
 the event and the session activity commit together or not at all, so a failed transaction leaves
 the window unrecorded and the next marked request records it. Concurrent introspections of one
 membership meet on the session lock or the upsert and record its window once
 (`tests/organization-context.int-spec.ts` proves the throttle, the concurrent requests, the
 rollback through a refused outbox insert, and a marked request racing the erasure of the
-organization and the deletion of the account on PostgreSQL row locks).
+organization and the deletion of the account on PostgreSQL row locks, with their answers;
+`tests/organization-deletion.int-spec.ts` holds a marked request across the expiry of its session
+while the real final deletion waits for it and the erasure then deletes its window).
 
 The operations of the accounts module (`CheckSessionAuthentication`, `AuthenticateSession`,
 `EndRecentAuthentication`, `RevokeUserSessions`, `CountOpenSessions`, `EraseUserSessions`) join the
@@ -468,7 +481,9 @@ in `session.realtime-ticket-expiry.dead-letter` and verify that subsequent sweep
   ignores the activity of a removed membership, a new membership has another id, and the erasure of
   the organization or of the account deletes them.
 - Rollout of member activity: `IDENTITY_MEMBER_ACTIVITY_ENABLED` (default `false`) must be on for
-  the marker to record anything. This release is deployed to every replica, then the variable is
+  the marker to record anything, and the start-up refuses it without
+  `IDENTITY_ORGANIZATION_DELETION_ENABLED`, whose tombstone and erasure stop and delete the windows
+  of a deleted organization. This release is deployed to every replica, then the variable is
   turned on, and only then does the gateway send `recordActivity`. From the first recorded window
   this release is the rollback floor: an older release would leave the windows of a deleted
   account or organization behind, since its erasures do not know `member_activity_windows`. To go

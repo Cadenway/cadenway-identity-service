@@ -57,6 +57,8 @@ import { socialSignInConfigShape, type SocialSignInConfig } from './social-sign-
  *   record the window of activity of its membership and emit `user.activity-recorded.v1`.
  *   Defaults to false; turned on once this release runs on every replica, which then becomes the
  *   rollback floor, since older releases do not erase the windows with an account or organization.
+ *   Requires `IDENTITY_ORGANIZATION_DELETION_ENABLED`: without the deletion consumer, no tombstone
+ *   would stop the writes of a deleted organization and no erasure would delete its windows.
  * - `WEBAUTHN_RP_ID` and `WEBAUTHN_ORIGINS`: `webAuthnConfigShape`, the relying party of the
  *   security keys and the exact origins a key may answer from.
  *
@@ -310,6 +312,14 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
     {
       path: ['IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK'],
       error: 'Required when ORGANIZATION_SERVICE_URL is configured.',
+    },
+  )
+  .refine(
+    (config) =>
+      !config.IDENTITY_MEMBER_ACTIVITY_ENABLED || config.IDENTITY_ORGANIZATION_DELETION_ENABLED,
+    {
+      path: ['IDENTITY_ORGANIZATION_DELETION_ENABLED'],
+      error: 'Required when IDENTITY_MEMBER_ACTIVITY_ENABLED is true.',
     },
   )
   .refine(

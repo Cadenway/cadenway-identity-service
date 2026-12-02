@@ -525,6 +525,7 @@ describe('identity-service organization context', () => {
       JSON.stringify({ 'api-gateway': [apiGateway.publicJwk] }),
     );
     vi.stubEnv('PASSWORD_PEPPER', 'integration-test-password-pepper-organization-00');
+    vi.stubEnv('IDENTITY_ORGANIZATION_DELETION_ENABLED', 'true');
     vi.stubEnv('IDENTITY_MEMBER_ACTIVITY_ENABLED', 'true');
     vi.stubEnv('WEBAUTHN_RP_ID', 'app.cadenway.localhost');
     vi.stubEnv('WEBAUTHN_ORIGINS', 'http://app.cadenway.localhost');
@@ -538,6 +539,9 @@ describe('identity-service organization context', () => {
         );
         return membership ?? null;
       },
+      undefined,
+      // Member activity requires the deletion consumers, whose recovery reads this export.
+      () => ({ items: [], nextCursor: null }),
     );
     vi.stubEnv('ORGANIZATION_SERVICE_URL', membershipAuthority.origin);
     vi.stubEnv('IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK', membershipAuthority.privateJwk);
@@ -1194,13 +1198,13 @@ describe('identity-service organization context', () => {
      * @param sessionId - The session of the marked request.
      * @param token - Its token.
      * @param erase - The statements of the erasure, run while the introspection waits.
-     * @returns The status of the introspection.
+     * @returns The answer of the introspection.
      */
     async function raceErasure(
       sessionId: string,
       token: string,
       erase: (client: pg.PoolClient) => Promise<void>,
-    ): Promise<number> {
+    ): Promise<Response> {
       const holder = await migrator.connect();
       let pending: Promise<Response> | undefined;
       try {
@@ -1228,13 +1232,13 @@ describe('identity-service organization context', () => {
       } finally {
         holder.release();
       }
-      return (await pending).status;
+      return pending;
     }
 
     it('records nothing for a marked request that waited on the erasure of the organization', async () => {
       const session = await memberSession(people.lea, studioSud);
 
-      const status = await raceErasure(session.id, session.token, async (client) => {
+      const answer = await raceErasure(session.id, session.token, async (client) => {
         // ClearOrganizationSessions makes the session leave the organization, then
         // EraseOrganizationSessionData deletes the windows of the organization.
         await client.query(
@@ -1247,7 +1251,10 @@ describe('identity-service organization context', () => {
         ]);
       });
 
-      expect(status).toBe(200);
+      // The locked session no longer acts on the organization: the answer carries none.
+      expect(answer.status).toBe(200);
+      expect(answer.body).toMatchObject({ active: true, organizationId: null, role: null });
+      expect(answer.body).not.toHaveProperty('withheldOrganization');
       expect(await activityWindow(members.leaStudioSud)).toEqual([]);
       expect(await activityEvents(members.leaStudioSud)).toEqual([]);
     });
@@ -1262,13 +1269,15 @@ describe('identity-service organization context', () => {
       );
       const before = await activityEvents(members.hugoAtelierNord);
 
-      const status = await raceErasure(session.id, session.token, async (client) => {
+      const answer = await raceErasure(session.id, session.token, async (client) => {
         // EraseUserSessions deletes the sessions of the account, then its windows.
         await client.query('delete from sessions where user_id = $1', [people.hugo]);
         await client.query('delete from member_activity_windows where user_id = $1', [people.hugo]);
       });
 
-      expect(status).toBe(200);
+      // The locked read finds the session deleted: the answer is inactive.
+      expect(answer.status).toBe(200);
+      expect(answer.body).toEqual({ active: false });
       expect(await activityWindow(members.hugoAtelierNord)).toEqual([]);
       expect(await activityEvents(members.hugoAtelierNord)).toEqual(before);
     });

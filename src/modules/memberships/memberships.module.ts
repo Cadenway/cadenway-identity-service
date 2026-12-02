@@ -8,6 +8,7 @@ import { tenantUnitOfWorkProvider } from './composition/providers/adapters/membe
 import { applyMembershipChangeProvider } from './composition/providers/use-cases/membership/apply-membership-change.provider.js';
 import { applyOwnershipTransferProvider } from './composition/providers/use-cases/membership/apply-ownership-transfer.provider.js';
 import { eraseOrganizationMembershipsProvider } from './composition/providers/use-cases/membership/erase-organization-memberships.provider.js';
+import { checkOrganizationDeletedProvider } from './composition/providers/use-cases/membership/check-organization-deleted.provider.js';
 import { findActiveMembershipProvider } from './composition/providers/use-cases/membership/find-active-membership.provider.js';
 import { findAuthoritativeMembershipProvider } from './composition/providers/use-cases/membership/find-authoritative-membership.provider.js';
 import { findOrganizationMemberProvider } from './composition/providers/use-cases/membership/find-organization-member.provider.js';
@@ -16,6 +17,7 @@ import { findUserMembershipsProvider } from './composition/providers/use-cases/m
 import { listOrganizationMembersProvider } from './composition/providers/use-cases/membership/list-organization-members.provider.js';
 import { lockActiveMembershipProvider } from './composition/providers/use-cases/membership/lock-active-membership.provider.js';
 import { recordDeletedOrganizationProvider } from './composition/providers/use-cases/membership/record-deleted-organization.provider.js';
+import { CheckOrganizationDeleted } from './public/membership/check-organization-deleted.js';
 import { EraseOrganizationMemberships } from './public/membership/erase-organization-memberships.js';
 import { FindActiveMembership } from './public/membership/find-active-membership.js';
 import { FindAuthoritativeMembership } from './public/membership/find-authoritative-membership.js';
@@ -43,6 +45,7 @@ import { RecordDeletedOrganization } from './public/membership/record-deleted-or
     applyMembershipChangeProvider,
     applyOwnershipTransferProvider,
     findActiveMembershipProvider,
+    checkOrganizationDeletedProvider,
     findAuthoritativeMembershipProvider,
     lockActiveMembershipProvider,
     findOwnedOrganizationsProvider,
@@ -56,6 +59,7 @@ import { RecordDeletedOrganization } from './public/membership/record-deleted-or
   ],
   exports: [
     FindActiveMembership,
+    CheckOrganizationDeleted,
     FindAuthoritativeMembership,
     LockActiveMembership,
     FindOwnedOrganizations,

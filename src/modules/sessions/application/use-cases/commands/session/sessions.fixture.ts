@@ -600,6 +600,9 @@ export class FakeActiveMemberships implements ActiveMemberships {
    * @type {Map<string, ActiveMembership>}
    */
   public active: Map<string, ActiveMembership> = new Map<string, ActiveMembership>();
+
+  /** Organizations deleted for good, whose tombstone the copy holds. */
+  public deletedOrganizations: Set<string> = new Set<string>();
   // #endregion
 
   // #region Methods
@@ -641,6 +644,19 @@ export class FakeActiveMemberships implements ActiveMemberships {
    */
   public find(organizationId: string, userId: string): Promise<ActiveMembership | null> {
     return Promise.resolve(this.active.get(`${organizationId}/${userId}`) ?? null);
+  }
+
+  /**
+   * Method isOrganizationDeleted
+   *
+   * @description
+   * Whether the organization has a tombstone.
+   *
+   * @param {string} organizationId - The organization.
+   * @returns {Promise<boolean>} `true` once it is deleted for good.
+   */
+  public isOrganizationDeleted(organizationId: string): Promise<boolean> {
+    return Promise.resolve(this.deletedOrganizations.has(organizationId));
   }
 
   /**
