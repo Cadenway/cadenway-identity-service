@@ -27,8 +27,10 @@ import type { FinishSignInProviderLinkInput } from './finish-sign-in-provider-li
  * provider is still configured (`auth.provider-not-enabled`), no active link of another account
  * holds the identity (`auth.provider-account-linked-elsewhere`, never a merge, never naming the
  * account) and the actor has no active link of the provider (`auth.provider-already-linked`). The
- * address of the provider account is never compared with the address of the account. The link is
- * stored with its label and `user.sign-in-provider-linked.v1` appended, with the next version.
+ * address of the provider account is never compared with the address of the account. A Microsoft
+ * receipt must name the application that verified it, still the configured one
+ * (`auth.provider-link-failed` otherwise). The link is stored with its label and that application,
+ * and `user.sign-in-provider-linked.v1` appended, with the next version.
  */
 export class FinishSignInProviderLink {
   // #region Constructor
@@ -81,7 +83,7 @@ export class FinishSignInProviderLink {
           store,
           located.user,
           record.flow.snapshot.connection,
-          redemption.outcome,
+          { outcome: redemption.outcome, clientId: record.clientId },
           input,
         );
       },
@@ -90,25 +92,34 @@ export class FinishSignInProviderLink {
     return result;
   }
 
-  /** Applies the recorded outcome of a consumed receipt in the transaction of its redemption. */
+  /**
+   * Applies the recorded outcome of a consumed receipt, and the application (`clientId`) that
+   * verified its identity, in the transaction of its redemption.
+   */
   private async link(
     store: SignInProviderStore,
     user: User,
     connection: FederatedConnection,
-    outcome: FederatedLinkOutcome,
+    receipt: { readonly outcome: FederatedLinkOutcome; readonly clientId: string | null },
     input: FinishSignInProviderLinkInput,
   ): Promise<LinkedSignInProviderView | Refusal> {
     if (connection.provider === 'saml') throw new Error('A link flow is always social.');
     const provider = connection.provider;
+    const { outcome } = receipt;
     if (outcome.kind === 'denied') return { reason: 'provider-link-cancelled', provider };
     if (outcome.kind === 'failed') return { reason: 'provider-link-failed', provider };
     const identity = { provider, issuer: connection.issuer, subject: outcome.identity.subject };
-    // The link records the application configured now, the one the callback verified through
-    // unless it was replaced within the two minutes of the receipt (see MODULE.md).
-    const clientId = this.providers.find(provider)?.clientId ?? null;
-    if (!isConfiguredSocialLink(this.providers, { identity, clientId })) {
+    const configuredClientId = this.providers.find(provider)?.clientId ?? null;
+    if (!isConfiguredSocialLink(this.providers, { identity, clientId: configuredClientId })) {
       return { reason: 'provider-not-enabled', provider };
     }
+    // Microsoft gives each application its own subject: the receipt must name the application
+    // that verified it, still the configured one, or the link could never sign in. A receipt of
+    // the previous release names none.
+    if (provider === 'microsoft' && receipt.clientId !== configuredClientId) {
+      return { reason: 'provider-link-failed', provider };
+    }
+    const clientId = receipt.clientId ?? configuredClientId;
     const owner = await store.activeLinkOwner(identity);
     if (owner !== null && owner !== user.id) {
       return { reason: 'provider-account-linked-elsewhere', provider };

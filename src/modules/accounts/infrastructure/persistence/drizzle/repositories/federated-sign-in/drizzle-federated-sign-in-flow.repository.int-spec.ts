@@ -368,16 +368,32 @@ describe('federated sign-in persistence', () => {
       expect(await flows.findByReceiptHash(receiptHash)).toBeNull();
     });
     await complete(false);
+    // A retried callback replaces the unredeemed receipt once; the first one stops redeeming.
+    const rotatedHash = '9'.repeat(64);
+    await runner.run(async (scope) => {
+      const flows = new DrizzleFederatedSignInFlowRepository(scope);
+      const stored = await flows.findByStateHash(stateHash);
+      if (stored === null) throw new Error('Missing receipt.');
+      const rotated = stored.flow.reissueReceipt(
+        { provider: 'google', stateHash, browserBindingHash },
+        rotatedHash,
+        checkedAt,
+      );
+      expect(await flows.rotateReceipt(rotated, stored.version)).toBe(true);
+      expect(await flows.rotateReceipt(rotated, stored.version)).toBe(false);
+      expect(await flows.findByReceiptHash(receiptHash)).toBeNull();
+    });
     await runner.run(async (scope) => {
       const flows = new DrizzleFederatedSignInFlowRepository(scope);
       // The link finish never selects, so never locks, a sign-in receipt.
-      expect(await flows.findLinkByReceiptHash(receiptHash)).toBeNull();
-      const stored = await flows.findByReceiptHash(receiptHash);
+      expect(await flows.findLinkByReceiptHash(rotatedHash)).toBeNull();
+      const stored = await flows.findByReceiptHash(rotatedHash);
       if (stored === null) throw new Error('Missing receipt.');
       // Written by a callback of the previous release: no label captured.
       expect(stored.accountLabel).toBeUndefined();
+      expect(stored.clientId).toBeNull();
       const result = stored.flow.redeem(
-        receiptHash,
+        rotatedHash,
         {
           account: { id: userId, enabled: true },
           link,
@@ -390,6 +406,56 @@ describe('federated sign-in persistence', () => {
       expect(result.decision).toEqual({ kind: 'refused' });
       expect(await flows.save(result.flow, stored.version)).toBe(true);
       expect(await flows.save(result.flow, stored.version)).toBe(false);
+    });
+  });
+
+  it('keeps the application that verified a link callback beside the state', async () => {
+    const linkStateHash = '1'.repeat(64);
+    const linkReceiptHash = '2'.repeat(64);
+    const microsoft = {
+      provider: 'microsoft',
+      issuer: 'https://login.microsoftonline.com/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d/v2.0',
+    } as const;
+    await runner.run(async (scope) => {
+      const flows = new DrizzleFederatedSignInFlowRepository(scope);
+      await flows.insert(
+        FederatedSignInFlow.issue(
+          {
+            id: '01938f6e-0000-7000-8000-000000000081',
+            connection: microsoft,
+            stateHash: linkStateHash,
+            browserBindingHash,
+            persistent: false,
+            link: { userId, sessionId: '01938f6e-0000-7000-8000-000000000082' },
+          },
+          issuedAt,
+        ),
+      );
+    });
+    await runner.run(async (scope) => {
+      const flows = new DrizzleFederatedSignInFlowRepository(scope);
+      const stored = await flows.findByStateHash(linkStateHash);
+      if (stored === null) throw new Error('Missing flow.');
+      const claimed = stored.flow.claim(
+        { provider: 'microsoft', stateHash: linkStateHash, browserBindingHash },
+        checkedAt,
+      );
+      expect(await flows.save(claimed, stored.version)).toBe(true);
+      const completed = claimed.completeLink(
+        { kind: 'verified', proof: { connection: microsoft, subject: 'ms-1' } },
+        linkReceiptHash,
+        checkedAt,
+      );
+      expect(await flows.save(completed, stored.version + 1, undefined, 'atelier-nord-app')).toBe(
+        true,
+      );
+    });
+    await runner.run(async (scope) => {
+      const stored = await new DrizzleFederatedSignInFlowRepository(scope).findLinkByReceiptHash(
+        linkReceiptHash,
+      );
+      expect(stored?.clientId).toBe('atelier-nord-app');
+      expect(JSON.stringify(stored?.flow.snapshot)).not.toContain('atelier-nord-app');
     });
   });
 

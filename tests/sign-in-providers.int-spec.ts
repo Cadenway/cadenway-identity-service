@@ -153,10 +153,13 @@ describe('identity-service sign-in providers', () => {
   let githubUser: { id: number; login: string } = { id: 734000, login: 'cmartin' };
   /** Whether GitHub's token endpoint never answers. */
   let githubStalls = false;
+  /** Runs before GitHub answers a code exchange, once the callback has claimed its flow. */
+  let beforeGithubToken: (() => Promise<void>) | undefined;
   const github = setupServer(
     http.all(/^http:\/\/127\.0\.0\.1:\d+\//u, () => passthrough()),
     http.post('https://github.com/login/oauth/access_token', async () => {
       if (githubStalls) await delay('infinite');
+      await beforeGithubToken?.();
       return HttpResponse.json({ access_token: 'synthetic-github-token', token_type: 'bearer' });
     }),
     http.get('https://api.github.com/user', () => HttpResponse.json(githubUser)),
@@ -822,40 +825,56 @@ describe('identity-service sign-in providers', () => {
     }
   });
 
-  it('refuses a token that names an organization on the four account routes', async () => {
+  it('ignores an organization the token carries on the account routes and keeps their checks', async () => {
     const camille = await signedIn('Camille');
+    const ines = await signedIn('Ines');
     const inOrganization: InternalTokenClaims = {
       actor: { type: 'user', id: camille.userId },
       organizationId: samlConnection.organizationId,
       role: 'member',
     };
     const base = `/internal/v1/users/${camille.userId}/sign-in-providers`;
-    const answers = await Promise.all([
-      call('get', base, inOrganization),
-      call('post', `${base}/linking`, inOrganization, {
-        sessionId: camille.sessionId,
-        provider: 'github',
-      }),
-      call('post', `${base}/linking/finish`, inOrganization, {
-        sessionId: camille.sessionId,
-        receipt: randomBytes(32).toString('base64url'),
-        client,
-      }),
-      call('post', `${base}/github/unlink`, inOrganization, {
-        sessionId: camille.sessionId,
-        client,
-      }),
-    ]);
-    for (const answer of answers) {
-      expect(answer.status).toBe(403);
-      expect(answer.body).toMatchObject({ code: 'auth.actor-not-allowed' });
-    }
-    expect(
-      await systemQuery(
-        `select 1 from federated_sign_in_flows where state->'link'->>'userId' = $1`,
-        [camille.userId],
-      ),
-    ).toEqual([]);
+
+    const listed = await call('get', base, inOrganization);
+    expect(listed.status).toBe(200);
+    expect(ListLinkedSignInProvidersInternalResponse.parse(listed.body)).toEqual({
+      items: [],
+      hasPassword: true,
+    });
+    const started = await call('post', `${base}/linking`, inOrganization, {
+      sessionId: camille.sessionId,
+      provider: 'github',
+    });
+    expect(started.status).toBe(200);
+    secrets.push(StartSignInProviderLinkInternalResponse.parse(started.body).browserBinding);
+    const expired = await call('post', `${base}/linking/finish`, inOrganization, {
+      sessionId: camille.sessionId,
+      receipt: randomBytes(32).toString('base64url'),
+      client,
+    });
+    expect(expired.status).toBe(422);
+    expect(expired.body).toMatchObject({ code: 'auth.provider-link-expired' });
+    const missing = await call('post', `${base}/github/unlink`, inOrganization, {
+      sessionId: camille.sessionId,
+      client,
+    });
+    expect(missing.status).toBe(404);
+    expect(missing.body).toMatchObject({ code: 'sign-in-provider.not-found' });
+
+    // The actor, its account and its session are still checked.
+    const otherSession = await call('post', `${base}/linking`, inOrganization, {
+      sessionId: ines.sessionId,
+      provider: 'github',
+    });
+    expect(otherSession.status).toBe(404);
+    expect(otherSession.body).toMatchObject({ code: 'session.not-found' });
+    const otherAccount = await call(
+      'get',
+      `/internal/v1/users/${ines.userId}/sign-in-providers`,
+      inOrganization,
+    );
+    expect(otherAccount.status).toBe(404);
+    expect(otherAccount.body).toMatchObject({ code: 'user.not-found' });
   });
 
   it('records a stalled provider on the link receipt before the gateway deadline ends', async () => {
@@ -872,7 +891,10 @@ describe('identity-service sign-in providers', () => {
     secrets.push(state, started.browserBinding);
     githubStalls = true;
     try {
-      // The gateway forwards what is left of its 2-second call deadline.
+      // The gateway forwards what is left of its 2-second call deadline. The answer must come
+      // within it, well before the adapter's own 5-second timeout would have ended the exchange:
+      // a deadline that stopped reaching the provider would make this answer late.
+      const sentAt = performance.now();
       const completed = await request(app.getHttpServer())
         .post('/internal/v1/auth/sign-in/federated/oauth/callback')
         .set('Authorization', `Bearer ${await gateway.sign('identity-service', anonymous)}`)
@@ -883,7 +905,10 @@ describe('identity-service sign-in providers', () => {
           browserBinding: started.browserBinding,
           response: { outcome: 'authorized', code: randomBytes(16).toString('base64url') },
         });
+      const elapsedMs = performance.now() - sentAt;
       expect(completed.status).toBe(200);
+      // 1 000 ms for the provider, then the receipt: 3 500 ms leaves CI headroom below 5 000 ms.
+      expect(elapsedMs).toBeLessThan(3_500);
       const receipt = CompleteOAuthSignInInternalResponse.parse(completed.body);
       expect(receipt.intent).toBe('link');
       secrets.push(receipt.receipt);
@@ -896,6 +921,139 @@ describe('identity-service sign-in providers', () => {
     } finally {
       githubStalls = false;
     }
+  });
+
+  it('answers a callback retried after the gateway gave up on its receipt with a new receipt', async () => {
+    githubUser = { id: 734008, login: 'yann' };
+    const yann = await signedIn('Yann');
+    const start = await call(
+      'post',
+      `/internal/v1/users/${yann.userId}/sign-in-providers/linking`,
+      user(yann.userId),
+      { sessionId: yann.sessionId, provider: 'github' },
+    );
+    expect(start.status).toBe(200);
+    const started = StartSignInProviderLinkInternalResponse.parse(start.body);
+    const state = new URL(started.authorizationUrl).searchParams.get('state') ?? '';
+    secrets.push(state, started.browserBinding);
+    const body = {
+      provider: 'github',
+      state,
+      browserBinding: started.browserBinding,
+      response: { outcome: 'authorized', code: randomBytes(16).toString('base64url') },
+    };
+    /** The receipt digest stored on the flow of the link. */
+    const storedReceipt = async (): Promise<string | null | undefined> =>
+      (
+        await systemQuery<{ receipt_hash: string | null }>(
+          `select receipt_hash from federated_sign_in_flows where state->'link'->>'userId' = $1`,
+          [yann.userId],
+        )
+      )[0]?.receipt_hash;
+
+    // The flow is held once claimed, so the receipt commits after the gateway gave up.
+    const holder = await migrator.connect();
+    let held = false;
+    beforeGithubToken = async () => {
+      await holder.query('begin');
+      await holder.query(
+        `select 1 from federated_sign_in_flows where state->'link'->>'userId' = $1 for update`,
+        [yann.userId],
+      );
+      held = true;
+    };
+    try {
+      const lost = request(app.getHttpServer())
+        .post('/internal/v1/auth/sign-in/federated/oauth/callback')
+        .set('Authorization', `Bearer ${await gateway.sign('identity-service', anonymous)}`)
+        .set('X-Request-Timeout-Ms', '8000')
+        .timeout(1_000)
+        .send(body);
+      await expect(lost).rejects.toThrow();
+      expect(held).toBe(true);
+      await holder.query('commit');
+    } finally {
+      beforeGithubToken = undefined;
+      await holder.query('rollback').catch(() => undefined);
+      holder.release();
+    }
+    await vi.waitFor(async () => {
+      expect(await storedReceipt()).toMatch(/^[0-9a-f]{64}$/u);
+    });
+    const firstHash = await storedReceipt();
+
+    const retried = await call(
+      'post',
+      '/internal/v1/auth/sign-in/federated/oauth/callback',
+      anonymous,
+      body,
+    );
+    expect(retried.status).toBe(200);
+    const receipt = CompleteOAuthSignInInternalResponse.parse(retried.body);
+    expect(receipt.intent).toBe('link');
+    secrets.push(receipt.receipt);
+    expect(await storedReceipt()).not.toBe(firstHash);
+    const linked = await finishLink(yann, receipt.receipt);
+    expect(linked.status).toBe(201);
+    expect(linked.body).toMatchObject({ provider: 'github', accountLabel: '@yann' });
+    // Redeemed, the receipt is not replaced again.
+    const again = await call(
+      'post',
+      '/internal/v1/auth/sign-in/federated/oauth/callback',
+      anonymous,
+      body,
+    );
+    expect(again.status).toBe(422);
+  });
+
+  it('bounds the wait of a receipt for its flow by the gateway deadline and writes nothing', async () => {
+    const mia = await signedIn('Mia');
+    const start = await call(
+      'post',
+      `/internal/v1/users/${mia.userId}/sign-in-providers/linking`,
+      user(mia.userId),
+      { sessionId: mia.sessionId, provider: 'github' },
+    );
+    expect(start.status).toBe(200);
+    const started = StartSignInProviderLinkInternalResponse.parse(start.body);
+    const state = new URL(started.authorizationUrl).searchParams.get('state') ?? '';
+    secrets.push(state, started.browserBinding);
+    const holder = await migrator.connect();
+    beforeGithubToken = async () => {
+      await holder.query('begin');
+      await holder.query(
+        `select 1 from federated_sign_in_flows where state->'link'->>'userId' = $1 for update`,
+        [mia.userId],
+      );
+    };
+    try {
+      const sentAt = performance.now();
+      const answer = await request(app.getHttpServer())
+        .post('/internal/v1/auth/sign-in/federated/oauth/callback')
+        .set('Authorization', `Bearer ${await gateway.sign('identity-service', anonymous)}`)
+        .set('X-Request-Timeout-Ms', '1500')
+        .send({
+          provider: 'github',
+          state,
+          browserBinding: started.browserBinding,
+          response: { outcome: 'authorized', code: randomBytes(16).toString('base64url') },
+        });
+      expect(answer.status).toBe(503);
+      expect(answer.body).toMatchObject({ code: 'auth.federated-unavailable' });
+      expect(performance.now() - sentAt).toBeLessThan(3_500);
+    } finally {
+      beforeGithubToken = undefined;
+      await holder.query('rollback').catch(() => undefined);
+      holder.release();
+    }
+    // The receipt was never written: the flow stays claimed, and nothing redeems.
+    expect(
+      await systemQuery(
+        `select receipt_hash, state->'phase'->>'kind' as phase from federated_sign_in_flows
+          where state->'link'->>'userId' = $1`,
+        [mia.userId],
+      ),
+    ).toEqual([{ receipt_hash: null, phase: 'claimed' }]);
   });
 
   it('serializes a sign-in callback and a removal of its link on the account, without a deadlock', async () => {

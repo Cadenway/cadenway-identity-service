@@ -45,8 +45,8 @@ interface ProviderState {
   /** The active SAML links. */
   readonly samlLinks: (SamlLinkRecord & { readonly userId: string })[];
 
-  /** The flows with their versions. */
-  readonly flows: { flow: FederatedSignInFlow; version: number }[];
+  /** The flows with their versions and the application that verified their identity. */
+  readonly flows: { flow: FederatedSignInFlow; version: number; clientId: string | null }[];
 
   /** The appended events. */
   readonly events: ProviderEvent[];
@@ -107,8 +107,8 @@ export class InMemorySignInProviders implements SignInProviderUnitOfWork {
   }
 
   /** Seeds a flow, as the start or the callback would have stored it. */
-  public seedFlow(flow: FederatedSignInFlow): void {
-    this.state.flows.push({ flow, version: 1 });
+  public seedFlow(flow: FederatedSignInFlow, clientId: string | null = null): void {
+    this.state.flows.push({ flow, version: 1, clientId });
   }
 
   /** Runs the work on copies of both states, committed when it resolves. */
@@ -144,7 +144,7 @@ export class InMemorySignInProviders implements SignInProviderUnitOfWork {
         return Promise.resolve(`flow-${String(this.ids)}`);
       },
       insertFlow: (flow) => {
-        draft.flows.push({ flow, version: 1 });
+        draft.flows.push({ flow, version: 1, clientId: null });
         return Promise.resolve();
       },
       findFlowByReceiptHash: (hash) => {

@@ -404,6 +404,37 @@ export class FederatedSignInFlow {
     return FederatedSignInFlow.restore({ ...this.state, phase: { kind: 'claimed', claimedAtMs } });
   }
 
+  /**
+   * Replaces the receipt of a completed flow for its callback retried by the same provider, state
+   * and browser while that receipt is unredeemed and unexpired (`completeOAuthSignInInternal`): the
+   * gateway may give up on an answer whose receipt committed (review of
+   * Cadenway/cadenway-identity-service#54). The outcome, the issue and the expiry stay those of the
+   * first receipt, which stops redeeming.
+   */
+  public reissueReceipt(
+    callback: FederatedCallbackBinding,
+    receiptHash: string,
+    now: Date,
+  ): FederatedSignInFlow {
+    const { connection, phase, stateHash, browserBindingHash } = this.state;
+    if (
+      phase.kind !== 'complete' ||
+      callback.provider !== connection.provider ||
+      callback.stateHash !== stateHash ||
+      callback.browserBindingHash !== browserBindingHash ||
+      phase.continuation.redeemedAtMs !== null ||
+      !timeWithin(now.getTime(), phase.continuation.issuedAtMs, phase.continuation.expiresAtMs) ||
+      !sha256Hex.test(receiptHash) ||
+      receiptHash === phase.continuation.receiptHash
+    ) {
+      throw new FederatedSignInRefusedError();
+    }
+    return FederatedSignInFlow.restore({
+      ...this.state,
+      phase: { ...phase, continuation: { ...phase.continuation, receiptHash } },
+    });
+  }
+
   /** Issues one two-minute receipt for a verified provider proof and its existing account link. */
   public complete(
     proof: VerifiedFederatedIdentity,

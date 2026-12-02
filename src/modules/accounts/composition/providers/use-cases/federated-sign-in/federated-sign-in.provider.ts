@@ -150,6 +150,8 @@ export const federatedSignInProviders: readonly FactoryProvider[] = [
                 expectedMemberId)
           );
         },
+        // Each flow transaction waits no longer than the deadline the API gateway forwards.
+        remainingBudgetMs,
       ),
   },
   {

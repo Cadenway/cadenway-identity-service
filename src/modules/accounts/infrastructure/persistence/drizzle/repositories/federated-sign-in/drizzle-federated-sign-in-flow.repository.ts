@@ -18,6 +18,12 @@ interface StoredFlow {
    * or `undefined` when none was captured, as on a receipt of the previous release.
    */
   readonly accountLabel: string | null | undefined;
+
+  /**
+   * The application (OAuth client id) that verified the identity a link callback recorded, or
+   * `null`: another outcome, a sign-in flow, or a receipt of the previous release.
+   */
+  readonly clientId: string | null;
   // #endregion
 }
 
@@ -89,13 +95,14 @@ export class DrizzleFederatedSignInFlowRepository {
 
   /**
    * Advances one phase with compare-and-swap, leaving competing attempts unable to overwrite it.
-   * A given `accountLabel` is written beside the state, never in it: the previous release restores
-   * and compares the state whole.
+   * A given `accountLabel` or `clientId` is written beside the state, never in it: the previous
+   * release restores and compares the state whole.
    */
   public async save(
     flow: FederatedSignInFlow,
     version: number,
     accountLabel?: string | null,
+    clientId?: string,
   ): Promise<boolean> {
     const state = flow.snapshot;
     const phase = state.phase;
@@ -110,6 +117,7 @@ export class DrizzleFederatedSignInFlowRepository {
         receiptHash,
         expiresAt: new Date(flow.retainUntilMs),
         ...(accountLabel === undefined ? {} : { accountLabel, accountLabelCaptured: true }),
+        ...(clientId === undefined ? {} : { clientId }),
         version: sql`${federatedSignInFlows.version} + 1`,
         updatedAt: sql`now()`,
       })
@@ -135,6 +143,43 @@ export class DrizzleFederatedSignInFlowRepository {
     return rows.length === 1;
   }
 
+  /**
+   * Replaces the receipt of a completed, unredeemed flow with compare-and-swap: only its receipt
+   * digest may differ from the stored continuation, so the outcome, the expiry and the columns
+   * beside the state stay those of the first receipt, and the previous receipt stops redeeming.
+   */
+  public async rotateReceipt(flow: FederatedSignInFlow, version: number): Promise<boolean> {
+    const state = flow.snapshot;
+    const phase = state.phase;
+    if (phase.kind !== 'complete' || phase.continuation.redeemedAtMs !== null) {
+      throw new Error('Only the receipt of a completed, unredeemed flow can be replaced.');
+    }
+    const continuation = sql`((${federatedSignInFlows.state}::jsonb -> 'phase'::text) -> 'continuation'::text)`;
+    const rows = await this.scope.db
+      .update(federatedSignInFlows)
+      .set({
+        state,
+        receiptHash: phase.continuation.receiptHash,
+        version: sql`${federatedSignInFlows.version} + 1`,
+        updatedAt: sql`now()`,
+      })
+      .where(
+        and(
+          eq(federatedSignInFlows.id, state.id),
+          eq(federatedSignInFlows.stateHash, state.stateHash),
+          eq(federatedSignInFlows.version, version),
+          sql`(${federatedSignInFlows.state}::jsonb - 'phase'::text) = (${JSON.stringify(state)}::jsonb - 'phase'::text)`,
+          sql`${federatedSignInFlows.state}::jsonb->'phase'::text->>'kind'::text = 'complete'`,
+          sql`((${federatedSignInFlows.state}::jsonb -> 'phase'::text) - 'continuation'::text) = (${JSON.stringify(phase)}::jsonb - 'continuation'::text)`,
+          sql`${continuation}->>'redeemedAtMs'::text is null`,
+          sql`${continuation}->>'receiptHash'::text <> ${phase.continuation.receiptHash}::text`,
+          sql`(${continuation} - 'receiptHash'::text) = (${JSON.stringify(phase.continuation)}::jsonb - 'receiptHash'::text)`,
+        ),
+      )
+      .returning({ id: federatedSignInFlows.id });
+    return rows.length === 1;
+  }
+
   /** Restores only internally consistent indexed state. */
   private restore(row: typeof federatedSignInFlows.$inferSelect | undefined): StoredFlow | null {
     if (row === undefined) return null;
@@ -153,6 +198,7 @@ export class DrizzleFederatedSignInFlowRepository {
       flow,
       version: row.version,
       accountLabel: row.accountLabelCaptured ? row.accountLabel : undefined,
+      clientId: row.clientId,
     };
   }
   // #endregion

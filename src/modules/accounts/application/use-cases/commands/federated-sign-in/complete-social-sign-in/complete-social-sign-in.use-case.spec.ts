@@ -29,9 +29,13 @@ function fixture(
   let tail: Promise<void> = Promise.resolve();
   let completedTransactions = 0;
   const labels: (string | null)[] = [];
+  /** The application a link callback recorded beside the state. */
+  let clientId: string | undefined;
+  /** Draws the opaque receipts, the same one unless a test says otherwise. */
+  const receipts = vi.fn(() => 'opaque-receipt');
   const credentials: SocialFlowCredentials = {
     issue: () => ({ state: 'opaque-state', browserBinding: 'opaque-browser' }),
-    receipt: () => 'opaque-receipt',
+    receipt: receipts,
     digest: (value) => createHash('sha256').update(value).digest('hex'),
     providerSecrets: () => ({
       pkceVerifier: 'verifier',
@@ -72,9 +76,16 @@ function fixture(
     },
     findByStateHash: (hash) =>
       Promise.resolve(flow !== null && flow.snapshot.stateHash === hash ? { flow, version } : null),
-    save: (next, expected, label) => {
+    save: (next, expected, label, verifiedClientId) => {
       if (version !== expected) return Promise.resolve(false);
       if (label !== undefined) labels.push(label);
+      if (verifiedClientId !== undefined) clientId = verifiedClientId;
+      flow = next;
+      version += 1;
+      return Promise.resolve(true);
+    },
+    rotateReceipt: (next, expected) => {
+      if (version !== expected) return Promise.resolve(false);
       flow = next;
       version += 1;
       return Promise.resolve(true);
@@ -138,6 +149,8 @@ function fixture(
       remainingMs = value;
     },
     current: () => flow,
+    clientId: () => clientId,
+    receipts,
     labels,
     /** The callback once `SOCIAL_SIGN_IN_CONFIG` was emptied, as the composition builds it. */
     unconfigured: new CompleteSocialSignIn(
@@ -307,7 +320,14 @@ describe('social link callback', () => {
       expect(f.current()?.snapshot.phase).toMatchObject({
         continuation: { outcome: { kind: 'failed' } },
       });
-      await expect(f.complete.execute(f.callback)).resolves.toEqual({ kind: 'refused' });
+      expect(f.clientId()).toBeUndefined();
+      // Retried, the callback replaces the receipt without asking the provider again.
+      f.receipts.mockReturnValueOnce('retried-receipt');
+      await expect(f.complete.execute(f.callback)).resolves.toMatchObject({
+        kind: 'issued',
+        intent: 'link',
+      });
+      expect(f.verify).toHaveBeenCalledOnce();
     },
   );
 
@@ -442,4 +462,49 @@ describe('social sign-in callback locks', () => {
     await f.start.execute({ provider: 'microsoft', rememberMe: false });
     await expect(f.complete.execute(f.callback)).resolves.toMatchObject({ kind: 'issued' });
   });
+});
+
+describe('social callback receipts', () => {
+  it('records beside the state the application that verified a link identity', async () => {
+    const f = fixture(microsoft);
+    f.verify.mockResolvedValueOnce({ connection: microsoft, subject: 'ms-482' });
+    await f.startLink();
+    await expect(f.complete.execute(f.callback)).resolves.toMatchObject({ intent: 'link' });
+    expect(f.current()?.snapshot.phase).toMatchObject({
+      continuation: { outcome: { kind: 'verified' } },
+    });
+    expect(f.clientId()).toBe('atelier-nord-app');
+    expect(JSON.stringify(f.current()?.snapshot)).not.toContain('atelier-nord-app');
+  });
+
+  it.each(['sign-in', 'link'] as const)(
+    'answers a %s callback retried after its receipt committed with a new receipt, once',
+    async (intent) => {
+      const f = fixture();
+      if (intent === 'link') await f.startLink();
+      else await f.start.execute({ provider: 'google', rememberMe: false });
+      const first = await f.complete.execute(f.callback);
+      expect(first).toMatchObject({ kind: 'issued', receipt: 'opaque-receipt' });
+      f.receipts.mockReturnValueOnce('retried-receipt');
+      const retried = await f.complete.execute(f.callback);
+      expect(retried).toEqual({
+        ...first,
+        receipt: 'retried-receipt',
+      });
+      expect(f.verify).toHaveBeenCalledOnce();
+      // Only the new receipt redeems: the stored digest is replaced.
+      expect(f.current()?.snapshot.phase).toMatchObject({
+        continuation: {
+          receiptHash: f.credentials.digest('retried-receipt'),
+          redeemedAtMs: null,
+        },
+      });
+      await expect(
+        f.complete.execute({ ...f.callback, browserBinding: 'other-browser' }),
+      ).resolves.toEqual({ kind: 'refused' });
+      await expect(f.complete.execute({ ...f.callback, provider: 'github' })).resolves.toEqual({
+        kind: 'refused',
+      });
+    },
+  );
 });

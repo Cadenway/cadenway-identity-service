@@ -19,9 +19,21 @@ export interface SocialFlowStore {
 
   /**
    * Advances the locked phase only when its prior version still matches, writing beside the state
-   * the display label a verified social sign-in callback captured, when given.
+   * the display label a verified social sign-in callback captured and the application (OAuth client
+   * id) that verified the identity of a link callback, when given.
    */
-  save(flow: FederatedSignInFlow, version: number, accountLabel?: string | null): Promise<boolean>;
+  save(
+    flow: FederatedSignInFlow,
+    version: number,
+    accountLabel?: string | null,
+    clientId?: string,
+  ): Promise<boolean>;
+
+  /**
+   * Replaces the receipt of the locked, completed and unredeemed flow only when its prior version
+   * still matches and nothing but the receipt digest changed.
+   */
+  rotateReceipt(flow: FederatedSignInFlow, version: number): Promise<boolean>;
 
   /** Locks the exact existing social identity without email-based account matching. */
   findLink(identity: FederatedIdentity): Promise<LinkedFederatedAccount | null>;

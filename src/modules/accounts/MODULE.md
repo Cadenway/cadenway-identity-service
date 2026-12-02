@@ -177,7 +177,13 @@ state and calls the provider outside the database transaction. The API gateway w
 most for the callback and forwards what is left in `X-Request-Timeout-Ms`; the provider gets that
 time less 500 ms, kept to commit the receipt and answer, then its requests are aborted and it
 counts as unavailable (a failure recorded on a link receipt, `503 auth.federated-unavailable` for a
-sign-in), so a link flow whose state was claimed still gets its receipt of intent `link`.
+sign-in), so a link flow whose state was claimed still gets its receipt of intent `link`. Each
+flow transaction (`SystemSocialFlowUnitOfWork`) also waits for its pooled connection and its locks
+no longer than the time left, and then writes nothing (`503 auth.federated-unavailable`): a
+receipt that cannot be written in time leaves the flow claimed, to be started again. A receipt
+committed after the gateway gave up is recovered by retrying the callback: the same provider,
+state and browser binding get a new receipt that replaces the unredeemed, unexpired one, with the
+same outcome and expiry and without a second provider call.
 
 Migration 0016 (`@cadenway/contracts` 0.60.0, sign-in providers) adds `account_label` (the display
 label of the provider account) and `last_used_at` to `federated_account_links`, and
@@ -201,19 +207,21 @@ previous release refuses it at the claim (the binding makes the state differ) an
 finish route. Rolling back to the previous image leaves the new columns unread and unwritten; that
 image never inserts a link.
 
-Migration 0017 adds `client_id` to `federated_account_links`, expand only, its check added
-`NOT VALID`: each link made since records the application (OAuth client id) it was made through,
-a reactivated row included. Microsoft issues a different `sub` to each application of a tenant, so
+Migration 0017 adds `client_id` to `federated_account_links` and to `federated_sign_in_flows`,
+expand only, their checks added `NOT VALID`. A link callback records on its flow, beside the state
+(as `account_label`, since the previous release compares the state whole), the application (OAuth
+client id) that verified the identity; the link finish refuses a Microsoft receipt that names none
+or another than the configured one (`auth.provider-link-failed`, the receipt consumed), and each
+link made since records the application of its receipt, a reactivated row included (a receipt of
+the previous release, for another provider, the configured one). Microsoft issues a different
+`sub` to each application of a tenant, so
 a Microsoft link counts (`enabled`, a remaining method, the callback) only while that application
 is the configured one; Google, GitHub and GitLab give one subject per account and are not compared.
 Earlier rows keep `null` and are not backfilled: production configures GitHub only, and a
 Microsoft link without an application counts as not configured (removable, never a remaining
-method, refused at the callback) until it is linked again. A link records the application
-configured at its finish, as the finish checks the issuer configured then: a Microsoft application
-replaced between a callback and its finish (the two minutes of the receipt, during the rollout of
-the replacement) would record the new application with a subject of the old one, a known limit.
-Rolling back leaves the column unread; the previous image writes `null` on a new link, which then
-counts as not configured for Microsoft.
+method, refused at the callback) until it is linked again. Rolling back leaves the columns unread;
+the previous image writes `null` on a new link, which then counts as not configured for Microsoft,
+and a Microsoft receipt it issued is refused by this release's finish.
 
 `SOCIAL_SIGN_IN_CONFIG` enables the providers. A social sign-in only reaches an account linked in
 `federated_account_links`, and a link is created only by the link finish of an account signed in by
@@ -258,8 +266,9 @@ The sign-in providers (tag `sign-in-providers`, `@cadenway/contracts` 0.60.0): a
 `/internal/v1/users/{userId}/sign-in-providers`, for the actor `user`, `GET` lists the active
 social links with `enabled` and `hasPassword`, `POST /linking` starts a flow of intent `link`
 bound to the actor and the session, `POST /linking/finish` redeems its receipt, and
-`POST /{provider}/unlink` removes a link. These four routes are account-level: a token that names
-an organization answers `403 auth.actor-not-allowed`, as the anonymous list does. The OAuth
+`POST /{provider}/unlink` removes a link. These four routes are account-level: they ignore an
+organization the token may carry, as the contract states for gateway routes that require none, and
+still require the actor `user`, the account of the path and an open session of it. The OAuth
 callback is shared: a receipt of intent `link` carries `intent: link` whatever the provider
 answered (a denial or a failed verification is recorded on it), a sign-in receipt carries no
 `intent`, and each finish refuses the receipt of the other intent.

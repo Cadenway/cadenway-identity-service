@@ -1,5 +1,5 @@
 {
-  "id": "a525817f-a11d-4f75-8adc-a42bccf75b33",
+  "id": "085a0a2e-6185-413a-ab92-9336fd7d262a",
   "prevId": "4089428d-4ebb-4877-8174-ac76e1ee92cc",
   "version": "7",
   "dialect": "postgresql",
@@ -1052,6 +1052,12 @@
           "notNull": true,
           "default": false
         },
+        "client_id": {
+          "name": "client_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "expires_at": {
           "name": "expires_at",
           "type": "timestamp with time zone",
@@ -1157,6 +1163,10 @@
         "federated_sign_in_flows_account_label_captured_check": {
           "name": "federated_sign_in_flows_account_label_captured_check",
           "value": "\"federated_sign_in_flows\".\"account_label\" is null or \"federated_sign_in_flows\".\"account_label_captured\""
+        },
+        "federated_sign_in_flows_client_id_check": {
+          "name": "federated_sign_in_flows_client_id_check",
+          "value": "\"federated_sign_in_flows\".\"client_id\" is null or char_length(\"federated_sign_in_flows\".\"client_id\") between 1 and 512"
         }
       },
       "isRLSEnabled": false

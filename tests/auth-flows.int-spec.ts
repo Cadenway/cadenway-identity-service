@@ -757,10 +757,20 @@ describe('identity-service authentication flows', () => {
         expect(exchange).not.toHaveBeenCalled();
         const completed = await post(`${federationBase}/oauth/callback`, callback);
         expect(completed.status).toBe(200);
-        const { receipt } = CompleteOAuthSignInInternalResponse.parse(completed.body as unknown);
-        expect((await post(`${federationBase}/oauth/callback`, callback)).status).toBe(422);
+        const first = CompleteOAuthSignInInternalResponse.parse(completed.body as unknown);
+        secrets.push(first.receipt);
+        // Retried by the same browser (the gateway gave up on the answer), the callback replaces the
+        // unredeemed receipt without a second exchange; the first receipt no longer redeems.
+        const retried = await post(`${federationBase}/oauth/callback`, callback);
+        expect(retried.status).toBe(200);
+        const { receipt } = CompleteOAuthSignInInternalResponse.parse(retried.body as unknown);
+        expect(receipt).not.toBe(first.receipt);
         expect(exchange).toHaveBeenCalledOnce();
+        const stale = await post(`${federationBase}/finish`, { receipt: first.receipt, client });
+        expect(stale.status).toBe(422);
         await finishFederated(receipt, accountId, true);
+        // Redeemed, the receipt is not replaced again.
+        expect((await post(`${federationBase}/oauth/callback`, callback)).status).toBe(422);
       } finally {
         oidcServer.close();
       }

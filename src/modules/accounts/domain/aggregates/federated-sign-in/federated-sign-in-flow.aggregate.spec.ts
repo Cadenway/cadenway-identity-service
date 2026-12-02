@@ -67,6 +67,54 @@ function authority(connection: FederatedConnection = google): FederatedFinishAut
   };
 }
 
+describe('FederatedSignInFlow receipt of a retried callback', () => {
+  const callback = { provider: 'google', stateHash, browserBindingHash } as const;
+  const newHash = 'd'.repeat(64);
+
+  it('replaces an unredeemed receipt for the same provider, state and browser only', () => {
+    const completed = complete();
+    const reissued = completed.reissueReceipt(callback, newHash, checkedAt);
+    const before = completed.snapshot.phase;
+    const after = reissued.snapshot.phase;
+    if (before.kind !== 'complete' || after.kind !== 'complete')
+      throw new Error('Expected a receipt.');
+    expect(after.continuation).toEqual({ ...before.continuation, receiptHash: newHash });
+    expect(after.claimedAtMs).toBe(before.claimedAtMs);
+    expect(() => reissued.redeem(receiptHash, authority(), checkedAt)).toThrow(
+      FederatedSignInRefusedError,
+    );
+    expect(reissued.redeem(newHash, authority(), checkedAt).decision).toMatchObject({
+      kind: 'session',
+    });
+    for (const other of [
+      { ...callback, provider: 'github' as const },
+      { ...callback, browserBindingHash: 'e'.repeat(64) },
+      { ...callback, stateHash: 'f'.repeat(64) },
+    ]) {
+      expect(() => completed.reissueReceipt(other, newHash, checkedAt)).toThrow(
+        FederatedSignInRefusedError,
+      );
+    }
+    expect(() => completed.reissueReceipt(callback, receiptHash, checkedAt)).toThrow(
+      FederatedSignInRefusedError,
+    );
+  });
+
+  it('refuses once the receipt is redeemed or expired, and before any receipt', () => {
+    const redeemed = complete().redeem(receiptHash, authority(), checkedAt).flow;
+    expect(() => redeemed.reissueReceipt(callback, newHash, checkedAt)).toThrow(
+      FederatedSignInRefusedError,
+    );
+    expect(() =>
+      complete().reissueReceipt(callback, newHash, new Date('2026-11-21T12:03:00Z')),
+    ).toThrow(FederatedSignInRefusedError);
+    const claimed = start().claim(callback, checkedAt);
+    expect(() => claimed.reissueReceipt(callback, newHash, checkedAt)).toThrow(
+      FederatedSignInRefusedError,
+    );
+  });
+});
+
 describe('FederatedSignInFlow', () => {
   it('claims an unexpired state only for the original provider and browser', () => {
     const flow = start();
