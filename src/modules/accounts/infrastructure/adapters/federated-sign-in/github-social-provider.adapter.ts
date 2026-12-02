@@ -24,7 +24,14 @@ const tokenResponse = z.object({
 const tokenRefusal = z.object({
   error: z.enum(['bad_verification_code', 'unverified_user_email', 'access_denied']),
 });
-const userResponse = z.object({ id: z.int().positive() });
+const userResponse = z.object({ id: z.int().positive(), login: z.unknown().optional() });
+// GitHub usernames: alphanumerics and single hyphens, at most 39 characters.
+const loginPattern = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/u;
+
+/** The display label of the GitHub account, `@` and its `login`, or `null` without a usable one. */
+function labelOf(login: unknown): string | null {
+  return typeof login === 'string' && loginPattern.test(login) ? `@${login}` : null;
+}
 
 /** Settings for the deployment's registered GitHub OAuth application. */
 interface GitHubSocialProviderConfig {
@@ -45,7 +52,10 @@ async function readGitHubJson(response: Response): Promise<unknown> {
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body)) as unknown;
 }
 
-/** Exchanges the claimed GitHub OAuth code and proves an identity by its stable user ID. */
+/**
+ * Exchanges the claimed GitHub OAuth code and proves an identity by its stable user ID; the
+ * `login` is only the display label of the link.
+ */
 export class GitHubSocialProvider implements SocialSignInProvider {
   // #region Properties
   /** GitHub does not issue an ID token for this OAuth application. */
@@ -137,7 +147,11 @@ export class GitHubSocialProvider implements SocialSignInProvider {
       });
       const profile = userResponse.safeParse(user);
       if (!profile.success) throw new SocialSignInProviderError('refused');
-      return { connection: this.connection, subject: String(profile.data.id) };
+      return {
+        connection: this.connection,
+        subject: String(profile.data.id),
+        accountLabel: labelOf(profile.data.login),
+      };
     } catch (error) {
       if (error instanceof SocialSignInProviderError) throw error;
       throw new SocialSignInProviderError('unavailable');

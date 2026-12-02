@@ -93,6 +93,7 @@ describe('GitHub social provider', () => {
     await expect(new GitHubSocialProvider(fixture, fetcher).verify(exchange)).resolves.toEqual({
       connection: { provider: 'github', issuer: 'https://github.com' },
       subject: '482',
+      accountLabel: '@renamed-fixture',
     });
     expect(tokenForm).toEqual(
       new URLSearchParams({
@@ -143,6 +144,23 @@ describe('GitHub social provider', () => {
 
       await expect(new GitHubSocialProvider(fixture).verify(exchange)).rejects.toMatchObject({
         kind: 'refused',
+      });
+    },
+  );
+
+  it.each([undefined, 42, 'not a login', '-leading-hyphen'])(
+    'signs in without a display label when the login is %s',
+    async (login) => {
+      server.use(
+        http.post(tokenUrl, () =>
+          HttpResponse.json({ access_token: accessToken, token_type: 'bearer' }),
+        ),
+        http.get(userUrl, () => HttpResponse.json({ id: 482, login })),
+      );
+      await expect(new GitHubSocialProvider(fixture).verify(exchange)).resolves.toEqual({
+        connection: { provider: 'github', issuer: 'https://github.com' },
+        subject: '482',
+        accountLabel: null,
       });
     },
   );

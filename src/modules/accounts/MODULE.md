@@ -85,7 +85,7 @@ use case that calls it.
 | `authenticator_app_setups`   | `user_id` (cascade)                                   | None: follows its account, no policy             |
 | `security_key_registrations` | `user_id` (cascade)                                   | None: follows its account, no policy             |
 | `sign_in_challenges`         | `id`, unique `user_id`, unique `token_hash` (cascade) | None: follows its account, no policy             |
-| `federated_account_links`    | global OAuth/OIDC identity digest, account cascade    | None: follows its account, no policy             |
+| `federated_account_links`    | active identity digest, one active link per provider  | None: follows its account, no policy             |
 | `federated_sign_in_flows`    | `id`, unique state and optional receipt digest        | None: follows a browser-bound sign-in, no policy |
 | `saml_account_links`         | unique organization, connection and identity digest   | Forced organization policy, account cascade      |
 
@@ -170,14 +170,30 @@ have been claimed. Google, Microsoft and GitLab use fixed HTTPS authority endpoi
 ID token signature, issuer, audience, expiration, nonce and subject. Microsoft configuration uses a
 concrete issuer with its corresponding signing keys. GitHub uses an authenticated request to its
 fixed user endpoint. Both adapters use S256 and the exact configured callback, and return only the
-provider identity required to look up an existing link. The callback orchestration owns claiming
+provider identity required to look up an existing link and its display label: the GitHub `login`
+(scope `read:user`), the `email` claim of Google and Microsoft (scope `openid email`) and the
+`preferred_username` claim of GitLab (scope `openid profile`). The callback orchestration owns claiming
 state and calls the provider outside the database transaction.
 
-`SOCIAL_SIGN_IN_CONFIG` enables the providers. A social sign-in only reaches an account already
-linked in `federated_account_links`, and this service has no path that creates a social link yet
-(gap B8, Cadenway/cadenway-api-contracts#166). Hosted environments keep the variable empty until
-account linking is deployed. A staging sign-in with an account linked through that path is the
-prerequisite to set it. Rotate a state key in two rollouts: add the new key to `stateKeys` on every
+Migration 0016 (`@cadenway/contracts` 0.60.0, sign-in providers) adds `account_label` (the display
+label of the provider account, its check added `NOT VALID`) and `last_used_at` to
+`federated_account_links`, expand only. The unique index on every identity digest kept a revoked
+identity from being linked again: `src/migrate.ts` builds the unique indexes on active rows only
+(`federated_account_links_active_identity_unique` on the digest,
+`federated_account_links_active_provider_unique` on the account and the provider) with
+`CREATE INDEX CONCURRENTLY` once the migrations committed, then drops the former index
+concurrently, so the digest stays unique at every moment. A build stops on a duplicate active
+provider of an account, which no released version could write. Rolling back to the previous image
+leaves both columns unread and unwritten; that image never inserts a link.
+
+`SOCIAL_SIGN_IN_CONFIG` enables the providers. A social sign-in only reaches an account linked in
+`federated_account_links`, and a link is created only by the link finish of an account signed in by
+another method (`POST .../sign-in-providers/linking/finish`); an unconfigured provider answers
+`409 auth.provider-not-enabled` there. Rollout (Cadenway/cadenway-api-contracts#166): the gateway
+that routes callback receipts by `intent` ships on every instance first, then this service, which
+serves the link start from its first release without a separate switch: the link start is the only
+way to create a flow of intent `link`, and a link receipt that still reached a gateway predating
+linking is refused at the sign-in finish and opens no session. Rotate a state key in two rollouts: add the new key to `stateKeys` on every
 replica while `activeKeyVersion` still names the old one, then make the new key active. Keep both
 keys through the longest flow lifetime and any rollback window.
 
@@ -207,6 +223,16 @@ are `POST /internal/v1/auth/sign-in/federated/start`, `/oauth/callback`, `/saml/
 `/finish` under the same prefix. Start returns a browser binding and authorization URL. Callbacks
 return a one-use receipt. Finish rechecks the configured authority, account link and membership
 where applicable, then uses the ordinary session and two-step policies.
+
+The sign-in providers (tag `sign-in-providers`, `@cadenway/contracts` 0.60.0): an anonymous
+`GET /internal/v1/auth/sign-in-providers` lists the configured providers; under
+`/internal/v1/users/{userId}/sign-in-providers`, for the actor `user`, `GET` lists the active
+social links with `enabled` and `hasPassword`, `POST /linking` starts a flow of intent `link`
+bound to the actor and the session, `POST /linking/finish` redeems its receipt, and
+`POST /{provider}/unlink` removes a link. The OAuth callback is shared: a receipt of intent `link`
+carries `intent: link` whatever the provider answered (a denial or a failed verification is
+recorded on it), a sign-in receipt carries no `intent`, and each finish refuses the receipt of the
+other intent.
 
 | Route                                                           | Actor       | Success                      | Refusals                                                                                                                                                                                                            |
 | --------------------------------------------------------------- | ----------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -244,6 +270,11 @@ where applicable, then uses the ordinary session and two-step policies.
 | `POST .../two-step-verification/security-keys/registration`     | `user`      | 200                          | 400, 403 `auth.reauthentication-required`, 404, 409 `auth.two-step-not-enabled`, `auth.security-key-limit-reached`                                                                                                  |
 | `POST .../two-step-verification/security-keys`                  | `user`      | 201, `Location`              | 400, 404, 409 `auth.two-step-not-enabled`, `auth.security-key-limit-reached`, 422 `auth.two-step-setup-expired`, `auth.security-key-refused`                                                                        |
 | `POST .../security-keys/{securityKeyId}/remove`                 | `user`      | 204                          | 400, 403 `auth.reauthentication-required`, 404 `user.not-found`, `session.not-found`, `security-key.not-found`                                                                                                      |
+| `GET /internal/v1/auth/sign-in-providers`                       | `anonymous` | 200                          | None but the guard                                                                                                                                                                                                  |
+| `GET /internal/v1/users/{userId}/sign-in-providers`             | `user`      | 200, `no-store`              | 400, 404 `user.not-found`                                                                                                                                                                                           |
+| `POST /internal/v1/users/{userId}/sign-in-providers/linking`    | `user`      | 200, `no-store`              | 400, 403 `auth.reauthentication-required`, 404, 409 `auth.provider-not-enabled`, `auth.provider-already-linked`, 503 `auth.federated-unavailable`                                                                   |
+| `POST .../sign-in-providers/linking/finish`                     | `user`      | 201, `Location`              | 400, 404, 409 `auth.provider-not-enabled`, `auth.provider-already-linked`, `auth.provider-account-linked-elsewhere`, 422 `auth.provider-link-expired`, `auth.provider-link-cancelled`, `auth.provider-link-failed`  |
+| `POST .../sign-in-providers/{provider}/unlink`                  | `user`      | 204                          | 400, 403 `auth.reauthentication-required`, 404 `user.not-found`, `session.not-found`, `sign-in-provider.not-found`, 409 `auth.last-sign-in-method`, 503 `organization.unavailable`                                  |
 
 Every route also answers the 401 and 403 of the internal token guard. A 429 carries `Retry-After`.
 Every `User` this module answers (the read, the profile patch, the change of password, the
@@ -345,6 +376,8 @@ All appended to the outbox in the transaction of the use case, in a system trans
 | `one-time-code.issued.v1`               | A code is issued (sign-up, sign-up code, sign-in code, change of address)                                      | `system`; the user for an `email-change` |
 | `password-reset-link.issued.v1`         | A reset link is issued to a verified account                                                                   | `system`, identity-service               |
 | `user.two-step-verification-changed.v1` | Two-step verification turned on or off, its app replaced, its backup codes regenerated, a key added or removed | The user                                 |
+| `user.sign-in-provider-linked.v1`       | The link finish links a provider account, with the next version                                                | The user                                 |
+| `user.sign-in-provider-unlinked.v1`     | A link is removed, with the next version                                                                       | The user                                 |
 
 The security events carry what their e-mail shows: the address and name of the account, its language
 and time zone, and, where the contract says so, the device (read from the `User-Agent` by `bowser`)
@@ -544,6 +577,26 @@ None.
   breaks a rule (unreadable) reads as absent, but a clear removes it as it removes a current one.
   Each actual change takes the next status message version, starting from 0, and never moves the
   account `version`.
+- A provider identity (provider, issuer, subject) belongs to one account at most through an active
+  link, and an account has at most one active link per provider; a revoked identity can be linked
+  again, to any account. A link is never made by matching addresses: the address of the provider
+  account is never compared with the address of the account, and an identity linked elsewhere is
+  refused without merging or naming the other account.
+- A flow of intent `link` is bound to the account and the session that started it, with a recent
+  authentication; its receipt is redeemed once by that account and session only. A receipt of the
+  other intent, another account or session, or a used or expired receipt answers
+  `auth.provider-link-expired` without being consumed; a matched receipt is consumed whatever the
+  finish answers.
+- The display label of a link (`@login` for GitHub, the `email` claim for Google and Microsoft,
+  `@preferred_username` for GitLab, `null` without a usable one) is display only. It is captured at
+  the link and refreshed, with `last_used_at`, by each federated sign-in through the link that opens
+  a session or a challenge.
+- A link is removed only while another sign-in method remains, under the lock of the account: a
+  password, another active link whose provider is configured, or an active SAML link whose
+  connection is configured and whose membership organization-service confirms live, outside the
+  transaction, before every check runs again; when it cannot, the removal fails closed with
+  `503 organization.unavailable` and keeps the link. A link whose provider is not configured never
+  counts and its removal is never refused.
 - Never logged, never stored in clear by this module: a password, a code, a token, a reset link, the
   pepper, the secret of an app, a backup code, a WebAuthn answer or the token of a challenge or of a
   trusted device.

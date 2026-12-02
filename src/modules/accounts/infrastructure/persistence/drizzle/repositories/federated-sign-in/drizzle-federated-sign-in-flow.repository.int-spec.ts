@@ -5,10 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { runWithOrganizationContext } from '@cadenway/nest-common';
 import { SystemTransactionRunner, TenantTransactionRunner } from '@cadenway/nest-common/database';
 import { inArray } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/node-postgres';
-import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { FederatedSignInFlow } from '../../../../../domain/aggregates/federated-sign-in/federated-sign-in-flow.aggregate.js';
 import { SignInChallenge } from '../../../../../domain/aggregates/two-step/sign-in-challenge.aggregate.js';
@@ -25,7 +23,6 @@ import { DrizzleSamlAssertionReplayGuard } from './drizzle-saml-assertion-replay
 const composeFile = fileURLToPath(
   new URL('../../../../../../../../compose.dev.yaml', import.meta.url),
 );
-const migrations = fileURLToPath(new URL('../../../../../../../../migrations', import.meta.url));
 const project = `identity-federated-persistence-${String(process.pid)}`;
 const organizationId = '01938f6e-6d1a-7c3e-9a51-2f0c4b8d7e10';
 const anotherOrganizationId = '01938f6e-0000-7000-8000-000000000072';
@@ -68,13 +65,18 @@ describe('federated sign-in persistence', () => {
     compose('up', '--detach', '--wait', '--wait-timeout', '120', '--pull', 'never', 'postgres');
     const port = compose('port', 'postgres', '5432').trim().split(':').at(-1);
     if (port === undefined) throw new Error('PostgreSQL has no test port.');
-    const migrator = new pg.Pool({
-      connectionString: `postgres://identity_migrator:identity_migrator@127.0.0.1:${port}/identity`,
-    });
+    // As the migration container does: the migrations, then the unique indexes on active links,
+    // which src/migrate.ts builds concurrently once they committed.
+    vi.stubEnv(
+      'MIGRATION_DATABASE_URL',
+      `postgres://identity_migrator:identity_migrator@127.0.0.1:${port}/identity`,
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     try {
-      await migrate(drizzle({ client: migrator }), { migrationsFolder: migrations });
+      await import('../../../../../../../migrate.js');
     } finally {
-      await migrator.end();
+      log.mockRestore();
+      vi.unstubAllEnvs();
     }
     pool = new pg.Pool({
       connectionString: `postgres://identity_app:identity_app@127.0.0.1:${port}/identity`,
@@ -98,7 +100,7 @@ describe('federated sign-in persistence', () => {
     }
   });
 
-  it('uniquely binds a verified identity and leaves a revoked link bound to its account', async () => {
+  it('binds a verified identity to one account while active and frees it once revoked', async () => {
     const first = await runner.run((scope) =>
       new DrizzleFederatedAccountLinkRepository(scope).insert(userId, identity),
     );
@@ -114,13 +116,39 @@ describe('federated sign-in persistence', () => {
       expect(await links.findByIdentity(identity)).toEqual(first);
       expect(await links.findByIdentity({ ...identity, subject: 'SUBJECT-1' })).toBeNull();
       expect(await links.findById(userId, first.id, connection)).toEqual(first);
+      expect(await links.insert(anotherUserId, identity)).toBeNull();
       expect(await links.revoke(userId, first.id, connection)).toBe(true);
     });
-    await expect(
-      runner.run((scope) =>
-        new DrizzleFederatedAccountLinkRepository(scope).insert(userId, identity),
-      ),
-    ).resolves.toBeNull();
+    const relinked = await runner.run((scope) =>
+      new DrizzleFederatedAccountLinkRepository(scope).insert(anotherUserId, identity),
+    );
+    expect(relinked).toMatchObject({ userId: anotherUserId, status: 'active' });
+    await runner.run(async (scope) => {
+      const links = new DrizzleFederatedAccountLinkRepository(scope);
+      expect(await links.findByIdentity(identity)).toEqual(relinked);
+      expect(await links.findById(userId, first.id, connection)).toMatchObject({
+        status: 'revoked',
+      });
+      expect(await links.activeOwner(identity)).toBe(anotherUserId);
+      expect(
+        await links.insertSocial(anotherUserId, { ...identity, subject: 'subject-2' }, null),
+      ).toBeNull();
+      expect(await links.listActiveSocial(anotherUserId)).toEqual([
+        {
+          id: relinked?.id,
+          identity,
+          accountLabel: null,
+          linkedAt: expect.any(Date) as unknown,
+          lastUsedAt: null,
+        },
+      ]);
+      if (relinked === null) throw new Error('Expected the identity to be linked again.');
+      await links.recordUse(relinked.id, '@ines', checkedAt);
+      expect(await links.listActiveSocial(anotherUserId)).toMatchObject([
+        { accountLabel: '@ines', lastUsedAt: checkedAt },
+      ]);
+      expect(await links.revoke(anotherUserId, relinked.id, connection)).toBe(true);
+    });
   });
 
   it('isolates SAML links by organization and connection and ignores legacy unscoped links', async () => {
@@ -342,8 +370,9 @@ describe('federated sign-in persistence', () => {
     const social = new SystemSocialFlowUnitOfWork(runner, () => Promise.resolve(true));
     const hash = 'e'.repeat(64);
     const socialIdentity = { ...identity, subject: 'unit-of-work-subject' };
+    // Another account: an account has at most one active link of a provider.
     const link = await runner.run((scope) =>
-      new DrizzleFederatedAccountLinkRepository(scope).insert(userId, socialIdentity),
+      new DrizzleFederatedAccountLinkRepository(scope).insert(anotherUserId, socialIdentity),
     );
     expect(link).not.toBeNull();
     expect(await social.run((store) => store.findLink(socialIdentity))).toEqual(link);

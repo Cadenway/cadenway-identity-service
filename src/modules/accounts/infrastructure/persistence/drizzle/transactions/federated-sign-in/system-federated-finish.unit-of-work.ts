@@ -32,6 +32,7 @@ export class SystemFederatedFinishUnitOfWork implements FederatedFinishUnitOfWor
           isAllowed: (userId, connection) => this.authority.isAllowed(userId, connection),
           activeMembershipId: (userId, organizationId) =>
             this.authority.activeMembershipId(userId, organizationId),
+          recordLinkUse: (linkId, accountLabel, now) => links.recordUse(linkId, accountLabel, now),
         });
       }),
     );

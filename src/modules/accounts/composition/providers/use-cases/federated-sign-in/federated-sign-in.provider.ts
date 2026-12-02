@@ -2,12 +2,23 @@ import { randomBytes } from 'node:crypto';
 
 import { CONFIG } from '@cadenway/nest-common';
 import { SystemTransactionRunner } from '@cadenway/nest-common/database';
+import { OutboxRelay, OutboxWriter } from '@cadenway/nest-messaging/outbox';
 import type { FactoryProvider } from '@nestjs/common';
 
 import type { AppConfig } from '../../../../../../config/app-config.js';
 import { FindAuthoritativeMembership } from '../../../../../memberships/public/membership/find-authoritative-membership.js';
 import { LockActiveMembership } from '../../../../../memberships/public/membership/lock-active-membership.js';
 import type { Clock } from '../../../../application/ports/outbound/clock/accounts/clock.port.js';
+import type { DeviceReader } from '../../../../application/ports/outbound/device/accounts/device-reader.port.js';
+import type { SocialProviderCatalog } from '../../../../application/ports/outbound/federation/social-sign-in/social-provider-catalog.port.js';
+import type { AccountSessions } from '../../../../application/ports/outbound/identity/sessions/account-sessions.port.js';
+import type { AccountsUnitOfWork } from '../../../../application/ports/outbound/transactions/accounts/accounts-unit-of-work.port.js';
+import type { SignInProviderUnitOfWork } from '../../../../application/ports/outbound/transactions/federation/sign-in-provider-unit-of-work.port.js';
+import { FinishSignInProviderLink } from '../../../../application/use-cases/commands/federated-sign-in/finish-sign-in-provider-link/finish-sign-in-provider-link.use-case.js';
+import { StartSignInProviderLink } from '../../../../application/use-cases/commands/federated-sign-in/start-sign-in-provider-link/start-sign-in-provider-link.use-case.js';
+import { UnlinkSignInProvider } from '../../../../application/use-cases/commands/federated-sign-in/unlink-sign-in-provider/unlink-sign-in-provider.use-case.js';
+import { ListEnabledSignInProviders } from '../../../../application/use-cases/queries/federated-sign-in/list-enabled-sign-in-providers/list-enabled-sign-in-providers.use-case.js';
+import { ListLinkedSignInProviders } from '../../../../application/use-cases/queries/federated-sign-in/list-linked-sign-in-providers/list-linked-sign-in-providers.use-case.js';
 import type { FederatedMembershipAuthority } from '../../../../application/ports/outbound/identity/memberships/federated-membership-authority.port.js';
 import { CompleteSamlSignIn } from '../../../../application/use-cases/commands/federated-sign-in/complete-saml-sign-in/complete-saml-sign-in.use-case.js';
 import { CompleteSocialSignIn } from '../../../../application/use-cases/commands/federated-sign-in/complete-social-sign-in/complete-social-sign-in.use-case.js';
@@ -17,14 +28,22 @@ import type { FederatedConnection } from '../../../../domain/value-objects/feder
 import { digestFederatedCredential } from '../../../../infrastructure/adapters/federated-sign-in/versioned-social-flow-credentials.adapter.js';
 import { ConfiguredSamlSignInCatalog } from '../../../../infrastructure/adapters/saml/configured-saml-sign-in-catalog.adapter.js';
 import { DrizzleSamlAssertionReplayGuard } from '../../../../infrastructure/persistence/drizzle/repositories/federated-sign-in/drizzle-saml-assertion-replay-guard.repository.js';
+import { SystemSignInProviderUnitOfWork } from '../../../../infrastructure/persistence/drizzle/transactions/federated-sign-in/system-sign-in-provider.unit-of-work.js';
 import { SystemSocialFlowUnitOfWork } from '../../../../infrastructure/persistence/drizzle/transactions/federated-sign-in/system-social-flow.unit-of-work.js';
+import { ACCOUNT_SESSIONS } from '../../../tokens/accounts/account-sessions.token.js';
+import { UNIT_OF_WORK } from '../../../tokens/accounts/accounts-unit-of-work.token.js';
 import { CLOCK } from '../../../tokens/accounts/clock.token.js';
+import { DEVICE_READER } from '../../../tokens/accounts/device-reader.token.js';
 import { FEDERATED_MEMBERSHIP_AUTHORITY } from '../../../tokens/federated-sign-in/federated-membership-authority.token.js';
 import { FEDERATED_SIGN_IN_AUTHORITY } from '../../../tokens/federated-sign-in/federated-sign-in-authority.token.js';
 import { createSocialSignInRuntime } from '../../adapters/federated-sign-in/social-sign-in-runtime.provider.js';
 
 const federationRuntime = Symbol('FederationRuntime');
 const federationWork = Symbol('FederationWork');
+const signInProviderWork = Symbol('SignInProviderWork');
+
+/** The social authorities of a deployment without `SOCIAL_SIGN_IN_CONFIG`: none. */
+const noSocialProviders: SocialProviderCatalog = { find: () => null };
 
 interface FederationRuntime {
   // #region Properties
@@ -151,5 +170,89 @@ export const federatedSignInProviders: readonly FactoryProvider[] = [
       saml === null
         ? null
         : new CompleteSamlSignIn(saml, samlCredentials, clock, work, memberships),
+  },
+  {
+    provide: signInProviderWork,
+    inject: [SystemTransactionRunner, UNIT_OF_WORK, OutboxWriter, OutboxRelay],
+    useFactory: (
+      runner: SystemTransactionRunner,
+      accounts: AccountsUnitOfWork,
+      outbox: OutboxWriter,
+      relay: OutboxRelay,
+    ): SignInProviderUnitOfWork =>
+      new SystemSignInProviderUnitOfWork(runner, accounts, outbox, relay),
+  },
+  {
+    provide: ListEnabledSignInProviders,
+    inject: [federationRuntime],
+    useFactory: ({ social }: FederationRuntime) =>
+      new ListEnabledSignInProviders(social?.providers ?? noSocialProviders),
+  },
+  {
+    provide: ListLinkedSignInProviders,
+    inject: [federationRuntime, signInProviderWork],
+    useFactory: ({ social }: FederationRuntime, work: SignInProviderUnitOfWork) =>
+      new ListLinkedSignInProviders(work, social?.providers ?? noSocialProviders),
+  },
+  {
+    provide: StartSignInProviderLink,
+    inject: [federationRuntime, signInProviderWork, ACCOUNT_SESSIONS, CLOCK],
+    useFactory: (
+      { social }: FederationRuntime,
+      work: SignInProviderUnitOfWork,
+      sessions: AccountSessions,
+      clock: Clock,
+    ) =>
+      new StartSignInProviderLink(
+        work,
+        sessions,
+        social?.providers ?? noSocialProviders,
+        social?.credentials ?? null,
+        clock,
+      ),
+  },
+  {
+    provide: FinishSignInProviderLink,
+    inject: [federationRuntime, signInProviderWork, ACCOUNT_SESSIONS, CLOCK, DEVICE_READER],
+    useFactory: (
+      { social }: FederationRuntime,
+      work: SignInProviderUnitOfWork,
+      sessions: AccountSessions,
+      clock: Clock,
+      devices: DeviceReader,
+    ) =>
+      new FinishSignInProviderLink(
+        work,
+        sessions,
+        social?.providers ?? noSocialProviders,
+        { digest: digestFederatedCredential },
+        clock,
+        devices,
+      ),
+  },
+  {
+    provide: UnlinkSignInProvider,
+    inject: [
+      federationRuntime,
+      signInProviderWork,
+      ACCOUNT_SESSIONS,
+      FEDERATED_MEMBERSHIP_AUTHORITY,
+      DEVICE_READER,
+    ],
+    useFactory: (
+      { social, saml }: FederationRuntime,
+      work: SignInProviderUnitOfWork,
+      sessions: AccountSessions,
+      memberships: FederatedMembershipAuthority | null,
+      devices: DeviceReader,
+    ) =>
+      new UnlinkSignInProvider(
+        work,
+        sessions,
+        social?.providers ?? noSocialProviders,
+        saml,
+        memberships,
+        devices,
+      ),
   },
 ];

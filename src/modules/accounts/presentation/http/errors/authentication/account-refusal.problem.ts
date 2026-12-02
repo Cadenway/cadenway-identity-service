@@ -108,6 +108,26 @@ function shapeOf(refusal: Refusal): ProblemShape {
       };
     case 'security-key-not-found':
       return { status: 404, code: 'security-key.not-found' };
+    case 'sign-in-provider-not-found':
+      return { status: 404, code: 'sign-in-provider.not-found' };
+    case 'provider-link-expired':
+      return { status: 422, code: 'auth.provider-link-expired' };
+    case 'provider-link-cancelled':
+    case 'provider-link-failed':
+      return {
+        status: 422,
+        code: `auth.${refusal.reason}`,
+        details: { provider: refusal.provider },
+      };
+    case 'provider-not-enabled':
+    case 'provider-already-linked':
+    case 'provider-account-linked-elsewhere':
+    case 'last-sign-in-method':
+      return {
+        status: 409,
+        code: `auth.${refusal.reason}`,
+        details: { provider: refusal.provider },
+      };
     case 'two-step-locked':
       return {
         status: 429,

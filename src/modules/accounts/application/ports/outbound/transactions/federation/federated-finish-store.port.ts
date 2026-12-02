@@ -23,5 +23,11 @@ export interface FederatedFinishStore extends AccountsStore {
 
   /** Checks the current organization membership in the same transaction. */
   activeMembershipId(userId: string, organizationId: string): Promise<string | null>;
+
+  /**
+   * Records a sign-in through an active social link that opened a session or a challenge: its
+   * `lastUsedAt`, and its display label from the verified callback unless the receipt predates it.
+   */
+  recordLinkUse(linkId: string, accountLabel: string | null | undefined, now: Date): Promise<void>;
   // #endregion
 }
