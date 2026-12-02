@@ -5,6 +5,7 @@ import type { OrganizationSessionDataUnitOfWork } from '../../../../../applicati
 import policies from '../../schemas/authentication-policy/authentication-policy.schema.js';
 import choices from '../../schemas/session/organization-choice.schema.js';
 import tickets from '../../schemas/session/realtime-ticket.schema.js';
+import activityWindows from '../../schemas/session/member-activity-window.schema.js';
 import clearances from '../../schemas/session/session-deletion-clearance.schema.js';
 import sessions from '../../schemas/session/session.schema.js';
 
@@ -14,7 +15,8 @@ import sessions from '../../schemas/session/session.schema.js';
  * every statement also names it. The choices are read through their index on `organization_id`,
  * the policy by its key, and the tickets, which live 60 seconds and are purged every minute, by a
  * bounded scan of their small table; the clearances of its sessions through their index on
- * `organization_id`. The policy is deleted last, and only once no session neither revoked nor
+ * `organization_id`, and the activity windows of its memberships through their key, which
+ * `organization_id` leads. The policy is deleted last, and only once no session neither revoked nor
  * expired still names the organization (`EndOrganizationSessions` settled them before): losing it
  * would give such a session the longer inactivity of a session without organization. When one is
  * still there, the batch fails and the erasure job retries, settling the sessions first.
@@ -62,6 +64,19 @@ export class TenantOrganizationSessionDataUnitOfWork implements OrganizationSess
             inArray(sql`(${clearances.deletionId}, ${clearances.sessionId})`, clearanceBatch),
           ),
         );
+      const activityBatch = db
+        .select({ memberId: activityWindows.memberId })
+        .from(activityWindows)
+        .where(eq(activityWindows.organizationId, organizationId))
+        .limit(limit);
+      const deletedActivity = await db
+        .delete(activityWindows)
+        .where(
+          and(
+            eq(activityWindows.organizationId, organizationId),
+            inArray(activityWindows.memberId, activityBatch),
+          ),
+        );
       const unended = await db
         .select({ id: sessions.id })
         .from(sessions)
@@ -83,6 +98,7 @@ export class TenantOrganizationSessionDataUnitOfWork implements OrganizationSess
         (deletedChoices.rowCount ?? 0) +
         (deletedTickets.rowCount ?? 0) +
         (deletedClearances.rowCount ?? 0) +
+        (deletedActivity.rowCount ?? 0) +
         (deletedPolicies.rowCount ?? 0)
       );
     });

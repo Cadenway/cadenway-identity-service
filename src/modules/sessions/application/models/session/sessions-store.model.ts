@@ -2,6 +2,7 @@ import type { AuthenticationPolicyRepository } from '../../ports/outbound/persis
 import type { TrustedDeviceRepository } from '../../ports/outbound/persistence/session/trusted-device-repository.port.js';
 import type { TwoStepEnrollmentRepository } from '../../ports/outbound/persistence/session/two-step-enrollment-repository.port.js';
 import type { SessionEvents } from '../../ports/outbound/messaging/session/session-events.port.js';
+import type { MemberActivityRepository } from '../../ports/outbound/persistence/session/member-activity-repository.port.js';
 import type { OrganizationChoiceRepository } from '../../ports/outbound/persistence/session/organization-choice-repository.port.js';
 import type { SessionRepository } from '../../ports/outbound/persistence/session/session-repository.port.js';
 
@@ -78,5 +79,16 @@ export interface SessionsStore {
    * @readonly
    */
   readonly enrollments: TwoStepEnrollmentRepository;
+
+  /**
+   * Property memberActivity
+   *
+   * @description
+   * The last window of activity recorded for each membership.
+   *
+   * @type {MemberActivityRepository}
+   * @readonly
+   */
+  readonly memberActivity: MemberActivityRepository;
   // #endregion
 }

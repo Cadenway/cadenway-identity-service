@@ -1,6 +1,7 @@
 import type { Session } from '../../../../../domain/aggregates/session/session.aggregate.js';
 import { SESSION_SCOPES } from '../../../../../domain/policies/session/session-scopes.policy.js';
 import type { ActiveMembership } from '../../../../models/session/active-membership.model.js';
+import type { MemberActivity } from '../../../../models/session/member-activity.model.js';
 import { isOrganizationWithheld } from '../../../../services/authentication-policy/organization-access.service.js';
 import type { SessionsStore } from '../../../../models/session/sessions-store.model.js';
 import type { ActiveMemberships } from '../../../../ports/outbound/memberships/session/active-memberships.port.js';
@@ -31,6 +32,12 @@ import type { IntrospectTokenOutput } from './introspect-token.output.js';
  * of P2c). When that policy requires two-step verification for the role of the member, whose account
  * has none, the organization is withheld: `organizationId` and `role` are `null` and
  * `withheldOrganizationId` names it ("Withheld organization" of the internal contract).
+ *
+ * With `recordActivity`, which the gateway sets on member activity requests only ("Member
+ * activity" of the internal contract), an answer with an organization also records the
+ * five-minute window of activity of the membership, at most once per window, and appends
+ * `user.activity-recorded.v1` in the same transaction as the session's own activity: both commit
+ * together or not at all. The answer itself is the same with or without the marker.
  */
 export class IntrospectToken {
   // #region Properties
@@ -141,7 +148,7 @@ export class IntrospectToken {
           session.organizationId === null
             ? null
             : await this.memberships.find(session.organizationId, session.userId);
-        return this.answer(store, session, now, membership);
+        return this.answer(store, session, now, membership, input.recordActivity === true);
       });
     }
 
@@ -182,16 +189,28 @@ export class IntrospectToken {
         current.userId === selected.userId &&
         current.organizationId === selected.organizationId &&
         current.snapshot.memberId === selected.snapshot.memberId;
-      return this.answer(store, current, now, sameSelection ? membership : null);
+      return this.answer(
+        store,
+        current,
+        now,
+        sameSelection ? membership : null,
+        input.recordActivity === true,
+      );
     });
   }
 
-  /** Records activity and applies the local authentication policy to the proven role. */
+  /**
+   * Records activity and applies the local authentication policy to the proven role. With the
+   * marker of a member activity request, an answer that gives the session an organization context
+   * also records the window of activity of its membership, with `user.activity-recorded.v1`, in
+   * this same transaction: a withheld organization or a session without one records nothing.
+   */
   private async answer(
     store: SessionsStore,
     session: Session,
     now: Date,
     membership: ActiveMembership | null,
+    memberActivityRequest: boolean,
   ): Promise<IntrospectTokenOutput> {
     const active = session.recordActivity(now);
     if (active !== session) {
@@ -207,6 +226,13 @@ export class IntrospectToken {
       acting !== null &&
       (await isOrganizationWithheld(store, acting.organizationId, active.userId, acting.role));
     const current = withheld ? null : acting;
+    if (memberActivityRequest && current !== null) {
+      await this.recordMemberActivity(store, {
+        organizationId: current.organizationId,
+        memberId: current.memberId,
+        userId: active.userId,
+      });
+    }
     return {
       active: true,
       tokenType: 'session',
@@ -218,6 +244,20 @@ export class IntrospectToken {
       expiresAt: active.snapshot.expiresAt,
       withheldOrganizationId: withheld ? acting.organizationId : null,
     };
+  }
+
+  /**
+   * Records the current five-minute window of a membership once, and appends its event only when
+   * the window is new: a window already recorded writes and emits nothing.
+   */
+  private async recordMemberActivity(
+    store: SessionsStore,
+    activity: MemberActivity,
+  ): Promise<void> {
+    const window = await store.memberActivity.recordWindow(activity);
+    if (window !== null) {
+      await store.events.memberActivityRecorded(activity, window);
+    }
   }
   // #endregion
 }

@@ -1,6 +1,10 @@
 import { AuthenticationPolicy } from '../../../../domain/aggregates/authentication-policy/authentication-policy.aggregate.js';
 import { Session } from '../../../../domain/aggregates/session/session.aggregate.js';
+import { memberActivityWindowOf } from '../../../../domain/policies/session/member-activity-window.policy.js';
+import type { MemberActivity } from '../../../models/session/member-activity.model.js';
+import type { RecordedActivityWindow } from '../../../models/session/recorded-activity-window.model.js';
 import type { UserMembership } from '../../../models/session/user-membership.model.js';
+import type { MemberActivityRepository } from '../../../ports/outbound/persistence/session/member-activity-repository.port.js';
 import type { AuthenticationPolicyRepository } from '../../../ports/outbound/persistence/authentication-policy/authentication-policy-repository.port.js';
 import type { TrustedDeviceRepository } from '../../../ports/outbound/persistence/session/trusted-device-repository.port.js';
 import type { TwoStepEnrollmentRepository } from '../../../ports/outbound/persistence/session/two-step-enrollment-repository.port.js';
@@ -154,6 +158,21 @@ export class InMemorySessions implements SessionsUnitOfWork {
   /** Committed clearances of sessions, `<deletionId>/<sessionId>`. */
   public deletionClearances: Set<string> = new Set<string>();
 
+  /** Committed last activity window of each membership, by `<organizationId>/<memberId>`. */
+  public activityWindows: Map<string, MemberActivity & RecordedActivityWindow> = new Map<
+    string,
+    MemberActivity & RecordedActivityWindow
+  >();
+
+  /** Committed `user.activity-recorded.v1` events. */
+  public activityEvents: (MemberActivity & RecordedActivityWindow)[] = [];
+
+  /** The time of the database, from which a transaction takes its activity window. */
+  public databaseClock: Clock | null = null;
+
+  /** When set, appending `user.activity-recorded.v1` fails, so the transaction rolls back. */
+  public failActivityEvent: boolean = false;
+
   /**
    * Property ids
    *
@@ -205,6 +224,37 @@ export class InMemorySessions implements SessionsUnitOfWork {
     const openAt = (state: SessionState, now: Date): boolean => restore(state).isActiveAt(now);
     const choices: Map<string, string> = new Map<string, string>(this.choices);
     const deletionClearances: Set<string> = new Set<string>(this.deletionClearances);
+    const activityWindows = new Map<string, MemberActivity & RecordedActivityWindow>(
+      this.activityWindows,
+    );
+    const activityEvents: (MemberActivity & RecordedActivityWindow)[] = [...this.activityEvents];
+    const memberActivity: MemberActivityRepository = {
+      recordWindow: (activity: MemberActivity): Promise<RecordedActivityWindow | null> => {
+        if (this.databaseClock === null) {
+          return Promise.reject(new Error('The spec set no time of the database.'));
+        }
+        const key = `${activity.organizationId}/${activity.memberId}`;
+        const lastActiveAt: Date = memberActivityWindowOf(this.databaseClock.now());
+        const previous = activityWindows.get(key);
+        if (previous !== undefined && previous.lastActiveAt.getTime() >= lastActiveAt.getTime()) {
+          return Promise.resolve(null);
+        }
+        const window: RecordedActivityWindow = {
+          lastActiveAt,
+          version: (previous?.version ?? 0) + 1,
+        };
+        activityWindows.set(key, { ...activity, ...window });
+        return Promise.resolve(window);
+      },
+      eraseOfUser: (userId: string): Promise<void> => {
+        for (const [key, window] of activityWindows) {
+          if (window.userId === userId) {
+            activityWindows.delete(key);
+          }
+        }
+        return Promise.resolve();
+      },
+    };
     const repository: SessionRepository = {
       insert: (start: SessionStart, origin: SessionOrigin): Promise<Session> => {
         this.ids += 1;
@@ -412,6 +462,16 @@ export class InMemorySessions implements SessionsUnitOfWork {
         newDevices.push({ session, email: notice.email, device: client.device });
         return Promise.resolve();
       },
+      memberActivityRecorded: (
+        activity: MemberActivity,
+        window: RecordedActivityWindow,
+      ): Promise<void> => {
+        if (this.failActivityEvent) {
+          return Promise.reject(new Error('The outbox refused the event.'));
+        }
+        activityEvents.push({ ...activity, ...window });
+        return Promise.resolve();
+      },
     };
     const organizationChoices: OrganizationChoiceRepository = {
       find: (userId: string): Promise<string | null> =>
@@ -493,8 +553,11 @@ export class InMemorySessions implements SessionsUnitOfWork {
       policies: policyRepository,
       trustedDevices,
       enrollments,
+      memberActivity,
     });
     this.sessions = sessions;
+    this.activityWindows = activityWindows;
+    this.activityEvents = activityEvents;
     this.choices = choices;
     this.deletionClearances = deletionClearances;
     this.policies = policies;

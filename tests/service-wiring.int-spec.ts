@@ -95,6 +95,7 @@ const businessTables = [
   'email_changes',
   'federated_account_links',
   'federated_sign_in_flows',
+  'member_activity_windows',
   'memberships',
   'one_time_codes',
   'organization_choices',
@@ -124,7 +125,7 @@ const businessTables = [
 const allTables = [...platformTables, ...businessTables].sort();
 
 /** Migrations of `migrations/meta/_journal.json`. */
-const migrationCount = 15;
+const migrationCount = 16;
 
 /**
  * Runs `docker compose` on the throwaway project.
@@ -465,6 +466,7 @@ describe('identity-service wiring', () => {
       'authentication_policies',
       'event_versions',
       'idempotency_keys',
+      'member_activity_windows',
       'memberships',
       'organization_choices',
       'organization_deletion_states',
@@ -492,6 +494,10 @@ describe('identity-service wiring', () => {
       },
       { tablename: 'event_versions', policyname: 'event_versions_organization_isolation' },
       { tablename: 'idempotency_keys', policyname: 'idempotency_keys_organization_isolation' },
+      {
+        tablename: 'member_activity_windows',
+        policyname: 'member_activity_windows_organization_isolation',
+      },
       { tablename: 'memberships', policyname: 'memberships_organization_isolation' },
       {
         tablename: 'organization_choices',
