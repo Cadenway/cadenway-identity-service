@@ -273,7 +273,6 @@ describe('configured SAML sign-in', () => {
         records.set(key, { flow, version: version + 1 });
         return Promise.resolve(true);
       },
-      rotateReceipt: () => Promise.reject(new Error('A SAML callback replaces no receipt.')),
       findLink,
       readLink,
       isEligible,

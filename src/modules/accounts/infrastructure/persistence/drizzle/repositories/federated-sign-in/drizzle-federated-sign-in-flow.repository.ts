@@ -143,43 +143,6 @@ export class DrizzleFederatedSignInFlowRepository {
     return rows.length === 1;
   }
 
-  /**
-   * Replaces the receipt of a completed, unredeemed flow with compare-and-swap: only its receipt
-   * digest may differ from the stored continuation, so the outcome, the expiry and the columns
-   * beside the state stay those of the first receipt, and the previous receipt stops redeeming.
-   */
-  public async rotateReceipt(flow: FederatedSignInFlow, version: number): Promise<boolean> {
-    const state = flow.snapshot;
-    const phase = state.phase;
-    if (phase.kind !== 'complete' || phase.continuation.redeemedAtMs !== null) {
-      throw new Error('Only the receipt of a completed, unredeemed flow can be replaced.');
-    }
-    const continuation = sql`((${federatedSignInFlows.state}::jsonb -> 'phase'::text) -> 'continuation'::text)`;
-    const rows = await this.scope.db
-      .update(federatedSignInFlows)
-      .set({
-        state,
-        receiptHash: phase.continuation.receiptHash,
-        version: sql`${federatedSignInFlows.version} + 1`,
-        updatedAt: sql`now()`,
-      })
-      .where(
-        and(
-          eq(federatedSignInFlows.id, state.id),
-          eq(federatedSignInFlows.stateHash, state.stateHash),
-          eq(federatedSignInFlows.version, version),
-          sql`(${federatedSignInFlows.state}::jsonb - 'phase'::text) = (${JSON.stringify(state)}::jsonb - 'phase'::text)`,
-          sql`${federatedSignInFlows.state}::jsonb->'phase'::text->>'kind'::text = 'complete'`,
-          sql`((${federatedSignInFlows.state}::jsonb -> 'phase'::text) - 'continuation'::text) = (${JSON.stringify(phase)}::jsonb - 'continuation'::text)`,
-          sql`${continuation}->>'redeemedAtMs'::text is null`,
-          sql`${continuation}->>'receiptHash'::text <> ${phase.continuation.receiptHash}::text`,
-          sql`(${continuation} - 'receiptHash'::text) = (${JSON.stringify(phase.continuation)}::jsonb - 'receiptHash'::text)`,
-        ),
-      )
-      .returning({ id: federatedSignInFlows.id });
-    return rows.length === 1;
-  }
-
   /** Restores only internally consistent indexed state. */
   private restore(row: typeof federatedSignInFlows.$inferSelect | undefined): StoredFlow | null {
     if (row === undefined) return null;

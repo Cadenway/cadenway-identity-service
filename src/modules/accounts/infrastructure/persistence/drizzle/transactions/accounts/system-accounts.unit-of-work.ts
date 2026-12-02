@@ -101,7 +101,7 @@ export class SystemAccountsUnitOfWork implements AccountsUnitOfWork {
    * @param {OutboxWriter} outbox - The outbox writer.
    * @param {OutboxRelay} relay - The outbox relay.
    * @param {JobProducer} jobs - The job producer.
-   * @param {Pick<FederatedFinishStore, 'isAllowed' | 'activeMembershipId'>} federation - The current federated sign-in authority, if available.
+   * @param {Pick<FederatedFinishStore, 'isAllowed' | 'isLinkConfigured' | 'activeMembershipId'>} federation - The current federated sign-in authority, if available.
    * @constructor
    */
   public constructor(
@@ -109,7 +109,10 @@ export class SystemAccountsUnitOfWork implements AccountsUnitOfWork {
     outbox: OutboxWriter,
     relay: OutboxRelay,
     jobs: JobProducer,
-    private readonly federation?: Pick<FederatedFinishStore, 'isAllowed' | 'activeMembershipId'>,
+    private readonly federation?: Pick<
+      FederatedFinishStore,
+      'isAllowed' | 'isLinkConfigured' | 'activeMembershipId'
+    >,
   ) {
     this.runner = runner;
     this.outbox = outbox;
@@ -165,7 +168,10 @@ export class SystemAccountsUnitOfWork implements AccountsUnitOfWork {
     return result;
   }
 
-  /** Rechecks the locked link and, for SAML, the active membership of its organization. */
+  /**
+   * Rechecks the locked link, against the configured application for Microsoft, and, for SAML, the
+   * active membership of its organization.
+   */
   private async mayFinishFederatedChallenge(
     transaction: TransactionScope,
     userId: string,
@@ -179,7 +185,11 @@ export class SystemAccountsUnitOfWork implements AccountsUnitOfWork {
       linkId,
       connection,
     );
-    if (link?.status !== 'active' || !(await this.federation.isAllowed(userId, connection))) {
+    if (
+      link?.status !== 'active' ||
+      !this.federation.isLinkConfigured(link) ||
+      !(await this.federation.isAllowed(userId, connection))
+    ) {
       return false;
     }
     return (

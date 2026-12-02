@@ -178,12 +178,13 @@ most for the callback and forwards what is left in `X-Request-Timeout-Ms`; the p
 time less 500 ms, kept to commit the receipt and answer, then its requests are aborted and it
 counts as unavailable (a failure recorded on a link receipt, `503 auth.federated-unavailable` for a
 sign-in), so a link flow whose state was claimed still gets its receipt of intent `link`. Each
-flow transaction (`SystemSocialFlowUnitOfWork`) also waits for its pooled connection and its locks
-no longer than the time left, and then writes nothing (`503 auth.federated-unavailable`): a
-receipt that cannot be written in time leaves the flow claimed, to be started again. A receipt
-committed after the gateway gave up is recovered by retrying the callback: the same provider,
-state and browser binding get a new receipt that replaces the unredeemed, unexpired one, with the
-same outcome and expiry and without a second provider call.
+flow transaction (`SystemSocialFlowUnitOfWork`) is bounded by the time left and fails only once
+nothing of it can commit (`503 auth.federated-unavailable`): a connection that arrives after the
+deadline is released without running the stage; in the transaction the lock and statement
+timeouts are lowered to the time left, and the deadline is checked again just before the commit,
+so a stage whose last statement ends past it rolls back. Known limit: a claimed flow whose receipt
+could not be written in time stays claimed and must be started again; a replayed callback answers
+`422`, as before.
 
 Migration 0016 (`@cadenway/contracts` 0.60.0, sign-in providers) adds `account_label` (the display
 label of the provider account) and `last_used_at` to `federated_account_links`, and
@@ -653,9 +654,11 @@ None.
   routes it to the link finish (`auth.provider-link-failed`); a sign-in callback then answers
   `503 auth.federated-unavailable`. A provider that does not answer within the gateway's deadline
   less 500 ms is recorded the same way.
-- A social link counts (`enabled`, a remaining method, the callback) only while its provider is
+- A social link counts (`enabled`, a remaining method, the callback, the federated finish and the
+  answer of its two-step challenge, both under the lock of the link) only while its provider is
   configured with the same issuer and, for Microsoft, the same application (`client_id`), since
-  Microsoft gives each application its own subject; a Microsoft link that records none never counts.
+  Microsoft gives each application its own subject; a Microsoft link that records none never counts,
+  so a receipt or challenge issued under a replaced application opens no session.
 - A link is removed only while another sign-in method remains, under the lock of the account: a
   password, another active link that counts, or an active SAML link whose
   connection is configured and whose membership organization-service confirms live, outside the

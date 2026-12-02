@@ -1,4 +1,3 @@
-import type { FederatedSignInFlow } from '../../../../../domain/aggregates/federated-sign-in/federated-sign-in-flow.aggregate.js';
 import { FederatedSignInRefusedError } from '../../../../../domain/errors/federated-sign-in/federated-sign-in-refused.error.js';
 import { SocialSignInProviderError } from '../../../../../domain/errors/federated-sign-in/social-sign-in-provider.error.js';
 import { normalizeAccountLabel } from '../../../../../domain/policies/federated-sign-in/account-label.policy.js';
@@ -8,7 +7,6 @@ import type { RequestDeadline } from '../../../../ports/outbound/clock/accounts/
 import type { SocialProviderCatalog } from '../../../../ports/outbound/federation/social-sign-in/social-provider-catalog.port.js';
 import type { SocialSignInProvider } from '../../../../ports/outbound/federation/social-sign-in/social-sign-in-provider.port.js';
 import type { SocialFlowCredentials } from '../../../../ports/outbound/security/federation/social-flow-credentials.port.js';
-import type { SocialFlowStore } from '../../../../ports/outbound/transactions/federation/social-flow-store.port.js';
 import type { SocialFlowUnitOfWork } from '../../../../ports/outbound/transactions/federation/social-flow-unit-of-work.port.js';
 import { isConfiguredSocialLink } from '../../../../services/federated-sign-in/configured-provider.service.js';
 import type { CompleteSocialSignInInput } from './complete-social-sign-in.input.js';
@@ -53,37 +51,25 @@ export class CompleteSocialSignIn {
   // #endregion
 
   // #region Methods
-  /**
-   * Consumes matching state even on provider refusal and never opens a session. A callback retried
-   * by the same provider, state and browser after its receipt committed (the gateway gave up on
-   * the answer) gets a new receipt that replaces the unredeemed one, without calling the provider.
-   */
+  /** Consumes matching state even on provider refusal and never opens a session. */
   public async execute(input: CompleteSocialSignInInput): Promise<CompleteSocialSignInOutput> {
     const stateHash = this.credentials.digest(input.state);
     const browserBindingHash = this.credentials.digest(input.browserBinding);
-    const binding = { provider: input.provider, stateHash, browserBindingHash };
-    const stage = await this.work.run(
-      async (
-        store,
-      ): Promise<
-        | { readonly kind: 'claimed'; readonly flow: FederatedSignInFlow }
-        | { readonly kind: 'answered'; readonly output: CompleteSocialSignInOutput }
-      > => {
-        const record = await store.findByStateHash(stateHash);
-        if (record === null) return { kind: 'answered', output: { kind: 'refused' } };
-        try {
-          const flow = record.flow.claim(binding, this.clock.now());
-          return (await store.save(flow, record.version))
-            ? { kind: 'claimed', flow }
-            : { kind: 'answered', output: { kind: 'refused' } };
-        } catch (error) {
-          if (!(error instanceof FederatedSignInRefusedError)) throw error;
-        }
-        return { kind: 'answered', output: await this.reissue(store, record, binding) };
-      },
-    );
-    if (stage.kind === 'answered') return stage.output;
-    const claimed = stage.flow;
+    const claimed = await this.work.run(async (store) => {
+      const record = await store.findByStateHash(stateHash);
+      if (record === null) return null;
+      try {
+        const flow = record.flow.claim(
+          { provider: input.provider, stateHash, browserBindingHash },
+          this.clock.now(),
+        );
+        return (await store.save(flow, record.version)) ? flow : null;
+      } catch (error) {
+        if (error instanceof FederatedSignInRefusedError) return null;
+        throw error;
+      }
+    });
+    if (claimed === null) return { kind: 'refused' };
     const linking = claimed.intent === 'link';
     const connection = claimed.snapshot.connection;
     const fail = (sign: 'refused' | 'unavailable', link: LinkFailure) =>
@@ -196,39 +182,6 @@ export class CompleteSocialSignIn {
     } finally {
       clearTimeout(timer);
     }
-  }
-
-  /**
-   * Replaces the unredeemed, unexpired receipt of the locked completed flow for its retried
-   * callback and answers the new one, with the intent of the flow; anything else is refused.
-   */
-  private async reissue(
-    store: SocialFlowStore,
-    record: { readonly flow: FederatedSignInFlow; readonly version: number },
-    binding: Parameters<FederatedSignInFlow['reissueReceipt']>[0],
-  ): Promise<CompleteSocialSignInOutput> {
-    const receipt = this.credentials.receipt();
-    let flow: FederatedSignInFlow;
-    try {
-      flow = record.flow.reissueReceipt(
-        binding,
-        this.credentials.digest(receipt),
-        this.clock.now(),
-      );
-    } catch (error) {
-      if (error instanceof FederatedSignInRefusedError) return { kind: 'refused' };
-      throw error;
-    }
-    const phase = flow.snapshot.phase;
-    if (phase.kind !== 'complete' || !(await store.rotateReceipt(flow, record.version))) {
-      return { kind: 'refused' };
-    }
-    return {
-      kind: 'issued',
-      receipt,
-      expiresAt: new Date(phase.continuation.expiresAtMs),
-      ...(flow.intent === 'link' ? { intent: 'link' as const } : {}),
-    };
   }
 
   /**

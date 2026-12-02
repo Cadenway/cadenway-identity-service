@@ -65,9 +65,12 @@ export class SystemSocialFlowUnitOfWork implements SocialFlowUnitOfWork {
    * @description
    * Commits this stage before returning, so external provider calls occur after the claim commits.
    * An enclosing transaction is rejected because the system runner would otherwise join it.
-   * Within a request, the stage waits for a pooled connection and for its locks no longer than
-   * the time left: it then fails with `RequestDeadlineExceeded` (or the lock or statement timeout
-   * of PostgreSQL) and writes nothing, rather than committing a receipt nobody waits for.
+   * Within a request, the stage is bounded by the time left, and only ever fails after its
+   * transaction rolled back: a connection that arrives after the deadline is released without
+   * running the stage; inside the transaction the lock and statement timeouts are lowered to the
+   * time left, and the deadline is checked again just before the commit, so a stage whose last
+   * statement ends past it rolls back (`RequestDeadlineExceeded`) instead of committing a receipt
+   * nobody waits for.
    *
    * @template TResult
    * @param {(store: SocialFlowStore) => Promise<TResult>} work - The stage to commit.
@@ -76,37 +79,51 @@ export class SystemSocialFlowUnitOfWork implements SocialFlowUnitOfWork {
   public async run<TResult>(work: (store: SocialFlowStore) => Promise<TResult>): Promise<TResult> {
     assertNoActiveTransaction();
     const remainingMs = this.remainingMs();
-    if (remainingMs === undefined) return this.stage(work);
+    if (remainingMs === undefined) return this.stage(work, false, () => false);
     if (remainingMs < 1) throw new RequestDeadlineExceeded();
-    let timer: NodeJS.Timeout | undefined;
-    const expired = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
+    // Bounds the wait for a pooled connection only: once the stage holds one, its transaction
+    // decides, and its failure is reported after its rollback.
+    let started = false;
+    let abandoned = false;
+    const staged = this.stage(work, true, () => {
+      if (abandoned) return true;
+      started = true;
+      return false;
+    });
+    return new Promise<TResult>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (started) return;
+        abandoned = true;
         reject(new RequestDeadlineExceeded());
       }, remainingMs);
+      staged.then(
+        (result) => {
+          clearTimeout(timer);
+          if (!abandoned) resolve(result);
+        },
+        (error: unknown) => {
+          clearTimeout(timer);
+          if (!abandoned) reject(error instanceof Error ? error : new Error(String(error)));
+        },
+      );
     });
-    const staged = this.stage(work, true);
-    // A stage still waiting for its connection when the deadline ends fails at its first check.
-    staged.catch(() => undefined);
-    try {
-      return await Promise.race([staged, expired]);
-    } finally {
-      clearTimeout(timer);
-    }
   }
 
   /**
-   * Runs one stage in its system transaction; when `bounded`, first checks the time left and
-   * lowers the lock and statement timeouts of the transaction to it, never raising them.
+   * Runs one stage in its system transaction, unless `abandon` says the caller gave up before a
+   * connection arrived. When `bounded`, the transaction first checks the time left and lowers its
+   * lock and statement timeouts to it, never raising them, then checks it again after the stage,
+   * so that the runner rolls it back rather than commits it late.
    */
   private stage<TResult>(
     work: (store: SocialFlowStore) => Promise<TResult>,
-    bounded = false,
+    bounded: boolean,
+    abandon: () => boolean,
   ): Promise<TResult> {
     return this.runner.run(async (scope: TransactionScope): Promise<TResult> => {
+      if (abandon()) throw new RequestDeadlineExceeded();
       if (bounded) {
-        const leftMs = Math.floor(this.remainingMs() ?? 0);
-        if (leftMs < 1) throw new RequestDeadlineExceeded();
-        const limit = `${String(leftMs)}ms`;
+        const limit = `${String(this.leftMs())}ms`;
         await scope.db.execute(
           sql`select
             set_config('lock_timeout', case when current_setting('lock_timeout') = '0'
@@ -120,10 +137,10 @@ export class SystemSocialFlowUnitOfWork implements SocialFlowUnitOfWork {
       const flows = new DrizzleFederatedSignInFlowRepository(scope);
       const links = new DrizzleFederatedAccountLinkRepository(scope);
       const users = new DrizzleUserRepository(scope.db);
-      return work({
+      const result = await work({
         nextFlowId: async () => {
-          const result = await scope.db.execute<{ id: string }>(sql`select uuidv7() as id`);
-          const id = result.rows[0]?.id;
+          const allocated = await scope.db.execute<{ id: string }>(sql`select uuidv7() as id`);
+          const id = allocated.rows[0]?.id;
           if (id === undefined) throw new Error('The database did not allocate a social flow ID.');
           return id;
         },
@@ -131,7 +148,6 @@ export class SystemSocialFlowUnitOfWork implements SocialFlowUnitOfWork {
         findByStateHash: (hash) => flows.findByStateHash(hash),
         save: (flow, version, accountLabel, clientId) =>
           flows.save(flow, version, accountLabel, clientId),
-        rotateReceipt: (flow, version) => flows.rotateReceipt(flow, version),
         findLink: (identity) => links.findByIdentity(identity),
         readLink: (identity) => links.readByIdentity(identity),
         isEligible: async (userId, connection, expectedMemberId) => {
@@ -140,7 +156,17 @@ export class SystemSocialFlowUnitOfWork implements SocialFlowUnitOfWork {
           return this.checkAuthority(scope, userId, connection, expectedMemberId);
         },
       });
+      // Past the deadline the runner rolls the stage back instead of committing it.
+      if (bounded) this.leftMs();
+      return result;
     });
+  }
+
+  /** The whole milliseconds left to the request, at least one; otherwise the deadline is past. */
+  private leftMs(): number {
+    const left = Math.floor(this.remainingMs() ?? 0);
+    if (left < 1) throw new RequestDeadlineExceeded();
+    return left;
   }
   // #endregion
 }

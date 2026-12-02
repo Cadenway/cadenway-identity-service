@@ -9,6 +9,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { FederatedSignInFlow } from '../../../../../domain/aggregates/federated-sign-in/federated-sign-in-flow.aggregate.js';
+import { RequestDeadlineExceeded } from '../../../../../domain/errors/federated-sign-in/request-deadline-exceeded.error.js';
 import { SignInChallenge } from '../../../../../domain/aggregates/two-step/sign-in-challenge.aggregate.js';
 import { federatedSignInFlows } from '../../schemas/federated-sign-in/federated-sign-in-flow.schema.js';
 import { samlAccountLinks } from '../../schemas/federated-sign-in/saml-account-link.schema.js';
@@ -68,6 +69,8 @@ function compose(...args: string[]): string {
 
 describe('federated sign-in persistence', () => {
   let pool: pg.Pool | undefined;
+  /** The application role's connection string of the run. */
+  let appUrl = '';
   let runner: SystemTransactionRunner;
   let tenantRunner: TenantTransactionRunner;
 
@@ -88,9 +91,8 @@ describe('federated sign-in persistence', () => {
       log.mockRestore();
       vi.unstubAllEnvs();
     }
-    pool = new pg.Pool({
-      connectionString: `postgres://identity_app:identity_app@127.0.0.1:${port}/identity`,
-    });
+    appUrl = `postgres://identity_app:identity_app@127.0.0.1:${port}/identity`;
+    pool = new pg.Pool({ connectionString: appUrl });
     runner = new SystemTransactionRunner(pool);
     tenantRunner = new TenantTransactionRunner(pool);
     await runner.run(({ client }) =>
@@ -368,32 +370,17 @@ describe('federated sign-in persistence', () => {
       expect(await flows.findByReceiptHash(receiptHash)).toBeNull();
     });
     await complete(false);
-    // A retried callback replaces the unredeemed receipt once; the first one stops redeeming.
-    const rotatedHash = '9'.repeat(64);
-    await runner.run(async (scope) => {
-      const flows = new DrizzleFederatedSignInFlowRepository(scope);
-      const stored = await flows.findByStateHash(stateHash);
-      if (stored === null) throw new Error('Missing receipt.');
-      const rotated = stored.flow.reissueReceipt(
-        { provider: 'google', stateHash, browserBindingHash },
-        rotatedHash,
-        checkedAt,
-      );
-      expect(await flows.rotateReceipt(rotated, stored.version)).toBe(true);
-      expect(await flows.rotateReceipt(rotated, stored.version)).toBe(false);
-      expect(await flows.findByReceiptHash(receiptHash)).toBeNull();
-    });
     await runner.run(async (scope) => {
       const flows = new DrizzleFederatedSignInFlowRepository(scope);
       // The link finish never selects, so never locks, a sign-in receipt.
-      expect(await flows.findLinkByReceiptHash(rotatedHash)).toBeNull();
-      const stored = await flows.findByReceiptHash(rotatedHash);
+      expect(await flows.findLinkByReceiptHash(receiptHash)).toBeNull();
+      const stored = await flows.findByReceiptHash(receiptHash);
       if (stored === null) throw new Error('Missing receipt.');
       // Written by a callback of the previous release: no label captured.
       expect(stored.accountLabel).toBeUndefined();
       expect(stored.clientId).toBeNull();
       const result = stored.flow.redeem(
-        rotatedHash,
+        receiptHash,
         {
           account: { id: userId, enabled: true },
           link,
@@ -593,6 +580,91 @@ describe('federated sign-in persistence', () => {
       );
       expect(record).toBeNull();
     });
+  });
+
+  it('rolls back a claim whose last statement ends past the request deadline', async () => {
+    let leftMs = 5_000;
+    const social = new SystemSocialFlowUnitOfWork(
+      runner,
+      () => Promise.resolve(true),
+      () => leftMs,
+    );
+    const deadlineStateHash = '3'.repeat(64);
+    await social.run(async (store) => {
+      await store.insert(
+        FederatedSignInFlow.issue(
+          {
+            id: await store.nextFlowId(),
+            connection,
+            stateHash: deadlineStateHash,
+            browserBindingHash,
+            persistent: false,
+          },
+          issuedAt,
+        ),
+      );
+    });
+    const claim = () =>
+      social.run(async (store) => {
+        const stored = await store.findByStateHash(deadlineStateHash);
+        if (stored === null) throw new Error('Missing flow.');
+        const saved = await store.save(
+          stored.flow.claim(
+            { provider: 'google', stateHash: deadlineStateHash, browserBindingHash },
+            checkedAt,
+          ),
+          stored.version,
+        );
+        // The deadline ends while the last statement runs.
+        leftMs = 0;
+        return saved;
+      });
+    await expect(claim()).rejects.toBeInstanceOf(RequestDeadlineExceeded);
+    const phase = async (): Promise<string | undefined> =>
+      runner.run(
+        async (scope) =>
+          (await new DrizzleFederatedSignInFlowRepository(scope).findByStateHash(deadlineStateHash))
+            ?.flow.snapshot.phase.kind,
+      );
+    // Rolled back: the flow is still open, and a retry within its deadline claims it.
+    expect(await phase()).toBe('open');
+    leftMs = 5_000;
+    const retried = social.run(async (store) => {
+      const stored = await store.findByStateHash(deadlineStateHash);
+      if (stored === null) throw new Error('Missing flow.');
+      return store.save(
+        stored.flow.claim(
+          { provider: 'google', stateHash: deadlineStateHash, browserBindingHash },
+          checkedAt,
+        ),
+        stored.version,
+      );
+    });
+    expect(await retried).toBe(true);
+    expect(await phase()).toBe('claimed');
+  });
+
+  it('releases a connection that arrives after the deadline without running the stage', async () => {
+    const single = new pg.Pool({ connectionString: appUrl, max: 1 });
+    const held = await single.connect();
+    try {
+      const work = vi.fn(() => Promise.resolve('ran'));
+      const social = new SystemSocialFlowUnitOfWork(
+        new SystemTransactionRunner(single),
+        () => Promise.resolve(true),
+        () => 150,
+      );
+      const staged = social.run(work);
+      await expect(staged).rejects.toBeInstanceOf(RequestDeadlineExceeded);
+      held.release();
+      // The connection the stage waited for arrives late and is released unused.
+      await vi.waitFor(() => {
+        expect(single.idleCount).toBe(1);
+      });
+      expect(work).not.toHaveBeenCalled();
+    } finally {
+      await single.end();
+    }
   });
 
   it('requires a verified locked account and an approving transaction-bound policy', async () => {

@@ -33,6 +33,7 @@ import { configurePrivateHttpPolicies } from '../src/infrastructure/private-http
 import type { AuthenticatorAppSecrets } from '../src/modules/accounts/application/ports/outbound/security/two-step/authenticator-app-secrets.port.js';
 import type { BackupCodeSecrets } from '../src/modules/accounts/application/ports/outbound/security/two-step/backup-code-secrets.port.js';
 import type { AccountsUnitOfWork } from '../src/modules/accounts/application/ports/outbound/transactions/accounts/accounts-unit-of-work.port.js';
+import { isConfiguredSocialLink } from '../src/modules/accounts/application/services/federated-sign-in/configured-provider.service.js';
 import { UNIT_OF_WORK } from '../src/modules/accounts/composition/tokens/accounts/accounts-unit-of-work.token.js';
 import { AUTHENTICATOR_APP_SECRETS } from '../src/modules/accounts/composition/tokens/two-step/authenticator-app-secrets.token.js';
 import { BACKUP_CODE_SECRETS } from '../src/modules/accounts/composition/tokens/two-step/backup-code-secrets.token.js';
@@ -757,20 +758,10 @@ describe('identity-service authentication flows', () => {
         expect(exchange).not.toHaveBeenCalled();
         const completed = await post(`${federationBase}/oauth/callback`, callback);
         expect(completed.status).toBe(200);
-        const first = CompleteOAuthSignInInternalResponse.parse(completed.body as unknown);
-        secrets.push(first.receipt);
-        // Retried by the same browser (the gateway gave up on the answer), the callback replaces the
-        // unredeemed receipt without a second exchange; the first receipt no longer redeems.
-        const retried = await post(`${federationBase}/oauth/callback`, callback);
-        expect(retried.status).toBe(200);
-        const { receipt } = CompleteOAuthSignInInternalResponse.parse(retried.body as unknown);
-        expect(receipt).not.toBe(first.receipt);
-        expect(exchange).toHaveBeenCalledOnce();
-        const stale = await post(`${federationBase}/finish`, { receipt: first.receipt, client });
-        expect(stale.status).toBe(422);
-        await finishFederated(receipt, accountId, true);
-        // Redeemed, the receipt is not replaced again.
+        const { receipt } = CompleteOAuthSignInInternalResponse.parse(completed.body as unknown);
         expect((await post(`${federationBase}/oauth/callback`, callback)).status).toBe(422);
+        expect(exchange).toHaveBeenCalledOnce();
+        await finishFederated(receipt, accountId, true);
       } finally {
         oidcServer.close();
       }
@@ -2161,6 +2152,7 @@ describe('identity-service authentication flows', () => {
           }).toThrow();
           return Promise.resolve(true);
         },
+        isLinkConfigured: () => true,
         activeMembershipId: () => Promise.resolve(null),
       });
       const redeem = (rollback: boolean) =>
@@ -2211,6 +2203,66 @@ describe('identity-service authentication flows', () => {
       await expect(countSessions()).resolves.toBe(0);
       expect((await Promise.all([redeem(false), redeem(false)])).sort()).toEqual([false, true]);
       await expect(countSessions()).resolves.toBe(1);
+    });
+
+    it('lets a federated challenge finish only through the configured Microsoft application', async () => {
+      const runner = app.get<SystemTransactionRunner>(SystemTransactionRunner);
+      const microsoft = {
+        provider: 'microsoft',
+        issuer: 'https://login.microsoftonline.com/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d/v2.0',
+      } as const;
+      /** The deployment now configures the second application registration of the tenant. */
+      const catalog = {
+        find: (provider: string) =>
+          provider === 'microsoft'
+            ? {
+                connection: microsoft,
+                clientId: 'atelier-nord-microsoft-app-2',
+                authorizationUrl: () => new URL('https://login.microsoftonline.com/authorize'),
+                verify: () => Promise.reject(new Error('Not called.')),
+              }
+            : null,
+      };
+      const accounts = new SystemAccountsUnitOfWork(
+        runner,
+        app.get(OutboxWriter),
+        app.get(OutboxRelay),
+        app.get(JobProducer),
+        {
+          isAllowed: () => Promise.resolve(true),
+          isLinkConfigured: ({ identity, clientId }) =>
+            identity.provider === 'saml' || isConfiguredSocialLink(catalog, { identity, clientId }),
+          activeMembershipId: () => Promise.resolve(null),
+        },
+      );
+      /** A verified account linked to Microsoft through `clientId`, and the challenge binding. */
+      const challengeFor = async (clientId: string | null) => {
+        const now = new Date();
+        const user = await accounts.run((store) =>
+          store.users.insert(
+            User.register(EmailAddress.of(`ms-${randomUUID()}@example.test`), 'Camille', now),
+          ),
+        );
+        const link = await runner.run(async (scope) => {
+          await scope.client.query('update users set email_verified_at = now() where id = $1', [
+            user.id,
+          ]);
+          return new DrizzleFederatedAccountLinkRepository(scope).insertSocial(
+            user.id,
+            { ...microsoft, subject: `ms-${randomUUID()}` },
+            clientId,
+            null,
+          );
+        });
+        if (link === null) throw new Error('Expected a Microsoft link.');
+        return accounts.run((store) =>
+          store.mayFinishFederatedChallenge(user.id, { connection: microsoft, linkId: link.id }),
+        );
+      };
+      await expect(challengeFor('atelier-nord-microsoft-app-2')).resolves.toBe(true);
+      // Issued under the replaced registration, or before applications were recorded.
+      await expect(challengeFor('atelier-nord-microsoft-app-1')).resolves.toBe(false);
+      await expect(challengeFor(null)).resolves.toBe(false);
     });
 
     it('rolls back the account, its event and the session it opened when the work fails', async () => {

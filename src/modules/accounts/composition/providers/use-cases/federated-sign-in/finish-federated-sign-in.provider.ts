@@ -38,7 +38,7 @@ export const finishFederatedSignInProvider: FactoryProvider<FinishFederatedSignI
   useFactory: (
     runner: SystemTransactionRunner,
     accounts: AccountsUnitOfWork,
-    authority: Pick<FederatedFinishStore, 'isAllowed' | 'activeMembershipId'>,
+    authority: Pick<FederatedFinishStore, 'isAllowed' | 'isLinkConfigured' | 'activeMembershipId'>,
     clock: Clock,
     sessions: SessionOpener,
     devices: DeviceReader,

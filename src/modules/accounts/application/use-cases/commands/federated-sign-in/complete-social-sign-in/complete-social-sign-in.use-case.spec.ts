@@ -84,12 +84,6 @@ function fixture(
       version += 1;
       return Promise.resolve(true);
     },
-    rotateReceipt: (next, expected) => {
-      if (version !== expected) return Promise.resolve(false);
-      flow = next;
-      version += 1;
-      return Promise.resolve(true);
-    },
     findLink,
     readLink,
     isEligible,
@@ -321,12 +315,8 @@ describe('social link callback', () => {
         continuation: { outcome: { kind: 'failed' } },
       });
       expect(f.clientId()).toBeUndefined();
-      // Retried, the callback replaces the receipt without asking the provider again.
-      f.receipts.mockReturnValueOnce('retried-receipt');
-      await expect(f.complete.execute(f.callback)).resolves.toMatchObject({
-        kind: 'issued',
-        intent: 'link',
-      });
+      // A replayed callback answers nothing: its state is consumed.
+      await expect(f.complete.execute(f.callback)).resolves.toEqual({ kind: 'refused' });
       expect(f.verify).toHaveBeenCalledOnce();
     },
   );
@@ -476,35 +466,4 @@ describe('social callback receipts', () => {
     expect(f.clientId()).toBe('atelier-nord-app');
     expect(JSON.stringify(f.current()?.snapshot)).not.toContain('atelier-nord-app');
   });
-
-  it.each(['sign-in', 'link'] as const)(
-    'answers a %s callback retried after its receipt committed with a new receipt, once',
-    async (intent) => {
-      const f = fixture();
-      if (intent === 'link') await f.startLink();
-      else await f.start.execute({ provider: 'google', rememberMe: false });
-      const first = await f.complete.execute(f.callback);
-      expect(first).toMatchObject({ kind: 'issued', receipt: 'opaque-receipt' });
-      f.receipts.mockReturnValueOnce('retried-receipt');
-      const retried = await f.complete.execute(f.callback);
-      expect(retried).toEqual({
-        ...first,
-        receipt: 'retried-receipt',
-      });
-      expect(f.verify).toHaveBeenCalledOnce();
-      // Only the new receipt redeems: the stored digest is replaced.
-      expect(f.current()?.snapshot.phase).toMatchObject({
-        continuation: {
-          receiptHash: f.credentials.digest('retried-receipt'),
-          redeemedAtMs: null,
-        },
-      });
-      await expect(
-        f.complete.execute({ ...f.callback, browserBinding: 'other-browser' }),
-      ).resolves.toEqual({ kind: 'refused' });
-      await expect(f.complete.execute({ ...f.callback, provider: 'github' })).resolves.toEqual({
-        kind: 'refused',
-      });
-    },
-  );
 });
