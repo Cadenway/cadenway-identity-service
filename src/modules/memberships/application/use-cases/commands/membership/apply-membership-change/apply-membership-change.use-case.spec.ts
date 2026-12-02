@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { MembershipMismatchError } from '../../../../../domain/errors/membership/membership-mismatch.error.js';
-import { InMemoryMemberships } from '../memberships.fixture.js';
+import { InMemoryDeletedOrganizations, InMemoryMemberships } from '../memberships.fixture.js';
 import type { ApplyMembershipChangeInput } from './apply-membership-change.input.js';
 import { ApplyMembershipChange } from './apply-membership-change.use-case.js';
 
@@ -39,7 +39,7 @@ describe('ApplyMembershipChange', () => {
 
   beforeEach(() => {
     store = new InMemoryMemberships();
-    apply = new ApplyMembershipChange(store);
+    apply = new ApplyMembershipChange(store, new InMemoryDeletedOrganizations(store));
   });
 
   it('stores a membership seen for the first time', async () => {
@@ -53,6 +53,16 @@ describe('ApplyMembershipChange', () => {
       version: 1,
       removedAt: null,
     });
+  });
+
+  it('drops a late event of an organization deleted for good', async () => {
+    const deleted: InMemoryDeletedOrganizations = new InMemoryDeletedOrganizations(store);
+    await deleted.record(ATELIER_NORD);
+    const late: ApplyMembershipChange = new ApplyMembershipChange(store, deleted);
+
+    await late.execute(event('joined', 1, 'owner'));
+
+    expect(store.rows.size).toBe(0);
   });
 
   it('changes nothing for an event applied twice', async () => {

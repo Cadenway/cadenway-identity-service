@@ -20,6 +20,7 @@ import type { RecentAuthentications } from './application/ports/outbound/session
 import type { Clock } from './application/ports/outbound/time/api-token/clock.port.js';
 import type { ApiTokensUnitOfWork } from './application/ports/outbound/transactions/api-token/api-tokens-unit-of-work.port.js';
 import { CreateApiToken } from './application/use-cases/commands/api-token/create-api-token/create-api-token.use-case.js';
+import { EraseOrganizationApiTokens } from './application/use-cases/commands/api-token/erase-organization-api-tokens/erase-organization-api-tokens.use-case.js';
 import { EraseUserApiTokens } from './application/use-cases/commands/api-token/erase-user-api-tokens/erase-user-api-tokens.use-case.js';
 import { IntrospectApiToken } from './application/use-cases/commands/api-token/introspect-api-token/introspect-api-token.use-case.js';
 import { RevokeApiToken } from './application/use-cases/commands/api-token/revoke-api-token/revoke-api-token.use-case.js';
@@ -100,6 +101,7 @@ const providers: FactoryProvider[] = [
               memberId: membership.memberId,
               organizationId: membership.organizationId,
               role: membership.role,
+              apiTokenGeneration: null,
             };
       },
     }),
@@ -146,13 +148,29 @@ const providers: FactoryProvider[] = [
   },
   {
     provide: CreateApiToken,
-    inject: [TENANT_UNIT_OF_WORK, SECRETS, RECENT_AUTHENTICATIONS, CLOCK],
+    inject: [
+      TENANT_UNIT_OF_WORK,
+      SECRETS,
+      RECENT_AUTHENTICATIONS,
+      CLOCK,
+      FindAuthoritativeMembership,
+    ],
     useFactory: (
       unitOfWork: ApiTokensUnitOfWork,
       secrets: ApiTokenSecrets,
       recentAuthentications: RecentAuthentications,
       clock: Clock,
-    ): CreateApiToken => new CreateApiToken(unitOfWork, secrets, recentAuthentications, clock),
+      authority: FindAuthoritativeMembership,
+    ): CreateApiToken =>
+      new CreateApiToken(unitOfWork, secrets, recentAuthentications, clock, {
+        find: (organizationId, userId) => authority.execute({ organizationId, userId }),
+      }),
+  },
+  {
+    provide: EraseOrganizationApiTokens,
+    inject: [TENANT_UNIT_OF_WORK],
+    useFactory: (unitOfWork: ApiTokensUnitOfWork): EraseOrganizationApiTokens =>
+      new EraseOrganizationApiTokens(unitOfWork),
   },
   {
     provide: RevokeUserApiTokens,
@@ -220,6 +238,6 @@ const providers: FactoryProvider[] = [
   imports: [MembershipsModule, SessionsModule],
   controllers: [ApiTokenIntrospectionController, ApiTokensController],
   providers,
-  exports: [RevokeUserApiTokens, EraseUserApiTokens],
+  exports: [RevokeUserApiTokens, EraseUserApiTokens, EraseOrganizationApiTokens],
 })
 export class ApiTokensModule {}

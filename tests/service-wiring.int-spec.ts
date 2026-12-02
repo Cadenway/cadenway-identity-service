@@ -80,8 +80,10 @@ const platformTables = [
  * The tables of the business modules: accounts (users, credentials, codes, throttles, lockout,
  * reset links, pending changes of address, two-step verification), sessions (sessions, realtime
  * tickets, the last organization each account chose, trusted devices, two-step enrollments and the
- * authentication policies), memberships (the copy of the memberships) and api-tokens. Those with an
- * `organization_id` carry the forced policy of the kit.
+ * authentication policies), memberships (the copy of the memberships and the tombstones of the
+ * organizations deleted for good), api-tokens and organization-deletions (the deletion states, the
+ * clearances of session contexts and the cursor of the recovery). Those with an `organization_id`
+ * carry the forced policy of the kit.
  */
 const businessTables = [
   'api_tokens',
@@ -96,6 +98,10 @@ const businessTables = [
   'memberships',
   'one_time_codes',
   'organization_choices',
+  'organization_deletion_recoveries',
+  'organization_deletion_states',
+  'organization_session_clearances',
+  'organization_tombstones',
   'password_credentials',
   'password_reset_links',
   'password_reset_requests',
@@ -104,6 +110,7 @@ const businessTables = [
   'saml_assertion_replays',
   'security_key_registrations',
   'security_keys',
+  'session_deletion_clearances',
   'sessions',
   'sign_in_attempts',
   'sign_in_challenges',
@@ -117,7 +124,7 @@ const businessTables = [
 const allTables = [...platformTables, ...businessTables].sort();
 
 /** Migrations of `migrations/meta/_journal.json`. */
-const migrationCount = 14;
+const migrationCount = 15;
 
 /**
  * Runs `docker compose` on the throwaway project.
@@ -406,6 +413,30 @@ describe('identity-service wiring', () => {
     expect(journal.rows).toEqual([{ applied: migrationCount }]);
   });
 
+  it('builds the indexes of the live tables concurrently after the migrations, and again when one is missing', async () => {
+    const indexes = async (): Promise<{ relname: string; indisvalid: boolean }[]> =>
+      (
+        await migrator.query<{ relname: string; indisvalid: boolean }>(
+          `select c.relname, i.indisvalid
+             from pg_index i join pg_class c on c.oid = i.indexrelid
+            where c.relnamespace = 'public'::regnamespace
+              and c.relname in ('sessions_organization_id_index',
+                                'organization_choices_organization_id_index')
+            order by c.relname`,
+        )
+      ).rows;
+    const valid = [
+      { relname: 'organization_choices_organization_id_index', indisvalid: true },
+      { relname: 'sessions_organization_id_index', indisvalid: true },
+    ];
+    expect(await indexes()).toEqual(valid);
+
+    await migrator.query('drop index concurrently public.sessions_organization_id_index');
+    await runMigrator();
+
+    expect(await indexes()).toEqual(valid);
+  });
+
   it('forces row-level security on the tables that carry an organization, and only on them', async () => {
     const tables = await migrator.query<{
       relname: string;
@@ -436,10 +467,14 @@ describe('identity-service wiring', () => {
       'idempotency_keys',
       'memberships',
       'organization_choices',
+      'organization_deletion_states',
+      'organization_session_clearances',
+      'organization_tombstones',
       'outbox_events',
       'realtime_tickets',
       'saml_account_links',
       'saml_assertion_replays',
+      'session_deletion_clearances',
       'sessions',
     ]);
     expect(tables.rows).toEqual(
@@ -462,12 +497,28 @@ describe('identity-service wiring', () => {
         tablename: 'organization_choices',
         policyname: 'organization_choices_organization_isolation',
       },
+      {
+        tablename: 'organization_deletion_states',
+        policyname: 'organization_deletion_states_organization_isolation',
+      },
+      {
+        tablename: 'organization_session_clearances',
+        policyname: 'organization_session_clearances_organization_isolation',
+      },
+      {
+        tablename: 'organization_tombstones',
+        policyname: 'organization_tombstones_organization_isolation',
+      },
       { tablename: 'outbox_events', policyname: 'outbox_events_organization_isolation' },
       { tablename: 'realtime_tickets', policyname: 'realtime_tickets_organization_isolation' },
       { tablename: 'saml_account_links', policyname: 'saml_account_links_organization_isolation' },
       {
         tablename: 'saml_assertion_replays',
         policyname: 'saml_assertion_replays_organization_isolation',
+      },
+      {
+        tablename: 'session_deletion_clearances',
+        policyname: 'session_deletion_clearances_organization_isolation',
       },
       { tablename: 'sessions', policyname: 'sessions_organization_isolation' },
     ]);
@@ -1317,6 +1368,12 @@ describe('identity-service wiring', () => {
       'account.deletion-sweep.dead-letter',
       'account.federation-expiry',
       'account.federation-expiry.dead-letter',
+      'organization.deletion-recovery',
+      'organization.deletion-recovery.dead-letter',
+      'organization.erasure',
+      'organization.erasure.dead-letter',
+      'organization.session-clearance',
+      'organization.session-clearance.dead-letter',
       'session.realtime-ticket-expiry',
       'session.realtime-ticket-expiry.dead-letter',
     ]);

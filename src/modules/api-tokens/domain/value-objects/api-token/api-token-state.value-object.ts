@@ -118,6 +118,20 @@ export interface ApiTokenState {
   readonly revokedAt: Date | null;
 
   /**
+   * Property apiTokenGeneration
+   *
+   * @description
+   * The `apiTokenGeneration` of the membership proof of organization-service that authorized the
+   * creation, `0` when the proof carried none and for the tokens created before it was stored. A
+   * token whose generation is lower than the one of the current proof is inactive: a cancellation
+   * of the deletion of its organization happened since its creation was authorized.
+   *
+   * @type {number}
+   * @readonly
+   */
+  readonly apiTokenGeneration: number;
+
+  /**
    * Property version
    *
    * @description

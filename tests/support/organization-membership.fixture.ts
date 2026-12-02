@@ -1,15 +1,24 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { createServer } from 'node:http';
 
-import type { SearchMembership } from '@cadenway/contracts/types/internal/organization-service';
+import type {
+  DeletedOrganizationPage,
+  SearchMembership,
+} from '@cadenway/contracts/types/internal/organization-service';
 import { ReserveAccountDeletionInternalParams } from '@cadenway/contracts/validators/internal/organization-service';
 import { InternalTokenVerifier } from '@cadenway/nest-common';
 import type { Ed25519PublicJwk } from '@cadenway/nest-common';
 
-/** Serves the membership proof over loopback using a signing key generated for this run. */
+/**
+ * Serves the membership proof over loopback using a signing key generated for this run, and,
+ * when given, the account deletion reservations and the export of the deleted organizations
+ * (`listDeletedOrganizationsInternal`, for the system actor `identity-service` only), which answers
+ * `400 request.invalid` for a cursor the callback refuses.
+ */
 export async function startOrganizationMembershipAuthority(
   find: (organizationId: string, userId: string) => Promise<SearchMembership | null>,
   reserve?: (userId: string, attemptId: string) => readonly string[],
+  deletedOrganizations?: (cursor: string | null) => DeletedOrganizationPage | 'invalid-cursor',
 ): Promise<{ origin: string; privateJwk: string; close: () => Promise<void> }> {
   const { x, d } = generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' });
   if (x === undefined || d === undefined) throw new Error('Missing generated key material.');
@@ -75,6 +84,38 @@ export async function startOrganizationMembershipAuthority(
           }
           attempts.set(userId, attemptId);
           response.writeHead(201).end();
+          return;
+        }
+        const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+        if (
+          deletedOrganizations !== undefined &&
+          request.method === 'GET' &&
+          url.pathname === '/internal/v1/deleted-organizations'
+        ) {
+          response.setHeader('Cache-Control', 'private, no-store');
+          if (
+            principal.actor.type !== 'system' ||
+            principal.actor.id !== 'identity-service' ||
+            principal.organizationId !== null ||
+            principal.role !== null ||
+            principal.scopes.length !== 0
+          ) {
+            response.writeHead(403).end();
+            return;
+          }
+          const page = deletedOrganizations(url.searchParams.get('cursor'));
+          if (page === 'invalid-cursor') {
+            response.writeHead(400, { 'Content-Type': 'application/problem+json' }).end(
+              JSON.stringify({
+                type: 'about:blank',
+                title: 'Bad Request',
+                status: 400,
+                code: 'request.invalid',
+              }),
+            );
+            return;
+          }
+          response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(page));
           return;
         }
         if (request.method !== 'GET' || request.url !== '/internal/v1/search-membership') {

@@ -15,7 +15,14 @@ export class FindAuthoritativeMembership {
     input: FindAuthoritativeMembershipInput,
   ): Promise<FindAuthoritativeMembershipOutput | null> {
     const proof = await this.authority.find(input.organizationId, input.userId);
-    return proof === null ? null : { ...input, memberId: proof.memberId, role: proof.role };
+    return proof === null
+      ? null
+      : {
+          ...input,
+          memberId: proof.memberId,
+          role: proof.role,
+          apiTokenGeneration: proof.apiTokenGeneration,
+        };
   }
   // #endregion
 }

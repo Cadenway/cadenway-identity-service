@@ -1,5 +1,5 @@
 import type { TransactionDatabase } from '@cadenway/nest-common/database';
-import { and, desc, eq, gt, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 
 import type { ApiTokenPosition } from '../../../../../application/models/api-token/api-token-position.model.js';
@@ -72,6 +72,7 @@ export class DrizzleApiTokenRepository implements ApiTokenRepository {
         expiresAt: draft.expiresAt,
         lastUsedAt: draft.lastUsedAt,
         revokedAt: draft.revokedAt,
+        apiTokenGeneration: draft.apiTokenGeneration,
         version: draft.version,
         createdAt: draft.createdAt,
         updatedAt: draft.createdAt,
@@ -253,6 +254,19 @@ export class DrizzleApiTokenRepository implements ApiTokenRepository {
    */
   public async eraseOfUser(userId: string): Promise<void> {
     await this.db.delete(apiTokens).where(eq(apiTokens.userId, userId));
+  }
+
+  /** Deletes a bounded batch of the tokens of an organization through its leading index. */
+  public async eraseBatchOfOrganization(organizationId: string, limit: number): Promise<number> {
+    const batch = this.db
+      .select({ id: apiTokens.id })
+      .from(apiTokens)
+      .where(eq(apiTokens.organizationId, organizationId))
+      .limit(limit);
+    const result = await this.db
+      .delete(apiTokens)
+      .where(and(eq(apiTokens.organizationId, organizationId), inArray(apiTokens.id, batch)));
+    return result.rowCount ?? 0;
   }
   // #endregion
 }

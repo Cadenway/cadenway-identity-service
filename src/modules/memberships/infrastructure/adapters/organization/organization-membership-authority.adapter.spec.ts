@@ -44,6 +44,7 @@ describe('OrganizationMembershipAuthority', () => {
     await expect(authority.find(organizationId, userId)).resolves.toStrictEqual({
       memberId,
       role: 'member',
+      apiTokenGeneration: 0,
     });
     expect(sign).toHaveBeenCalledExactlyOnceWith('organization-service', {
       actor: { type: 'user', id: userId },
@@ -63,6 +64,17 @@ describe('OrganizationMembershipAuthority', () => {
       cache: 'no-store',
     });
     expect(init?.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('reads the apiTokenGeneration the proof carries', async () => {
+    const { authority, fetcher } = setup();
+    fetcher.mockResolvedValue(Response.json({ ...active, apiTokenGeneration: 3 }));
+
+    await expect(authority.find(organizationId, userId)).resolves.toStrictEqual({
+      memberId,
+      role: 'member',
+      apiTokenGeneration: 3,
+    });
   });
 
   it('returns no membership for the authority’s explicit not-found problem', async () => {

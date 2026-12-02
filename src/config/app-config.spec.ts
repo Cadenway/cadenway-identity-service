@@ -29,6 +29,7 @@ describe('appConfigSchema', () => {
       LOG_LEVEL: 'info',
       LOG_PRETTY: false,
       AUTHENTICATION_COUNTER_RETENTION_ENABLED: false,
+      IDENTITY_ORGANIZATION_DELETION_ENABLED: false,
       DATABASE_URL: 'postgres://identity_app:identity_app@localhost:5432/identity',
       DATABASE_TRANSACTION_MAX_ATTEMPTS: 3,
       NATS_URL: 'nats://localhost:4222',
@@ -60,6 +61,15 @@ describe('appConfigSchema', () => {
     expect(() =>
       loadConfig(appConfigSchema, { ...complete, AUTHENTICATION_COUNTER_RETENTION_ENABLED: '1' }),
     ).toThrow(/AUTHENTICATION_COUNTER_RETENTION_ENABLED/u);
+  });
+
+  it('requires an explicit opt-in for the deletion of organizations, and the organization origin with it', () => {
+    expect(() =>
+      loadConfig(appConfigSchema, { ...complete, IDENTITY_ORGANIZATION_DELETION_ENABLED: 'true' }),
+    ).toThrow(/ORGANIZATION_SERVICE_URL/u);
+    expect(() =>
+      loadConfig(appConfigSchema, { ...complete, IDENTITY_ORGANIZATION_DELETION_ENABLED: 'yes' }),
+    ).toThrow(/IDENTITY_ORGANIZATION_DELETION_ENABLED/u);
   });
 
   it('accepts one transaction attempt to disable retries', () => {

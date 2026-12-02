@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 
 import {
   FakeApiTokenSecrets,
+  FakeMembershipProofs,
   FakeRecentAuthentications,
   FixedClock,
   InMemoryApiTokens,
 } from '../api-tokens.fixture.js';
+import { MembershipNotProven } from '../../../../models/api-token/membership-not-proven.model.js';
 import { ReauthenticationRequired } from '../../../../models/api-token/reauthentication-required.model.js';
 import { SessionNotFound } from '../../../../models/api-token/session-not-found.model.js';
 import type { CreateApiTokenInput } from './create-api-token.input.js';
@@ -24,6 +26,7 @@ describe('CreateApiToken', () => {
       new FakeApiTokenSecrets(),
       new FakeRecentAuthentications('recent'),
       new FixedClock('2026-11-08T14:02:00Z'),
+      new FakeMembershipProofs(),
     ).execute({
       actorUserId: CAMILLE_ID,
       organizationId: ATELIER_NORD,
@@ -76,6 +79,7 @@ describe('CreateApiToken recent authentication', () => {
       new FakeApiTokenSecrets(),
       sessions,
       new FixedClock('2026-11-08T14:02:00Z'),
+      new FakeMembershipProofs(),
     );
   }
 
@@ -117,6 +121,57 @@ describe('CreateApiToken recent authentication', () => {
     await expect(
       creation(store, new FakeRecentAuthentications('not-found')).execute(input),
     ).rejects.toThrow(SessionNotFound);
+    expect(store.rows.size).toBe(0);
+  });
+
+  it('stores the apiTokenGeneration of the membership proof that authorized the creation', async () => {
+    const store: InMemoryApiTokens = new InMemoryApiTokens();
+    const proofs: FakeMembershipProofs = new FakeMembershipProofs(2);
+
+    const created: CreateApiTokenOutput = await new CreateApiToken(
+      store,
+      new FakeApiTokenSecrets(),
+      new FakeRecentAuthentications('recent'),
+      new FixedClock('2026-11-08T14:02:00Z'),
+      proofs,
+    ).execute(input);
+
+    expect(proofs.reads).toBe(1);
+    expect(store.rows.get(created.apiToken.id)?.state.apiTokenGeneration).toBe(2);
+  });
+
+  it('refuses a creation whose proof confirms no membership as such, and creates nothing', async () => {
+    const store: InMemoryApiTokens = new InMemoryApiTokens();
+    const proofs: FakeMembershipProofs = new FakeMembershipProofs();
+    proofs.absentFrom.add(ATELIER_NORD);
+    const sessions: FakeRecentAuthentications = new FakeRecentAuthentications('recent');
+
+    await expect(
+      new CreateApiToken(
+        store,
+        new FakeApiTokenSecrets(),
+        sessions,
+        new FixedClock('2026-11-08T14:02:00Z'),
+        proofs,
+      ).execute(input),
+    ).rejects.toThrow(MembershipNotProven);
+    expect(store.rows.size).toBe(0);
+    expect(sessions.checks).toBe(0);
+  });
+
+  it('creates nothing when the proof is unavailable', async () => {
+    const store: InMemoryApiTokens = new InMemoryApiTokens();
+    const unavailable: Error = new Error('organization.unavailable');
+
+    await expect(
+      new CreateApiToken(
+        store,
+        new FakeApiTokenSecrets(),
+        new FakeRecentAuthentications('recent'),
+        new FixedClock('2026-11-08T14:02:00Z'),
+        { find: () => Promise.reject(unavailable) },
+      ).execute(input),
+    ).rejects.toBe(unavailable);
     expect(store.rows.size).toBe(0);
   });
 

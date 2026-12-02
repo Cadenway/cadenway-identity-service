@@ -18,6 +18,8 @@ import {
  * tenant table: `organization_id`, the organization the token acts in, carries the policy of the
  * kit, forced by hand in the migration, and leads the index of the list. `scopes` holds the known
  * scopes only, one at least, under a `CHECK` that a new scope widens in a migration.
+ * `api_token_generation` is the `apiTokenGeneration` of the membership proof that authorized the
+ * creation; the rows created before migration 0014 hold its default, `0`.
  */
 export default pgTable(
   'api_tokens',
@@ -34,6 +36,7 @@ export default pgTable(
     expiresAt: timestamp('expires_at', { withTimezone: true }),
     lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    apiTokenGeneration: integer('api_token_generation').notNull().default(0),
     version: integer('version').notNull().default(1),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
@@ -53,6 +56,7 @@ export default pgTable(
     ),
     check('api_tokens_prefix_check', sql`char_length(${table.prefix}) = 11`),
     check('api_tokens_version_check', sql`${table.version} >= 1`),
+    check('api_tokens_api_token_generation_check', sql`${table.apiTokenGeneration} >= 0`),
     organizationPolicy('api_tokens_organization_isolation'),
   ],
 );

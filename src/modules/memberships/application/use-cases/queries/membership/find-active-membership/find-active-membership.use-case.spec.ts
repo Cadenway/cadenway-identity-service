@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { ApplyMembershipChange } from '../../../commands/membership/apply-membership-change/apply-membership-change.use-case.js';
-import { InMemoryMemberships } from '../../../commands/membership/memberships.fixture.js';
+import {
+  InMemoryDeletedOrganizations,
+  InMemoryMemberships,
+} from '../../../commands/membership/memberships.fixture.js';
 import { FindActiveMembership } from './find-active-membership.use-case.js';
 
 const ATELIER_NORD = '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b2f';
@@ -17,7 +20,7 @@ describe('FindActiveMembership', () => {
 
   beforeEach(() => {
     store = new InMemoryMemberships();
-    apply = new ApplyMembershipChange(store);
+    apply = new ApplyMembershipChange(store, new InMemoryDeletedOrganizations(store));
     find = new FindActiveMembership(store);
   });
 
@@ -38,6 +41,23 @@ describe('FindActiveMembership', () => {
       userId: CAMILLE,
       role: 'admin',
     });
+  });
+
+  it('answers null in an organization deleted for good, before its memberships are erased', async () => {
+    await apply.execute({
+      kind: 'joined',
+      memberId: FIRST,
+      organizationId: ATELIER_NORD,
+      userId: CAMILLE,
+      role: 'owner',
+      version: 1,
+      occurredAt: AT,
+    });
+    await new InMemoryDeletedOrganizations(store).record(ATELIER_NORD);
+
+    await expect(
+      find.execute({ organizationId: ATELIER_NORD, userId: CAMILLE }),
+    ).resolves.toBeNull();
   });
 
   it('answers null for an account that is not a member, or no longer one', async () => {

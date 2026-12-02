@@ -4,6 +4,7 @@ import type { ActiveMembership } from '../../../../models/api-token/active-membe
 import {
   FakeActiveMemberships,
   FakeApiTokenSecrets,
+  FakeMembershipProofs,
   FakeOrganizationAccess,
   FakeRecentAuthentications,
   FixedClock,
@@ -40,6 +41,7 @@ describe('IntrospectApiToken', () => {
       secrets,
       new FakeRecentAuthentications('recent'),
       clock,
+      new FakeMembershipProofs(),
     ).execute({
       actorUserId: CAMILLE_ID,
       organizationId: ATELIER_NORD,
@@ -52,6 +54,7 @@ describe('IntrospectApiToken', () => {
       memberId: '019a6b10-0000-7000-8000-000000000001',
       organizationId: ATELIER_NORD,
       role: 'member',
+      apiTokenGeneration: null,
     });
   });
 
@@ -110,6 +113,7 @@ describe('IntrospectApiToken', () => {
       memberId: '019a6b10-0000-7000-8000-000000000001',
       organizationId: ATELIER_NORD,
       role: 'member',
+      apiTokenGeneration: null,
     });
     clock.advance(30 * DAY);
     await expect(introspect.execute({ token: created.secret })).resolves.toEqual({ active: false });
@@ -128,6 +132,7 @@ describe('IntrospectApiToken', () => {
       organizationId: ATELIER_NORD,
       memberId: '019a6b10-0000-7000-8000-000000000001',
       role: 'guest',
+      apiTokenGeneration: 0,
     } as const;
     const find =
       vi.fn<(organizationId: string, userId: string) => Promise<ActiveMembership | null>>();
@@ -182,6 +187,41 @@ describe('IntrospectApiToken', () => {
           apiTokenId: created.apiToken.id,
         });
         return proof;
+      });
+      await expect(introspect.execute({ token: created.secret })).resolves.toEqual({
+        active: false,
+      });
+    });
+
+    it('refuses a token created before a cancellation of the deletion of its organization', async () => {
+      find.mockResolvedValue({ ...proof, apiTokenGeneration: 1 });
+
+      await expect(introspect.execute({ token: created.secret })).resolves.toEqual({
+        active: false,
+      });
+      expect(store.useWrites).toBe(0);
+    });
+
+    it('accepts a token created after the cancellation, at the current generation', async () => {
+      const later: CreateApiTokenOutput = await new CreateApiToken(
+        store,
+        secrets,
+        new FakeRecentAuthentications('recent'),
+        clock,
+        new FakeMembershipProofs(1),
+      ).execute({
+        actorUserId: CAMILLE_ID,
+        organizationId: ATELIER_NORD,
+        sessionId: SESSION_ID,
+        name: 'Synchronisation GitLab',
+        scopes: ['tasks:read'],
+        expiration: '30-days',
+      });
+      find.mockResolvedValue({ ...proof, apiTokenGeneration: 1 });
+
+      await expect(introspect.execute({ token: later.secret })).resolves.toMatchObject({
+        active: true,
+        apiTokenId: later.apiToken.id,
       });
       await expect(introspect.execute({ token: created.secret })).resolves.toEqual({
         active: false,

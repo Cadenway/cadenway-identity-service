@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { ApplyMembershipChange } from '../../../commands/membership/apply-membership-change/apply-membership-change.use-case.js';
-import { InMemoryMemberships } from '../../../commands/membership/memberships.fixture.js';
+import {
+  InMemoryDeletedOrganizations,
+  InMemoryMemberships,
+} from '../../../commands/membership/memberships.fixture.js';
 import { FindOwnedOrganizations } from './find-owned-organizations.use-case.js';
 
 /**
@@ -51,8 +54,33 @@ describe('FindOwnedOrganizations', () => {
 
   beforeEach(() => {
     store = new InMemoryMemberships();
-    apply = new ApplyMembershipChange(store);
+    apply = new ApplyMembershipChange(store, new InMemoryDeletedOrganizations(store));
     find = new FindOwnedOrganizations(store);
+  });
+
+  it('still counts an organization whose deletion is pending, and no longer one deleted for good', async () => {
+    for (const [memberId, organizationId] of [
+      ['019a6b10-0000-7000-8000-000000000011', ATELIER_NORD],
+      ['019a6b10-0000-7000-8000-000000000012', STUDIO],
+    ] as const) {
+      await apply.execute({
+        kind: 'joined',
+        memberId,
+        organizationId,
+        userId: CAMILLE,
+        role: 'owner',
+        version: 1,
+        occurredAt: AT,
+      });
+    }
+    // Atelier Nord is only scheduled for deletion: no tombstone, its membership still counts.
+    // Studio is deleted for good: its tombstone lifts the block before its memberships are erased.
+    await new InMemoryDeletedOrganizations(store).record(STUDIO);
+
+    await expect(find.execute({ userId: CAMILLE })).resolves.toEqual({
+      organizationIds: [ATELIER_NORD],
+    });
+    expect([...store.rows.values()].map((row) => row.organizationId)).toContain(STUDIO);
   });
 
   it('lists the organizations whose active membership of the person is owner, sorted', async () => {

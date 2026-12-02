@@ -151,6 +151,9 @@ export class InMemorySessions implements SessionsUnitOfWork {
    */
   public enrollments: Set<string> = new Set<string>();
 
+  /** Committed clearances of sessions, `<deletionId>/<sessionId>`. */
+  public deletionClearances: Set<string> = new Set<string>();
+
   /**
    * Property ids
    *
@@ -201,6 +204,7 @@ export class InMemorySessions implements SessionsUnitOfWork {
       });
     const openAt = (state: SessionState, now: Date): boolean => restore(state).isActiveAt(now);
     const choices: Map<string, string> = new Map<string, string>(this.choices);
+    const deletionClearances: Set<string> = new Set<string>(this.deletionClearances);
     const repository: SessionRepository = {
       insert: (start: SessionStart, origin: SessionOrigin): Promise<Session> => {
         this.ids += 1;
@@ -268,6 +272,45 @@ export class InMemorySessions implements SessionsUnitOfWork {
                 stored.state.revokedAt === null &&
                 now.getTime() < stored.state.expiresAt.getTime(),
             )
+            .map((stored: StoredSession) => restore(stored.state)),
+        ),
+      lockOpenActingOn: (
+        organizationId: string,
+        deletionId: string,
+        now: Date,
+        limit: number,
+      ): Promise<Session[]> =>
+        Promise.resolve(
+          [...sessions.values()]
+            .filter(
+              (stored: StoredSession) =>
+                stored.state.organizationId === organizationId &&
+                openAt(stored.state, now) &&
+                !deletionClearances.has(`${deletionId}/${stored.state.id}`),
+            )
+            .sort((left: StoredSession, right: StoredSession) =>
+              left.state.id.localeCompare(right.state.id),
+            )
+            .slice(0, limit)
+            .map((stored: StoredSession) => restore(stored.state)),
+        ),
+      recordDeletionClearance: (session: Session, _organizationId: string, deletionId: string) => {
+        deletionClearances.add(`${deletionId}/${session.id}`);
+        return Promise.resolve();
+      },
+      lockUnendedActingOn: (organizationId: string, now: Date, limit: number): Promise<Session[]> =>
+        Promise.resolve(
+          [...sessions.values()]
+            .filter(
+              (stored: StoredSession) =>
+                stored.state.organizationId === organizationId &&
+                stored.state.revokedAt === null &&
+                now.getTime() < stored.state.expiresAt.getTime(),
+            )
+            .sort((left: StoredSession, right: StoredSession) =>
+              left.state.id.localeCompare(right.state.id),
+            )
+            .slice(0, limit)
             .map((stored: StoredSession) => restore(stored.state)),
         ),
       countOpen: (userId: string, now: Date): Promise<number> =>
@@ -453,6 +496,7 @@ export class InMemorySessions implements SessionsUnitOfWork {
     });
     this.sessions = sessions;
     this.choices = choices;
+    this.deletionClearances = deletionClearances;
     this.policies = policies;
     this.trustedDevices = devices;
     this.enrollments = enrolled;

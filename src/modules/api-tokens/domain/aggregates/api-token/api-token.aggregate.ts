@@ -31,7 +31,11 @@ const DAY_MS: number = 24 * 60 * 60_000;
  * - it works while it is neither revoked nor expired; whether its user still belongs to its
  *   organization is a fact of the copy of the memberships, checked by the introspection;
  * - revoking it again changes nothing;
- * - its last use is recorded at most once a minute, without a new version.
+ * - its last use is recorded at most once a minute, without a new version;
+ * - it keeps the `apiTokenGeneration` of the membership proof that authorized its creation and is
+ *   inactive once the current proof carries a higher one, a cancellation of the deletion of its
+ *   organization having happened since ("Personal API tokens of an organization whose deletion
+ *   was cancelled", `openapi/internal/identity-service.yaml`).
  */
 export class ApiToken {
   // #region Properties
@@ -148,6 +152,9 @@ export class ApiToken {
     if (!ApiToken.PREFIX_FORMAT.test(request.prefix)) {
       throw new InvalidApiTokenError('the prefix is the start of a secret');
     }
+    if (!ApiToken.isGeneration(request.apiTokenGeneration)) {
+      throw new InvalidApiTokenError('the generation is a non-negative integer');
+    }
     return {
       organizationId: request.organizationId,
       userId: request.userId,
@@ -158,6 +165,7 @@ export class ApiToken {
       expiresAt: ApiToken.expiryOf(request.expiration, now),
       lastUsedAt: null,
       revokedAt: null,
+      apiTokenGeneration: request.apiTokenGeneration,
       version: 1,
     };
   }
@@ -170,13 +178,32 @@ export class ApiToken {
    *
    * @param {ApiTokenState} state - The stored state.
    * @returns {ApiToken} The token.
-   * @throws {InvalidApiTokenError} When the version is not a positive integer.
+   * @throws {InvalidApiTokenError} When the version is not a positive integer or the generation
+   * not a non-negative one.
    */
   public static restore(state: ApiTokenState): ApiToken {
     if (!Number.isInteger(state.version) || state.version < 1) {
       throw new InvalidApiTokenError('the version is a positive integer');
     }
+    if (!ApiToken.isGeneration(state.apiTokenGeneration)) {
+      throw new InvalidApiTokenError('the generation is a non-negative integer');
+    }
     return new ApiToken(state);
+  }
+
+  /** Whether a value is an `apiTokenGeneration`: a non-negative safe integer. */
+  private static isGeneration(value: number): boolean {
+    return Number.isSafeInteger(value) && value >= 0;
+  }
+
+  /**
+   * Whether a membership proof whose `apiTokenGeneration` is `current` still accepts the token:
+   * only when the token was authorized at that generation or a later one. A lower stored
+   * generation means a cancellation of the deletion of the organization committed after its
+   * creation was authorized, which makes it inactive for good.
+   */
+  public isAcceptedAtGeneration(current: number): boolean {
+    return this.state.apiTokenGeneration >= current;
   }
 
   /**

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { MembershipMismatchError } from '../../../../../domain/errors/membership/membership-mismatch.error.js';
 import type { MembershipState } from '../../../../../domain/value-objects/membership/membership-state.value-object.js';
 import { ApplyMembershipChange } from '../apply-membership-change/apply-membership-change.use-case.js';
-import { InMemoryMemberships } from '../memberships.fixture.js';
+import { InMemoryDeletedOrganizations, InMemoryMemberships } from '../memberships.fixture.js';
 import type { ApplyOwnershipTransferInput } from './apply-ownership-transfer.input.js';
 import { ApplyOwnershipTransfer } from './apply-ownership-transfer.use-case.js';
 
@@ -61,7 +61,7 @@ describe('ApplyOwnershipTransfer', () => {
 
   beforeEach(() => {
     store = new InMemoryMemberships();
-    apply = new ApplyOwnershipTransfer(store);
+    apply = new ApplyOwnershipTransfer(store, new InMemoryDeletedOrganizations(store));
     store.rows.set(CAMILLE_MEMBER, stored(CAMILLE_MEMBER, CAMILLE, 'owner', 1));
     store.rows.set(INES_MEMBER, stored(INES_MEMBER, INES, 'admin', 3));
   });
@@ -85,7 +85,10 @@ describe('ApplyOwnershipTransfer', () => {
   });
 
   it('skips a change older than the copy, and a later role change still applies over it', async () => {
-    const roles: ApplyMembershipChange = new ApplyMembershipChange(store);
+    const roles: ApplyMembershipChange = new ApplyMembershipChange(
+      store,
+      new InMemoryDeletedOrganizations(store),
+    );
     // Camille was made a member at version 3 before the transfer of version 2 arrived.
     await roles.execute({
       kind: 'role-changed',

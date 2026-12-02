@@ -157,7 +157,22 @@ configs:
                   "$$JS.API.CONSUMER.CREATE.EVENTS.identity-service__project-ownership-transferred.evt.organization.ownership-transferred.v1",
                   "$$JS.API.CONSUMER.INFO.EVENTS.identity-service__project-ownership-transferred",
                   "$$JS.API.CONSUMER.MSG.NEXT.EVENTS.identity-service__project-ownership-transferred",
-                  "$$JS.ACK.EVENTS.identity-service__project-ownership-transferred.>"
+                  "$$JS.ACK.EVENTS.identity-service__project-ownership-transferred.>",
+
+                  "$$JS.API.CONSUMER.CREATE.EVENTS.identity-service__apply-organization-deletion-scheduled.evt.organization.deletion-scheduled.v1",
+                  "$$JS.API.CONSUMER.INFO.EVENTS.identity-service__apply-organization-deletion-scheduled",
+                  "$$JS.API.CONSUMER.MSG.NEXT.EVENTS.identity-service__apply-organization-deletion-scheduled",
+                  "$$JS.ACK.EVENTS.identity-service__apply-organization-deletion-scheduled.>",
+
+                  "$$JS.API.CONSUMER.CREATE.EVENTS.identity-service__apply-organization-deletion-cancelled.evt.organization.deletion-cancelled.v1",
+                  "$$JS.API.CONSUMER.INFO.EVENTS.identity-service__apply-organization-deletion-cancelled",
+                  "$$JS.API.CONSUMER.MSG.NEXT.EVENTS.identity-service__apply-organization-deletion-cancelled",
+                  "$$JS.ACK.EVENTS.identity-service__apply-organization-deletion-cancelled.>",
+
+                  "$$JS.API.CONSUMER.CREATE.EVENTS.identity-service__apply-organization-deleted.evt.organization.deleted.v1",
+                  "$$JS.API.CONSUMER.INFO.EVENTS.identity-service__apply-organization-deleted",
+                  "$$JS.API.CONSUMER.MSG.NEXT.EVENTS.identity-service__apply-organization-deleted",
+                  "$$JS.ACK.EVENTS.identity-service__apply-organization-deleted.>"
                 ]
               }
               subscribe: { allow: ["_INBOX.identity.>", "rebuild.identity.>"] }

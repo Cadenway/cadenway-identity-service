@@ -60,6 +60,33 @@ export const AUTHENTICATION_COUNTER_SWEEP_QUEUE: string = 'account.authenticatio
 export const AUTHENTICATION_COUNTER_SWEEP_CRON: string = '* * * * *';
 
 /**
+ * Queue of the clearing of the session contexts of an organization whose deletion was scheduled
+ * (`ClearDeletingOrganizationSessions`). Enqueued in the tenant transaction of the organization by
+ * the handler of `organization.deletion-scheduled.v1`, once per `deletionId` (its occurrence key);
+ * its payload is the `deletionId`.
+ */
+export const ORGANIZATION_SESSION_CLEARANCE_QUEUE: string = 'organization.session-clearance';
+
+/**
+ * Queue of the erasure of the data of an organization deleted for good (`EraseDeletedOrganization`).
+ * Enqueued in the tenant transaction of the organization that records its tombstone, once per
+ * organization (occurrence key `erasure`), or again by the recovery for an erasure left unfinished;
+ * its payload is empty.
+ */
+export const ORGANIZATION_ERASURE_QUEUE: string = 'organization.erasure';
+
+/**
+ * Queue of the recovery of the deletions of organizations this service missed
+ * (`RecoverDeletedOrganizations`), from `GET /internal/v1/deleted-organizations` of
+ * organization-service. Scheduled by `ORGANIZATION_DELETION_RECOVERY_CRON` and enqueued once at
+ * start-up while `IDENTITY_ORGANIZATION_DELETION_ENABLED` is on; its jobs carry no payload.
+ */
+export const ORGANIZATION_DELETION_RECOVERY_QUEUE: string = 'organization.deletion-recovery';
+
+/** Runs the recovery every 10 minutes in UTC. */
+export const ORGANIZATION_DELETION_RECOVERY_CRON: string = '*/10 * * * *';
+
+/**
  * Constant jobQueues
  *
  * @description
@@ -84,6 +111,13 @@ export const AUTHENTICATION_COUNTER_SWEEP_CRON: string = '* * * * *';
  *   with two retries for transient failures.
  * - `account.authentication-counter-sweep` removes inactive counters with two retries. A later
  *   sweep resumes any remaining rows.
+ * - `organization.session-clearance` and `organization.erasure` work in bounded batches, each
+ *   committed on its own, so a retry resumes where the previous attempt stopped: 5 retries with
+ *   backoff from 30 seconds, capped at 10 minutes, dead letters kept 14 days (the MODULE.md of the
+ *   organization-deletions module says what an operator does with them). The recovery enqueues an
+ *   erasure left unfinished again.
+ * - `organization.deletion-recovery` reads the export of organization-service page by page from
+ *   its stored cursor: two retries a minute apart; a missed run is made up by the next one.
  *
  * @type {readonly JobQueueDeclaration[]}
  */
@@ -137,6 +171,38 @@ export const jobQueues: readonly JobQueueDeclaration[] = [
     retryDelaySeconds: 10,
     retryBackoff: true,
     retryDelayMaxSeconds: 60,
+    expireInSeconds: 120,
+    retentionSeconds: 3_600,
+    deleteAfterSeconds: 3_600,
+    deadLetterRetentionSeconds: 86_400,
+  },
+  {
+    name: ORGANIZATION_SESSION_CLEARANCE_QUEUE,
+    retryLimit: 5,
+    retryDelaySeconds: 30,
+    retryBackoff: true,
+    retryDelayMaxSeconds: 600,
+    expireInSeconds: 120,
+    retentionSeconds: 86_400,
+    deleteAfterSeconds: 86_400,
+    deadLetterRetentionSeconds: 1_209_600,
+  },
+  {
+    name: ORGANIZATION_ERASURE_QUEUE,
+    retryLimit: 5,
+    retryDelaySeconds: 30,
+    retryBackoff: true,
+    retryDelayMaxSeconds: 600,
+    expireInSeconds: 120,
+    retentionSeconds: 86_400,
+    deleteAfterSeconds: 86_400,
+    deadLetterRetentionSeconds: 1_209_600,
+  },
+  {
+    name: ORGANIZATION_DELETION_RECOVERY_QUEUE,
+    retryLimit: 2,
+    retryDelaySeconds: 60,
+    retryBackoff: false,
     expireInSeconds: 120,
     retentionSeconds: 3_600,
     deleteAfterSeconds: 3_600,

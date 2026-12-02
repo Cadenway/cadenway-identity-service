@@ -50,7 +50,8 @@ function actorUserId(): string {
  * `PUT /internal/v1/sessions/{sessionId}/organization`, for `PUT /v1/session/organization`, and
  * `POST /internal/v1/sessions/{sessionId}/revoke-others`, for `POST /v1/sessions/revoke-others`, and
  * `GET /internal/v1/sessions/{sessionId}/recent-authentication`, before
- * `POST /v1/organization/ownership-transfer`, with the session the introspection returned (the
+ * `POST /v1/organization/ownership-transfer` and `POST /v1/organization/deletion`, with the session
+ * the introspection returned (the
  * revocation also with the id of `DELETE /v1/sessions/{sessionId}`). They accept the issuer `api-gateway` only, with the
  * actor `user` and no organization (an organization the token may carry is ignored); the user comes
  * from the verified internal token, never from the request.

@@ -47,6 +47,74 @@ const migrationsFolder: string = fileURLToPath(new URL('../migrations', import.m
  */
 const APP_ROLE: string = 'identity_app';
 
+/**
+ * Constant concurrentIndexes
+ *
+ * @description
+ * Indexes of live tables that the migrations declare in the schemas but do not build in their
+ * transaction, where `CREATE INDEX` would block every write of the table while it scans it. The
+ * migrator builds each with `CREATE INDEX CONCURRENTLY` once the migrations committed, outside any
+ * transaction, as `finishOutboxLeaseMigration` does for the outbox: an index left invalid by an
+ * interrupted build is dropped concurrently and built again, and one whose definition differs
+ * stops the migration. Added by migration 0014 (deletion of an organization).
+ *
+ * @type {readonly { readonly name: string; readonly definition: string; readonly create: string }[]}
+ */
+const concurrentIndexes: readonly {
+  readonly name: string;
+  readonly definition: string;
+  readonly create: string;
+}[] = [
+  {
+    name: 'sessions_organization_id_index',
+    definition:
+      'CREATE INDEX sessions_organization_id_index ON public.sessions USING btree (organization_id) WHERE (organization_id IS NOT NULL)',
+    create:
+      'create index concurrently if not exists sessions_organization_id_index on public.sessions using btree (organization_id) where organization_id is not null',
+  },
+  {
+    name: 'organization_choices_organization_id_index',
+    definition:
+      'CREATE INDEX organization_choices_organization_id_index ON public.organization_choices USING btree (organization_id)',
+    create:
+      'create index concurrently if not exists organization_choices_organization_id_index on public.organization_choices using btree (organization_id)',
+  },
+];
+
+/**
+ * Function finishConcurrentIndexes
+ *
+ * @description
+ * Builds the indexes of `concurrentIndexes` that are missing or invalid, concurrently, in the
+ * session of the migrator that holds the migration lock, outside any transaction. Idempotent: a
+ * valid index is left as it is.
+ *
+ * @param {pg.PoolClient} client - The session of the migrator, outside a transaction.
+ * @returns {Promise<void>} Resolves once every index is valid.
+ * @throws {Error} When an index exists with another definition.
+ */
+async function finishConcurrentIndexes(client: pg.PoolClient): Promise<void> {
+  for (const index of concurrentIndexes) {
+    const { rows } = await client.query<{ valid: boolean; definition: string }>(
+      `select i.indisvalid as valid, pg_get_indexdef(i.indexrelid) as definition
+         from pg_index i
+         join pg_class c on c.oid = i.indexrelid
+        where c.relnamespace = 'public'::regnamespace and c.relname = $1`,
+      [index.name],
+    );
+    const current = rows[0];
+    if (current !== undefined && current.definition !== index.definition) {
+      throw new Error(`The index ${index.name} differs from its expected definition.`);
+    }
+    if (current?.valid === false) {
+      await client.query(`drop index concurrently public.${index.name}`);
+    }
+    if (current?.valid !== true) {
+      await client.query(index.create);
+    }
+  }
+}
+
 if (!existsSync(`${migrationsFolder}/meta/_journal.json`)) {
   console.log('No migration has been generated yet: nothing to apply.');
 } else {
@@ -63,6 +131,7 @@ if (!existsSync(`${migrationsFolder}/meta/_journal.json`)) {
       );
       await migrate(drizzle({ client }), { migrationsFolder });
       await finishOutboxLeaseMigration(client);
+      await finishConcurrentIndexes(client);
       console.log('Migrations applied.');
     } finally {
       client.release(true);
