@@ -17,7 +17,9 @@ describe('ApplyOrganizationDeletionScheduled', () => {
   beforeEach(() => {
     store = new InMemoryOrganizationDeletions();
     store.organizationId = ATELIER_NORD;
-    schedule = new ApplyOrganizationDeletionScheduled(store);
+    schedule = new ApplyOrganizationDeletionScheduled(store, {
+      now: () => new Date('2026-12-02T10:00:00Z'),
+    });
     cancel = new ApplyOrganizationDeletionCancelled(store);
   });
 

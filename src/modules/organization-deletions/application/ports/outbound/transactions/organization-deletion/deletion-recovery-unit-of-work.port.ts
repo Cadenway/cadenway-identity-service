@@ -1,3 +1,4 @@
+import type { PendingClearance } from '../../../../models/organization-deletion/pending-clearance.model.js';
 import type { DeletionRecoveryState } from '../../../../models/organization-deletion/deletion-recovery-state.model.js';
 
 /**
@@ -26,5 +27,11 @@ export interface DeletionRecoveryUnitOfWork {
    * attempt is due at `now`, the earliest due first.
    */
   findErasuresDue(now: Date, limit: number): Promise<string[]>;
+
+  /**
+   * At most `limit` clearances of session contexts not finished whose next check is due at
+   * `now`, of organizations not deleted for good, the earliest due first.
+   */
+  findClearancesDue(now: Date, limit: number): Promise<PendingClearance[]>;
   // #endregion
 }

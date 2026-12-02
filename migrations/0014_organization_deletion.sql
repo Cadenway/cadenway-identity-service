@@ -51,7 +51,10 @@ CREATE TABLE "organization_session_clearances" (
 	"deletion_id" uuid NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"completed_at" timestamp with time zone,
-	CONSTRAINT "organization_session_clearances_organization_id_deletion_id_pk" PRIMARY KEY("organization_id","deletion_id")
+	"attempts" integer DEFAULT 0 NOT NULL,
+	"next_attempt_at" timestamp with time zone,
+	CONSTRAINT "organization_session_clearances_organization_id_deletion_id_pk" PRIMARY KEY("organization_id","deletion_id"),
+	CONSTRAINT "organization_session_clearances_attempts_check" CHECK ("organization_session_clearances"."attempts" >= 0)
 );
 --> statement-breakpoint
 ALTER TABLE "organization_session_clearances" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
@@ -66,6 +69,7 @@ CREATE TABLE "session_deletion_clearances" (
 ALTER TABLE "session_deletion_clearances" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
 ALTER TABLE "api_tokens" ADD COLUMN "api_token_generation" integer DEFAULT 0 NOT NULL;--> statement-breakpoint
 CREATE INDEX "organization_deletion_states_erasure_due_index" ON "organization_deletion_states" USING btree ("next_erasure_at","organization_id") WHERE "organization_deletion_states"."deleted_at" is not null and "organization_deletion_states"."erased_at" is null;--> statement-breakpoint
+CREATE INDEX "organization_session_clearances_due_index" ON "organization_session_clearances" USING btree ("next_attempt_at","organization_id","deletion_id") WHERE "organization_session_clearances"."completed_at" is null;--> statement-breakpoint
 CREATE INDEX "session_deletion_clearances_organization_id_index" ON "session_deletion_clearances" USING btree ("organization_id");--> statement-breakpoint
 ALTER TABLE "api_tokens" ADD CONSTRAINT "api_tokens_api_token_generation_check" CHECK ("api_tokens"."api_token_generation" >= 0) NOT VALID;--> statement-breakpoint
 CREATE POLICY "organization_tombstones_organization_isolation" ON "organization_tombstones" AS PERMISSIVE FOR ALL TO public USING (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid or current_setting('app.system_access', true) = 'on') WITH CHECK (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid or current_setting('app.system_access', true) = 'on');--> statement-breakpoint

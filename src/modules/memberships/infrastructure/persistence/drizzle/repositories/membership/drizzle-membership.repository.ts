@@ -1,5 +1,5 @@
 import type { TransactionDatabase } from '@cadenway/nest-common/database';
-import { and, desc, eq, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, notExists, sql } from 'drizzle-orm';
 
 import type { MembershipRepository } from '../../../../../application/ports/outbound/persistence/membership/membership-repository.port.js';
 import type { Membership } from '../../../../../domain/aggregates/membership/membership.aggregate.js';
@@ -171,7 +171,9 @@ export class DrizzleMembershipRepository implements MembershipRepository {
    *
    * @description
    * Reads the organizations an account owns, through the index on `user_id`, in a system
-   * transaction: the one read of the copy by account across organizations.
+   * transaction: the one read of the copy by account across organizations. An organization deleted
+   * for good (its tombstone) is not owned any more, even while the erasure of its memberships has
+   * not finished; one whose deletion is only pending still is.
    *
    * @param {string} userId - The account.
    * @returns {Promise<string[]>} Their ids, in order.
@@ -185,6 +187,12 @@ export class DrizzleMembershipRepository implements MembershipRepository {
           eq(memberships.userId, userId),
           eq(memberships.role, 'owner'),
           isNull(memberships.removedAt),
+          notExists(
+            this.db
+              .select({ organizationId: tombstones.organizationId })
+              .from(tombstones)
+              .where(eq(tombstones.organizationId, memberships.organizationId)),
+          ),
         ),
       )
       .orderBy(memberships.organizationId);
@@ -235,10 +243,10 @@ export class DrizzleMembershipRepository implements MembershipRepository {
   /**
    * The key of the transaction-scoped advisory lock that serializes the copy of an organization
    * with its tombstone: shared by the readers of the copy, exclusive for the record of the
-   * tombstone.
+   * tombstone. The id is lower-cased first, so every spelling of one UUID takes the same lock.
    */
   public static tombstoneLockKey(organizationId: string): string {
-    return `identity-service:organization-tombstone:${organizationId}`;
+    return `identity-service:organization-tombstone:${organizationId.toLowerCase()}`;
   }
 
   /** Takes the shared lock of the organization, then reads its tombstone by its key. */

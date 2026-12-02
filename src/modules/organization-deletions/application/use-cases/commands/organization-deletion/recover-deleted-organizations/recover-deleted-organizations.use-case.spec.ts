@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { DeletedOrganizations } from '../../../../ports/outbound/organization/organization-deletion/deleted-organizations.port.js';
+import { ApplyOrganizationDeletionScheduled } from '../apply-organization-deletion-scheduled/apply-organization-deletion-scheduled.use-case.js';
 import { ApplyOrganizationDeleted } from '../apply-organization-deleted/apply-organization-deleted.use-case.js';
 import {
   FakeDeletedOrganizations,
@@ -76,6 +77,7 @@ describe('RecoverDeletedOrganizations', () => {
   it('applies every missed deletion in its organization and keeps the cursor of the last page', async () => {
     await expect(recover.execute(signal)).resolves.toEqual({
       resumed: 0,
+      clearancesResumed: 0,
       read: 3,
       scanned: 3,
       restarted: false,
@@ -160,6 +162,47 @@ describe('RecoverDeletedOrganizations', () => {
     expect(flaky.reads).toEqual(['after-atelier-nord', 'after-atelier-nord']);
     expect(recovery.scanStartedAt).toBeNull();
     expect(recovery.lastFullScanAt).toEqual(now);
+  });
+
+  it('enqueues again, with a key per attempt, a clearance still pending an hour later, unless deleted', async () => {
+    const deletionId = '019a7a10-2b3c-7d4e-8f5a-6b7c8d9e0f11';
+    const later = '019a7a10-2b3c-7d4e-8f5a-6b7c8d9e0f12';
+    for (const [organizationId, deletion] of [
+      [STUDIO_SUD, deletionId],
+      [STUDIO_PIVOT, later],
+    ] as const) {
+      store.organizationId = organizationId;
+      await new ApplyOrganizationDeletionScheduled(store, { now: () => now }).execute({
+        organizationId,
+        deletionId: deletion,
+        deletionSequence: 1,
+      });
+    }
+    store.organizationId = null;
+    exported.pages.clear();
+    exported.pages.set('start', {
+      items: [{ organizationId: STUDIO_PIVOT, deletedAt: now }],
+      nextCursor: null,
+    });
+    await recover.execute(signal);
+
+    now = new Date(now.getTime() + HOUR);
+    await expect(recover.execute(signal)).resolves.toMatchObject({ clearancesResumed: 1 });
+    now = new Date(now.getTime() + HOUR);
+    await expect(recover.execute(signal)).resolves.toMatchObject({ clearancesResumed: 0 });
+    now = new Date(now.getTime() + HOUR);
+    await expect(recover.execute(signal)).resolves.toMatchObject({ clearancesResumed: 1 });
+
+    expect(
+      store.jobs
+        .filter((job) => job.kind === 'session-clearance')
+        .map((job) => `${job.organizationId}/${job.occurrence}`),
+    ).toEqual([
+      `${STUDIO_SUD}/${deletionId}`,
+      `${STUDIO_PIVOT}/${later}`,
+      `${STUDIO_SUD}/clearance:${deletionId}:attempt:1`,
+      `${STUDIO_SUD}/clearance:${deletionId}:attempt:2`,
+    ]);
   });
 
   it('enqueues the unfinished erasures again even while the export is unavailable', async () => {

@@ -1,5 +1,7 @@
 import { OrganizationDeletion } from '../../../../domain/aggregates/organization-deletion/organization-deletion.aggregate.js';
 import type { OrganizationDeletionState } from '../../../../domain/value-objects/organization-deletion/organization-deletion-state.value-object.js';
+import type { ClearanceAttempts } from '../../../models/organization-deletion/clearance-attempts.model.js';
+import type { PendingClearance } from '../../../models/organization-deletion/pending-clearance.model.js';
 import type { DeletionRecoveryState } from '../../../models/organization-deletion/deletion-recovery-state.model.js';
 import type { DeletedOrganizationPage } from '../../../models/organization-deletion/deleted-organization-page.model.js';
 import type { OrganizationDeletionStore } from '../../../models/organization-deletion/organization-deletion-store.model.js';
@@ -7,6 +9,20 @@ import type { OrganizationContexts } from '../../../ports/outbound/context/organ
 import type { DeletedOrganizations } from '../../../ports/outbound/organization/organization-deletion/deleted-organizations.port.js';
 import type { DeletionRecoveryUnitOfWork } from '../../../ports/outbound/transactions/organization-deletion/deletion-recovery-unit-of-work.port.js';
 import type { OrganizationDeletionsUnitOfWork } from '../../../ports/outbound/transactions/organization-deletion/organization-deletions-unit-of-work.port.js';
+
+/** A clearance row of the fake. */
+export interface FakeClearance {
+  // #region Properties
+  /** When it finished. */
+  readonly completedAt: Date | null;
+
+  /** Attempts of the recovery. */
+  readonly attempts: number;
+
+  /** Next check of the recovery. */
+  readonly nextAttemptAt: Date | null;
+  // #endregion
+}
 
 /** A job the fake enqueued: its queue, its organization and its occurrence key. */
 export interface EnqueuedJob {
@@ -35,8 +51,8 @@ export class InMemoryOrganizationDeletions implements OrganizationDeletionsUnitO
     OrganizationDeletionState
   >();
 
-  /** Committed clearances by `<organizationId>/<deletionId>`, with their completion. */
-  public clearances: Map<string, Date | null> = new Map<string, Date | null>();
+  /** Committed clearances by `<organizationId>/<deletionId>`. */
+  public clearances: Map<string, FakeClearance> = new Map<string, FakeClearance>();
 
   /** Committed jobs. */
   public jobs: EnqueuedJob[] = [];
@@ -84,11 +100,11 @@ export class InMemoryOrganizationDeletions implements OrganizationDeletionsUnitO
           states.set(deletion.snapshot.organizationId, deletion.snapshot);
           return Promise.resolve();
         },
-        recordClearance: (id: string, deletionId: string): Promise<boolean> => {
+        recordClearance: (id: string, deletionId: string, firstCheckAt: Date): Promise<boolean> => {
           const key = `${id}/${deletionId}`;
           const inserted = !clearances.has(key);
           if (inserted) {
-            clearances.set(key, null);
+            clearances.set(key, { completedAt: null, attempts: 0, nextAttemptAt: firstCheckAt });
           }
           return Promise.resolve(inserted);
         },
@@ -96,23 +112,47 @@ export class InMemoryOrganizationDeletions implements OrganizationDeletionsUnitO
           id: string,
           deletionId: string,
         ): Promise<'pending' | 'completed' | 'missing'> => {
-          const completedAt = clearances.get(`${id}/${deletionId}`);
-          if (completedAt === undefined) {
+          const clearance = clearances.get(`${id}/${deletionId}`);
+          if (clearance === undefined) {
             return Promise.resolve('missing');
           }
-          return Promise.resolve(completedAt === null ? 'pending' : 'completed');
+          return Promise.resolve(clearance.completedAt === null ? 'pending' : 'completed');
         },
         completeClearance: (id: string, deletionId: string, now: Date): Promise<void> => {
           const key = `${id}/${deletionId}`;
-          if (clearances.get(key) === null) {
-            clearances.set(key, now);
+          const clearance = clearances.get(key);
+          if (clearance?.completedAt === null) {
+            clearances.set(key, { ...clearance, completedAt: now, nextAttemptAt: null });
+          }
+          return Promise.resolve();
+        },
+        lockPendingClearance: (
+          id: string,
+          deletionId: string,
+        ): Promise<ClearanceAttempts | null> => {
+          const clearance = clearances.get(`${id}/${deletionId}`);
+          return Promise.resolve(
+            clearance?.completedAt !== null || clearance.nextAttemptAt === null
+              ? null
+              : { attempts: clearance.attempts, nextAttemptAt: clearance.nextAttemptAt },
+          );
+        },
+        saveClearanceAttempt: (
+          id: string,
+          deletionId: string,
+          attempts: ClearanceAttempts,
+        ): Promise<void> => {
+          const key = `${id}/${deletionId}`;
+          const clearance = clearances.get(key);
+          if (clearance?.completedAt === null) {
+            clearances.set(key, { ...clearance, ...attempts });
           }
           return Promise.resolve();
         },
       },
       jobs: {
-        enqueueSessionClearance: (deletionId: string): Promise<void> =>
-          enqueue('session-clearance', deletionId),
+        enqueueSessionClearance: (_deletionId: string, occurrence: string): Promise<void> =>
+          enqueue('session-clearance', occurrence),
         enqueueErasure: (occurrence: string): Promise<void> => enqueue('erasure', occurrence),
       },
     });
@@ -235,6 +275,25 @@ export class InMemoryDeletionRecovery implements DeletionRecoveryUnitOfWork {
     this.scanStartedAt = null;
     this.scanCursor = null;
     return Promise.resolve();
+  }
+
+  /** Lists the pending clearances due at the instant, of organizations not deleted for good. */
+  public findClearancesDue(now: Date, limit: number): Promise<PendingClearance[]> {
+    return Promise.resolve(
+      [...this.deletions.clearances.entries()]
+        .filter(
+          ([key, clearance]) =>
+            clearance.completedAt === null &&
+            clearance.nextAttemptAt !== null &&
+            clearance.nextAttemptAt.getTime() <= now.getTime() &&
+            (this.deletions.states.get(key.split('/')[0] ?? '')?.deletedAt ?? null) === null,
+        )
+        .slice(0, limit)
+        .map(([key]) => {
+          const [organizationId = '', deletionId = ''] = key.split('/');
+          return { organizationId, deletionId };
+        }),
+    );
   }
 
   /** Lists the unfinished erasures due at the instant, the earliest due first. */

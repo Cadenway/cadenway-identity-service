@@ -46,7 +46,8 @@ state row holds the last transition applied (`none`, `scheduled`, `cancelled`, `
 highest `deletion_sequence` applied, the tombstone (`deleted_at`, never removed) and the end of the
 erasure (`erased_at`); `erasure_attempts` and `next_erasure_at` pace the recovery of an erasure
 that did not finish, which reads through the partial index on `(next_erasure_at, organization_id)`.
-A clearance row records its end (`completed_at`); the sessions it cleared are recorded by the
+A clearance row records its end (`completed_at`) and, while pending, the pace of its recovery
+(`attempts`, `next_attempt_at`, read through a partial index on the pending rows); the sessions it cleared are recorded by the
 sessions module (`session_deletion_clearances`). The recovery row holds the cursor of the tail of
 the export and the state of its daily full scan (`scan_started_at`, `scan_cursor`,
 `last_full_scan_at`).
@@ -107,7 +108,11 @@ None directly. `ClearOrganizationSessions` of the sessions module appends
   one system transaction of the sessions module with its events and the record of each session it
   cleared for that deletion, then records the end. A retry skips the sessions recorded for the
   deletion, so none gets a second event and one that chose the organization again since keeps it.
-  A session already ended by the inactivity of the organization is left as it is.
+  A session already ended by the inactivity of the organization is left as it is. A clearance
+  still pending an hour after its scheduling is enqueued again by the recovery, then 2, 4, 8, 16
+  hours and every day after, each attempt under its own key
+  (`clearance:<deletionId>:attempt:<n>`), unless its organization is deleted for good meanwhile
+  (the erasure settles the sessions then).
 - `organization.erasure` (no payload, occurrence key `erasure`) runs in the organization context of
   its job. First `EndOrganizationSessions` settles, by system batches of 100, every session
   neither revoked nor expired that still names it: one idle beyond the inactivity of its policy is
@@ -132,6 +137,9 @@ None directly. `ClearOrganizationSessions` of the sessions module appends
   then 2, 4, 8, 16 hours and every day after, each attempt with its own occurrence key
   (`retry:<attempt>`), the earliest due first, so an erasure that keeps failing never holds back
   the others.
+- While `IDENTITY_ORGANIZATION_DELETION_ENABLED` is off, a clearance or recovery job still queued
+  completes without doing anything; an erasure job still runs, since it acts only on an
+  organization whose tombstone was recorded.
 - The two erasure queues retry 5 times with backoff from 30 seconds; their dead letters
   (`organization.session-clearance.dead-letter`, `organization.erasure.dead-letter`) are kept
   14 days. An operator reads the error, fixes the cause; the recovery enqueues an unfinished

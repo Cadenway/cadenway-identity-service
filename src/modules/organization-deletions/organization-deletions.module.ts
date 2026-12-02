@@ -131,9 +131,12 @@ const providers: Provider[] = [
   },
   {
     provide: ApplyOrganizationDeletionScheduled,
-    inject: [UNIT_OF_WORK],
-    useFactory: (unitOfWork: OrganizationDeletionsUnitOfWork): ApplyOrganizationDeletionScheduled =>
-      new ApplyOrganizationDeletionScheduled(unitOfWork),
+    inject: [UNIT_OF_WORK, CLOCK],
+    useFactory: (
+      unitOfWork: OrganizationDeletionsUnitOfWork,
+      clock: Clock,
+    ): ApplyOrganizationDeletionScheduled =>
+      new ApplyOrganizationDeletionScheduled(unitOfWork, clock),
   },
   {
     provide: ApplyOrganizationDeletionCancelled,

@@ -1,3 +1,4 @@
+import { retryDelayMs } from '../../../../../domain/policies/organization-deletion/retry-delay.policy.js';
 import type { DeletionRecoveryState } from '../../../../models/organization-deletion/deletion-recovery-state.model.js';
 import type { DeletedOrganizationPage } from '../../../../models/organization-deletion/deleted-organization-page.model.js';
 import type { OrganizationDeletionStore } from '../../../../models/organization-deletion/organization-deletion-store.model.js';
@@ -24,7 +25,8 @@ const RESUME_LIMIT: number = 100;
  * First, without the export, it enqueues again each erasure whose next attempt is due
  * (`OrganizationDeletion.retryErasure`: an hour after the deletion, then after a delay that
  * doubles up to a day), so an unavailable organization-service never holds the erasures back and
- * an erasure that keeps failing never holds back the others.
+ * an erasure that keeps failing never holds back the others. It does the same for the clearances
+ * of session contexts not finished an hour after their scheduling.
  *
  * Then it reads the export of organization-service (`GET /internal/v1/deleted-organizations`) page
  * by page from the stored cursor and applies each tombstone as `organization.deleted.v1` in the
@@ -57,6 +59,7 @@ export class RecoverDeletedOrganizations {
   /** Runs one recovery. */
   public async execute(signal: AbortSignal): Promise<RecoverDeletedOrganizationsOutput> {
     const resumed = await this.resumeErasures(signal);
+    const clearancesResumed = await this.resumeClearances(signal);
     const state: DeletionRecoveryState = await this.recovery.readState();
     const tail = await this.readFrom(state.cursor, signal, (cursor) =>
       this.recovery.saveCursor(cursor),
@@ -68,7 +71,13 @@ export class RecoverDeletedOrganizations {
         state.lastFullScanAt !== null &&
         now.getTime() - state.lastFullScanAt.getTime() < FULL_SCAN_INTERVAL_MS
       ) {
-        return { resumed, read: tail.read, scanned: 0, restarted: tail.restarted };
+        return {
+          resumed,
+          clearancesResumed,
+          read: tail.read,
+          scanned: 0,
+          restarted: tail.restarted,
+        };
       }
       await this.recovery.startFullScan(now);
       scanFrom = null;
@@ -79,6 +88,7 @@ export class RecoverDeletedOrganizations {
     await this.recovery.finishFullScan();
     return {
       resumed,
+      clearancesResumed,
       read: tail.read,
       scanned: scan.read,
       restarted: tail.restarted || scan.restarted,
@@ -104,6 +114,48 @@ export class RecoverDeletedOrganizations {
       throw new Error('organization-service refused the first page of its export.');
     }
     return { read: again, restarted: true };
+  }
+
+  /**
+   * Enqueues again, with a key of their own per attempt, the clearances of session contexts not
+   * finished whose next check is due, unless their organization is deleted for good meanwhile: the
+   * erasure settles its sessions then. The clearance itself skips the sessions already cleared for
+   * its deletion.
+   */
+  private async resumeClearances(signal: AbortSignal): Promise<number> {
+    const now: Date = this.clock.now();
+    let resumed: number = 0;
+    for (const pending of await this.recovery.findClearancesDue(now, RESUME_LIMIT)) {
+      signal.throwIfAborted();
+      const enqueued = await this.contexts.runIn(pending.organizationId, () =>
+        this.unitOfWork.run(async (store: OrganizationDeletionStore): Promise<boolean> => {
+          const deletion = await store.deletions.lock(pending.organizationId);
+          const attempts = await store.deletions.lockPendingClearance(
+            pending.organizationId,
+            pending.deletionId,
+          );
+          if (
+            deletion.isDeleted ||
+            attempts === null ||
+            attempts.nextAttemptAt.getTime() > now.getTime()
+          ) {
+            return false;
+          }
+          const attempt = attempts.attempts + 1;
+          await store.deletions.saveClearanceAttempt(pending.organizationId, pending.deletionId, {
+            attempts: attempt,
+            nextAttemptAt: new Date(now.getTime() + retryDelayMs(attempt)),
+          });
+          await store.jobs.enqueueSessionClearance(
+            pending.deletionId,
+            `clearance:${pending.deletionId}:attempt:${String(attempt)}`,
+          );
+          return true;
+        }),
+      );
+      resumed += enqueued ? 1 : 0;
+    }
+    return resumed;
   }
 
   /** Enqueues again the erasures whose next attempt is due. */

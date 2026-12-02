@@ -45,7 +45,9 @@ describe('ClearScheduledOrganizationSessions', () => {
       new FakeOrganizationContexts(store),
     );
     store.organizationId = ATELIER_NORD;
-    await new ApplyOrganizationDeletionScheduled(store).execute({
+    await new ApplyOrganizationDeletionScheduled(store, {
+      now: () => new Date('2026-12-02T10:00:00Z'),
+    }).execute({
       organizationId: ATELIER_NORD,
       deletionId: DELETION,
       deletionSequence: 1,

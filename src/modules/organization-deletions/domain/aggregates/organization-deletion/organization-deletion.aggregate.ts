@@ -1,3 +1,7 @@
+import {
+  FIRST_RETRY_CHECK_MS,
+  retryDelayMs,
+} from '../../policies/organization-deletion/retry-delay.policy.js';
 import { InvalidOrganizationDeletionError } from '../../errors/organization-deletion/invalid-organization-deletion.error.js';
 import type { OrganizationDeletionState } from '../../value-objects/organization-deletion/organization-deletion-state.value-object.js';
 
@@ -21,12 +25,6 @@ import type { OrganizationDeletionState } from '../../value-objects/organization
  */
 export class OrganizationDeletion {
   // #region Properties
-  /** Delay before the first check that the erasure finished, in milliseconds. */
-  public static readonly FIRST_ERASURE_CHECK_MS: number = 60 * 60_000;
-
-  /** Longest delay between two attempts of an unfinished erasure, in milliseconds. */
-  public static readonly LONGEST_ERASURE_RETRY_MS: number = 24 * 60 * 60_000;
-
   /** The state; a change returns a new aggregate. */
   private readonly state: OrganizationDeletionState;
 
@@ -132,7 +130,7 @@ export class OrganizationDeletion {
       status: 'deleted',
       deletionSequence: Math.max(this.state.deletionSequence, deletionSequence ?? 0),
       deletedAt,
-      nextErasureAt: new Date(now.getTime() + OrganizationDeletion.FIRST_ERASURE_CHECK_MS),
+      nextErasureAt: new Date(now.getTime() + FIRST_RETRY_CHECK_MS),
     });
   }
 
@@ -158,10 +156,7 @@ export class OrganizationDeletion {
       throw new InvalidOrganizationDeletionError('only an unfinished erasure is retried');
     }
     const erasureAttempts = this.state.erasureAttempts + 1;
-    const delay = Math.min(
-      OrganizationDeletion.FIRST_ERASURE_CHECK_MS * 2 ** Math.min(erasureAttempts, 16),
-      OrganizationDeletion.LONGEST_ERASURE_RETRY_MS,
-    );
+    const delay = retryDelayMs(erasureAttempts);
     return new OrganizationDeletion({
       ...this.state,
       erasureAttempts,

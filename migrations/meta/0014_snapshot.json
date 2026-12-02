@@ -1,5 +1,5 @@
 {
-  "id": "d860e039-0c28-4872-8a70-48522a04153a",
+  "id": "342c30b6-ac7a-4eaf-a5c6-8e3232e77987",
   "prevId": "423bb800-724c-490b-851c-35834a7098be",
   "version": "7",
   "dialect": "postgresql",
@@ -2741,9 +2741,51 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
+        },
+        "attempts": {
+          "name": "attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "next_attempt_at": {
+          "name": "next_attempt_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         }
       },
-      "indexes": {},
+      "indexes": {
+        "organization_session_clearances_due_index": {
+          "name": "organization_session_clearances_due_index",
+          "columns": [
+            {
+              "expression": "next_attempt_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "deletion_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"organization_session_clearances\".\"completed_at\" is null",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {},
       "compositePrimaryKeys": {
         "organization_session_clearances_organization_id_deletion_id_pk": {
@@ -2767,7 +2809,12 @@
           "withCheck": "organization_id = nullif(current_setting('app.organization_id', true), '')::uuid or current_setting('app.system_access', true) = 'on'"
         }
       },
-      "checkConstraints": {},
+      "checkConstraints": {
+        "organization_session_clearances_attempts_check": {
+          "name": "organization_session_clearances_attempts_check",
+          "value": "\"organization_session_clearances\".\"attempts\" >= 0"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.idempotency_keys": {

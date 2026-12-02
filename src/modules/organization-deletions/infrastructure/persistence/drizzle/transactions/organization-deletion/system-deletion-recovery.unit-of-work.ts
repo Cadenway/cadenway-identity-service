@@ -1,8 +1,10 @@
 import type { SystemTransactionRunner } from '@cadenway/nest-common/database';
-import { and, asc, eq, isNotNull, isNull, lte, sql } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, isNull, lte, notExists, sql } from 'drizzle-orm';
 
+import type { PendingClearance } from '../../../../../application/models/organization-deletion/pending-clearance.model.js';
 import type { DeletionRecoveryState } from '../../../../../application/models/organization-deletion/deletion-recovery-state.model.js';
 import type { DeletionRecoveryUnitOfWork } from '../../../../../application/ports/outbound/transactions/organization-deletion/deletion-recovery-unit-of-work.port.js';
+import clearances from '../../schemas/organization-deletion/organization-session-clearance.schema.js';
 import recoveries from '../../schemas/organization-deletion/organization-deletion-recovery.schema.js';
 import states from '../../schemas/organization-deletion/organization-deletion-state.schema.js';
 
@@ -91,6 +93,38 @@ export class SystemDeletionRecoveryUnitOfWork implements DeletionRecoveryUnitOfW
         .orderBy(asc(states.nextErasureAt), asc(states.organizationId))
         .limit(limit);
       return rows.map((row) => row.organizationId);
+    });
+  }
+
+  /**
+   * Lists the clearances not finished whose next check is due, of organizations not deleted for
+   * good, the earliest due first, through the partial index on `next_attempt_at`.
+   */
+  public findClearancesDue(now: Date, limit: number): Promise<PendingClearance[]> {
+    return this.runner.run(async ({ db }): Promise<PendingClearance[]> => {
+      const rows = await db
+        .select({ organizationId: clearances.organizationId, deletionId: clearances.deletionId })
+        .from(clearances)
+        .where(
+          and(
+            isNull(clearances.completedAt),
+            lte(clearances.nextAttemptAt, now),
+            notExists(
+              db
+                .select({ organizationId: states.organizationId })
+                .from(states)
+                .where(
+                  and(
+                    eq(states.organizationId, clearances.organizationId),
+                    isNotNull(states.deletedAt),
+                  ),
+                ),
+            ),
+          ),
+        )
+        .orderBy(asc(clearances.nextAttemptAt), asc(clearances.organizationId))
+        .limit(limit);
+      return rows;
     });
   }
 

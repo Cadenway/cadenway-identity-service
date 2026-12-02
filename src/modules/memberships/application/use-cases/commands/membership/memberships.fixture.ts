@@ -99,7 +99,10 @@ export class InMemoryMemberships implements MembershipsUnitOfWork {
               [...rows.values()]
                 .filter(
                   (row: MembershipState) =>
-                    row.userId === userId && row.role === 'owner' && row.removedAt === null,
+                    row.userId === userId &&
+                    row.role === 'owner' &&
+                    row.removedAt === null &&
+                    !this.deletedOrganizations.has(row.organizationId),
                 )
                 .map((row: MembershipState) => row.organizationId),
             ),

@@ -24,13 +24,13 @@ export class JobsOrganizationDeletionJobs implements OrganizationDeletionJobs {
   // #endregion
 
   // #region Methods
-  /** Enqueues the clearing of the session contexts once per deletion. */
-  public async enqueueSessionClearance(deletionId: string): Promise<void> {
+  /** Enqueues the clearing of the session contexts of a deletion once per occurrence. */
+  public async enqueueSessionClearance(deletionId: string, occurrence: string): Promise<void> {
     await this.jobs.enqueue(
       this.transaction,
       ORGANIZATION_SESSION_CLEARANCE_QUEUE,
       { deletionId },
-      { occurrenceKey: deletionId },
+      { occurrenceKey: occurrence },
     );
   }
 

@@ -1,6 +1,7 @@
 import type { TransactionDatabase } from '@cadenway/nest-common/database';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 
+import type { ClearanceAttempts } from '../../../../../application/models/organization-deletion/clearance-attempts.model.js';
 import type { OrganizationDeletionRepository } from '../../../../../application/ports/outbound/persistence/organization-deletion/organization-deletion-repository.port.js';
 import { OrganizationDeletion } from '../../../../../domain/aggregates/organization-deletion/organization-deletion.aggregate.js';
 import { toOrganizationDeletion } from '../../mappers/organization-deletion/organization-deletion.mapper.js';
@@ -71,10 +72,14 @@ export class DrizzleOrganizationDeletionRepository implements OrganizationDeleti
   }
 
   /** Inserts the clearance of a deletion unless it exists. */
-  public async recordClearance(organizationId: string, deletionId: string): Promise<boolean> {
+  public async recordClearance(
+    organizationId: string,
+    deletionId: string,
+    firstCheckAt: Date,
+  ): Promise<boolean> {
     const inserted = await this.db
       .insert(clearances)
-      .values({ organizationId, deletionId })
+      .values({ organizationId, deletionId, nextAttemptAt: firstCheckAt })
       .onConflictDoNothing()
       .returning({ deletionId: clearances.deletionId });
     return inserted.length === 1;
@@ -99,6 +104,47 @@ export class DrizzleOrganizationDeletionRepository implements OrganizationDeleti
     return row.completedAt === null ? 'pending' : 'completed';
   }
 
+  /** Locks the clearance row of a deletion and answers its attempts while it is pending. */
+  public async lockPendingClearance(
+    organizationId: string,
+    deletionId: string,
+  ): Promise<ClearanceAttempts | null> {
+    const rows = await this.db
+      .select({
+        completedAt: clearances.completedAt,
+        attempts: clearances.attempts,
+        nextAttemptAt: clearances.nextAttemptAt,
+      })
+      .from(clearances)
+      .where(
+        and(eq(clearances.organizationId, organizationId), eq(clearances.deletionId, deletionId)),
+      )
+      .for('update');
+    const row = rows[0];
+    if (row?.completedAt !== null || row.nextAttemptAt === null) {
+      return null;
+    }
+    return { attempts: row.attempts, nextAttemptAt: row.nextAttemptAt };
+  }
+
+  /** Writes one more attempt of a pending clearance. */
+  public async saveClearanceAttempt(
+    organizationId: string,
+    deletionId: string,
+    attempts: ClearanceAttempts,
+  ): Promise<void> {
+    await this.db
+      .update(clearances)
+      .set({ attempts: attempts.attempts, nextAttemptAt: attempts.nextAttemptAt })
+      .where(
+        and(
+          eq(clearances.organizationId, organizationId),
+          eq(clearances.deletionId, deletionId),
+          isNull(clearances.completedAt),
+        ),
+      );
+  }
+
   /** Marks the clearance of a deletion completed unless it already is. */
   public async completeClearance(
     organizationId: string,
@@ -107,7 +153,7 @@ export class DrizzleOrganizationDeletionRepository implements OrganizationDeleti
   ): Promise<void> {
     await this.db
       .update(clearances)
-      .set({ completedAt: now })
+      .set({ completedAt: now, nextAttemptAt: null })
       .where(
         and(
           eq(clearances.organizationId, organizationId),

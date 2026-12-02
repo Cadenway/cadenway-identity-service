@@ -4,6 +4,9 @@ export interface RecoverDeletedOrganizationsOutput {
   /** Unfinished erasures enqueued again. */
   readonly resumed: number;
 
+  /** Unfinished clearances of session contexts enqueued again. */
+  readonly clearancesResumed: number;
+
   /** Tombstones read from the tail of the export, already known ones included. */
   readonly read: number;
 

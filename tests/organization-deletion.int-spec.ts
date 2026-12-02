@@ -22,6 +22,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AppModule } from '../src/app.module.js';
 import { appConfigSchema } from '../src/config/app-config.js';
 import { RecoverDeletedOrganizations } from '../src/modules/organization-deletions/application/use-cases/commands/organization-deletion/recover-deleted-organizations/recover-deleted-organizations.use-case.js';
+import { FindOwnedOrganizations } from '../src/modules/memberships/public/membership/find-owned-organizations.js';
 import { OpenSession } from '../src/modules/sessions/public/session/open-session.js';
 import { startOrganizationMembershipAuthority } from './support/organization-membership.fixture.js';
 
@@ -580,6 +581,33 @@ describe('identity-service deletion of an organization', () => {
     expect(untouched?.organization_id).toBe(organizations.atelierNord);
   });
 
+  it('enqueues again a clearance still pending after its deadline, with a key of its attempt', async () => {
+    await systemQuery(
+      `update organization_session_clearances
+          set completed_at = null, next_attempt_at = now() - interval '1 minute'
+        where organization_id = $1`,
+      [organizations.studioSud],
+    );
+
+    await expect(
+      app.get(RecoverDeletedOrganizations, { strict: false }).execute(new AbortController().signal),
+    ).resolves.toMatchObject({ clearancesResumed: 1 });
+
+    await until(async () => {
+      const [clearance] = await systemQuery<{ completed: boolean; attempts: number }>(
+        `select completed_at is not null as completed, attempts
+           from organization_session_clearances where organization_id = $1`,
+        [organizations.studioSud],
+      );
+      expect(clearance).toEqual({ completed: true, attempts: 1 });
+    });
+    const [attempt] = await systemQuery<{ count: string }>(
+      "select count(*) from pgboss.job where name = $1 and data->>'organizationId' = $2",
+      ['organization.session-clearance', organizations.studioSud],
+    );
+    expect(Number(attempt?.count)).toBe(2);
+  });
+
   it('erases the data of an organization deleted for good and drops every later event of it', async () => {
     const deletionId = randomUUID();
     await systemQuery(
@@ -656,6 +684,31 @@ describe('identity-service deletion of an organization', () => {
     });
     expect(await count('memberships', organizations.studioPivot)).toBe(0);
     expect(await count('organization_tombstones', organizations.studioPivot)).toBe(1);
+  });
+
+  it('lifts the ownership of an organization deleted for good, not of one whose deletion is pending', async () => {
+    const pending = '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b45';
+    const deletedForGood = '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b46';
+    for (const [memberId, organizationId] of [
+      ['019a6b10-0000-7000-8000-0000000000b1', pending],
+      ['019a6b10-0000-7000-8000-0000000000b2', deletedForGood],
+    ]) {
+      await systemQuery(
+        `insert into memberships (id, organization_id, user_id, role, version)
+           values ($1, $2, $3, 'owner', 1)`,
+        [memberId, organizationId, people.ines],
+      );
+    }
+    // A tombstone whose erasure has not run: the membership row is still there.
+    await systemQuery(
+      'insert into organization_tombstones (organization_id, deleted_at) values ($1, now())',
+      [deletedForGood],
+    );
+
+    await expect(
+      app.get(FindOwnedOrganizations, { strict: false }).execute({ userId: people.ines }),
+    ).resolves.toEqual({ organizationIds: [pending] });
+    expect(await count('memberships', deletedForGood)).toBe(1);
   });
 
   it('finds with its daily full scan a tombstone that appeared behind the saved cursor without an event', async () => {
