@@ -852,6 +852,100 @@ describe('identity-service authentication flows', () => {
       ).toEqual([{ used_at: null }]);
       expect(await federatedSessionCount(accountId)).toBe(1);
     });
+
+    it('serializes two SAML flows of one identity on the account, without a deadlock', async () => {
+      const employee = `Employee.${randomUUID()}`;
+      const accountId = await linkedAccount({ ...samlConnection, subject: employee });
+      const memberId = randomUUID();
+      liveMemberships.set(`${samlConnection.organizationId}/${accountId}`, {
+        memberId,
+        role: 'member',
+        version: 1,
+      });
+      await systemQuery(
+        `insert into memberships (id, organization_id, user_id, role, version)
+         values ($1, $2, $3, 'member', 1)`,
+        [memberId, samlConnection.organizationId, accountId],
+      );
+      const [linked] = await systemQuery<{ id: string }>(
+        'select id from saml_account_links where user_id = $1',
+        [accountId],
+      );
+
+      /** Starts a SAML flow and returns the callback its identity provider answers. */
+      const samlCallback = async () => {
+        const { browserBinding, redirect } = await startFederated({
+          provider: 'saml',
+          email: 'camille@atelier.example.test',
+        });
+        const relayState = redirect.searchParams.get('RelayState');
+        const samlRequest = redirect.searchParams.get('SAMLRequest');
+        if (relayState === null || samlRequest === null) throw new Error('Expected SAML state.');
+        const xml = inflateRawSync(Buffer.from(samlRequest, 'base64')).toString('utf8');
+        const requestId = /\bID="([^"]+)"/u.exec(xml)?.[1];
+        if (requestId === undefined) throw new Error('Expected a SAML AuthnRequest ID.');
+        const samlResponse = signedPost(samlIdp, {
+          request: requestId,
+          assertion: `_${randomUUID()}`,
+          subject: employee,
+        });
+        secrets.push(relayState, samlResponse);
+        return { browserBinding, relayState, samlResponse };
+      };
+      // The first flow has its receipt; the second is still at its callback.
+      const first = await post(`${federationBase}/saml/callback`, await samlCallback());
+      expect(first.status).toBe(200);
+      const { receipt } = CompleteSamlSignInInternalResponse.parse(first.body as unknown);
+      secrets.push(receipt);
+      const second = await samlCallback();
+
+      /** Waits until at least this many statements wait for a lock. */
+      const waiters = async (count: number): Promise<void> => {
+        await vi.waitFor(
+          async () => {
+            const [row] = await systemQuery<{ waiting: number }>(
+              'select count(*)::int as waiting from pg_locks where not granted',
+            );
+            expect(row?.waiting).toBeGreaterThanOrEqual(count);
+          },
+          { timeout: 10_000, interval: 25 },
+        );
+      };
+
+      // The account is held: the finish of the first flow queues on it, then the second callback.
+      const holder = await migrator.connect();
+      let finishing: Promise<Response> | undefined;
+      let completing: Promise<Response> | undefined;
+      try {
+        await holder.query('begin');
+        await holder.query('select 1 from users where id = $1 for update', [accountId]);
+        finishing = post(`${federationBase}/finish`, { receipt, client });
+        await waiters(1);
+        completing = post(`${federationBase}/saml/callback`, second);
+        await waiters(2);
+        // The waiting callback holds no lock on the link: it locks the account first, as the
+        // finish does.
+        await holder.query("select set_config('app.system_access', 'on', true)");
+        const probe = await holder.query(
+          'select 1 from saml_account_links where id = $1 for update nowait',
+          [linked?.id],
+        );
+        expect(probe.rowCount).toBe(1);
+        await holder.query('commit');
+      } finally {
+        await holder.query('rollback').catch(() => undefined);
+        holder.release();
+      }
+      const finished = issued(await finishing);
+      const completed = await completing;
+      expect(finished.status).toBe(200);
+      expect(FinishFederatedSignInInternalResponse.parse(finished.body as unknown).user.id).toBe(
+        accountId,
+      );
+      expect(completed.status).toBe(200);
+      secrets.push(CompleteSamlSignInInternalResponse.parse(completed.body as unknown).receipt);
+      expect(await federatedSessionCount(accountId)).toBe(1);
+    });
   });
 
   describe('the internal token of the routes', () => {

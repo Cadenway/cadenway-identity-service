@@ -935,9 +935,11 @@ describe('identity-service sign-in providers', () => {
       signingIn = callback(start.body as { authorizationUrl: string; browserBinding: string });
       await waiters(2);
       // The waiting callback holds no lock on the link: it locks the account first.
-      await holder.query('select 1 from federated_account_links where id = $1 for update nowait', [
-        linked?.id,
-      ]);
+      const probe = await holder.query(
+        'select 1 from federated_account_links where id = $1 for update nowait',
+        [linked?.id],
+      );
+      expect(probe.rowCount).toBe(1);
       await holder.query('commit');
     } finally {
       await holder.query('rollback').catch(() => undefined);

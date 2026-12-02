@@ -131,43 +131,39 @@ export class DrizzleFederatedAccountLinkRepository {
 
   /** Locks the exact provider identity, preserving issuer and subject case. */
   public async findByIdentity(identity: FederatedIdentity): Promise<LinkedFederatedAccount | null> {
+    return this.selectIdentity(identity, true);
+  }
+
+  /**
+   * Reads the exact identity without locking its row, so a caller can learn its account and lock
+   * that account before the link (the account, then its links).
+   */
+  public async readByIdentity(identity: FederatedIdentity): Promise<LinkedFederatedAccount | null> {
+    return this.selectIdentity(identity, false);
+  }
+
+  /** Selects the link of an exact identity in its authority scope, locked when asked. */
+  private async selectIdentity(
+    identity: FederatedIdentity,
+    lock: boolean,
+  ): Promise<LinkedFederatedAccount | null> {
+    const digest = identityHash(identity);
     if (identity.provider === 'saml') {
-      const digest = identityHash(identity);
-      const [row] = await this.scope.db
+      const query = this.scope.db
         .select()
         .from(samlAccountLinks)
         .where(and(samlScope(identity), eq(samlAccountLinks.identityHash, digest)))
-        .limit(1)
-        .for('update');
+        .limit(1);
+      const [row] = lock ? await query.for('update') : await query;
       if (row !== undefined && row.subject !== identity.subject) {
         throw new Error('Federated identity digest collision.');
       }
       return toSamlLink(row);
     }
-    return this.selectSocial(identity, true);
-  }
-
-  /**
-   * Reads the exact social identity without locking its row, so a caller can learn its account
-   * and lock that account before the link (the account, then its links).
-   */
-  public async readSocialIdentity(
-    identity: SocialLinkRecord['identity'],
-  ): Promise<LinkedFederatedAccount | null> {
-    return this.selectSocial(identity, false);
-  }
-
-  /** Selects the social link of an exact identity, locked when asked. */
-  private async selectSocial(
-    identity: SocialLinkRecord['identity'],
-    lock: boolean,
-  ): Promise<LinkedFederatedAccount | null> {
     const query = this.scope.db
       .select()
       .from(federatedAccountLinks)
-      .where(
-        and(socialScope(identity), eq(federatedAccountLinks.identityHash, identityHash(identity))),
-      )
+      .where(and(socialScope(identity), eq(federatedAccountLinks.identityHash, digest)))
       .limit(1);
     const [row] = lock ? await query.for('update') : await query;
     if (row !== undefined && row.subject !== identity.subject) {

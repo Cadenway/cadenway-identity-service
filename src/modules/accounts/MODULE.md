@@ -621,10 +621,11 @@ None.
   leaves `session.not-found` and nothing written, a later one waits for the commit. The finish
   selects link receipts only, so it never locks a sign-in receipt a sign-in finish could hold;
   the sign-in finish locks a receipt alone in its first transaction and refuses a link receipt
-  there, before it locks any account. A social sign-in callback follows the same order: it reads
-  the link without a lock to learn its account, locks the account, then locks the link and refuses
-  it unless it is still the same active link of that account, so a removal that holds the account
-  and waits for the link never deadlocks with it.
+  there, before it locks any account. The social and SAML sign-in callbacks follow the same order:
+  each reads the link without a lock to learn its account, locks the account (and, for SAML, its
+  membership), then locks the link and refuses it unless it is still the same active link of that
+  account, so a removal or a federated finish that holds the account and waits for the link never
+  deadlocks with a callback.
 - A flow of intent `link` claimed before its ten-minute deadline can issue its receipt for at least
   two minutes after the claim: the claim keeps the original deadline, while the receipt issuance,
   the restore and the retention of the expiry cleanup (`expires_at`) use that window. A sign-in
@@ -723,9 +724,11 @@ the sessions, api-tokens and memberships modules join the transaction of the use
   sessions of an account all at once in the order of their ids (sessions module). The reset
   confirmation and the completion of the deletion read the account first to learn its address, lock
   the rows of the address, then lock the account and check it again. The account comes before its
-  social links: the link finish and removal lock the account, then the links, and a social sign-in
-  callback reads its link unlocked to learn the account, locks the account, then the link, and
-  checks it again (`tests/sign-in-providers.int-spec.ts` overlaps one with a removal).
+  social and SAML links: the link finish, the removal and the federated finish lock the account,
+  then the links, and a social or SAML sign-in callback reads its link unlocked to learn the
+  account, locks the account, then the link, and checks it again (`tests/sign-in-providers.int-spec.ts`
+  overlaps a social callback with a removal, `tests/auth-flows.int-spec.ts` a SAML callback with
+  the finish of another flow of the same identity).
 - Reset request: the throttle row of the address is locked and written, then the account of the
   address is locked, the previous link replaced, the new one stored and its restricted event
   appended, in one transaction; the token is drawn and the device read before it, whatever the
