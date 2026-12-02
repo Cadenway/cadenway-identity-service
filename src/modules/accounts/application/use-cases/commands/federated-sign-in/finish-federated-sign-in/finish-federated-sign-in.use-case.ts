@@ -133,7 +133,9 @@ export class FinishFederatedSignIn {
           persistent: redemption.decision.persistent,
           client: input.client,
           trustedDeviceToken: input.trustedDeviceToken,
-          authentication: null,
+          // The verified provider sign-in is the first factor: without two-step verification it
+          // opens the window of recent authentication, as a password or a code sign-in does.
+          authentication: 'password',
           federatedBinding: {
             linkId: redemption.decision.audit.linkId,
             connection,

@@ -48,8 +48,8 @@ function fixture(options: { readonly password?: boolean; readonly samlConfigured
     findByVerifiedDomain: () => null,
     findByConnection: () => (options.samlConfigured === false ? null : { connection: saml }),
   } as unknown as SamlSignInCatalog;
-  const membership = vi.fn((): Promise<SamlMembership | null> =>
-    Promise.resolve({ organizationId: atelierNordId, memberId: 'member' }),
+  const membership = vi.fn((organizationId: string): Promise<SamlMembership | null> =>
+    Promise.resolve({ organizationId, memberId: 'member' }),
   );
   const unlink = new UnlinkSignInProvider(
     providers,
@@ -200,5 +200,55 @@ describe('UnlinkSignInProvider', () => {
       reason: 'last-sign-in-method',
     });
     expect(f.membership).not.toHaveBeenCalled();
+  });
+  it('tries each SAML organization until one holds both live and locally', async () => {
+    const f = fixture({ password: false });
+    const otherOrganizationId = '01938f6e-0000-7000-8000-000000000002';
+    f.providers.seedLink(f.camille.id, { ...github, subject: '482' });
+    f.providers.seedSamlLink(f.camille.id, saml);
+    f.providers.seedSamlLink(f.camille.id, { ...saml, organizationId: otherOrganizationId });
+    // Atelier Nord's local copy names another member; the other organization matches.
+    f.providers.memberships.set(`${atelierNordId}/${f.camille.id}`, 'a-rejoined-membership');
+    f.providers.memberships.set(`${otherOrganizationId}/${f.camille.id}`, 'other-member');
+    f.membership.mockImplementation((organizationId) =>
+      Promise.resolve({
+        organizationId,
+        memberId: organizationId === atelierNordId ? 'member' : 'other-member',
+      }),
+    );
+    await f.unlink.execute(f.input);
+    expect(f.membership.mock.calls.map(([organizationId]) => organizationId)).toEqual([
+      atelierNordId,
+      otherOrganizationId,
+    ]);
+    expect(statuses(f)).toEqual(['revoked']);
+  });
+
+  it('answers unavailable only when an unread organization prevents an answer', async () => {
+    const f = fixture({ password: false });
+    const otherOrganizationId = '01938f6e-0000-7000-8000-000000000002';
+    f.providers.seedLink(f.camille.id, { ...github, subject: '482' });
+    f.providers.seedSamlLink(f.camille.id, saml);
+    f.providers.seedSamlLink(f.camille.id, { ...saml, organizationId: otherOrganizationId });
+    f.providers.memberships.set(`${otherOrganizationId}/${f.camille.id}`, 'other-member');
+    f.membership.mockImplementation((organizationId) =>
+      organizationId === atelierNordId
+        ? Promise.reject(new Error('organization-service unreachable'))
+        : Promise.resolve({ organizationId, memberId: 'other-member' }),
+    );
+    await f.unlink.execute(f.input);
+    expect(statuses(f)).toEqual(['revoked']);
+
+    const g = fixture({ password: false });
+    g.providers.seedLink(g.camille.id, { ...github, subject: '482' });
+    g.providers.seedSamlLink(g.camille.id, saml);
+    g.providers.seedSamlLink(g.camille.id, { ...saml, organizationId: otherOrganizationId });
+    g.membership.mockImplementation((organizationId) =>
+      organizationId === atelierNordId
+        ? Promise.reject(new Error('organization-service unreachable'))
+        : Promise.resolve(null),
+    );
+    await expect(g.unlink.execute(g.input)).rejects.toBeInstanceOf(MembershipUnverifiable);
+    expect(statuses(g)).toEqual(['active']);
   });
 });

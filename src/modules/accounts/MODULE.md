@@ -177,7 +177,8 @@ state and calls the provider outside the database transaction.
 
 Migration 0016 (`@cadenway/contracts` 0.60.0, sign-in providers) adds `account_label` (the display
 label of the provider account) and `last_used_at` to `federated_account_links`, and
-`account_label` to `federated_sign_in_flows`, expand only, their checks added `NOT VALID`. The
+`account_label` and `account_label_captured` (default `false`) to `federated_sign_in_flows`,
+expand only, their checks added `NOT VALID`. The
 unique index on every identity digest stays: an identity keeps one row, which linking it again
 after its removal reactivates for the same or another account, with a new link id (so a challenge
 or receipt bound to the removed link never applies to the new one) and a new `created_at`. A lookup
@@ -596,12 +597,25 @@ None.
   authentication; its receipt is redeemed once by that account and session only. A receipt of the
   other intent, another account or session, or a used or expired receipt answers
   `auth.provider-link-expired` without being consumed; a matched receipt is consumed whatever the
-  finish answers.
+  finish answers. The finish and the removal lock the account, then the session of the request
+  (as its revocation locks it), then the flow and the links: a revocation that committed first
+  leaves `session.not-found` and nothing written, a later one waits for the commit. The finish
+  selects link receipts only, so it never locks a sign-in receipt a sign-in finish could hold;
+  the sign-in finish locks a receipt alone in its first transaction and refuses a link receipt
+  there, before it locks any account.
+- A flow of intent `link` claimed before its ten-minute deadline can issue its receipt for at least
+  two minutes after the claim: the claim keeps the original deadline, while the receipt issuance,
+  the restore and the retention of the expiry cleanup (`expires_at`) use that window. A sign-in
+  flow keeps its deadline for all three, as the previous release reads it.
+- A federated sign-in that opens a session without two-step verification opens its window of
+  recent authentication, as the first factor (`password`, like a code sign-in); a trusted device of
+  an account with two-step verification opens none and a challenge leaves it to the second factor.
 - The display label of a link (`@login` for GitHub, the `email` claim for Google and Microsoft,
   `@preferred_username` for GitLab, `null` without a usable one) is display only. It is captured at
   the link and refreshed, with `last_used_at`, by each federated sign-in through the link that opens
-  a session or a challenge (a receipt without a captured label, such as one of the previous
-  release, keeps the stored label).
+  a session or a challenge: a callback of this release writes the label it captured, `null`
+  included (`account_label_captured`), while a receipt of the previous release, which captured
+  none, keeps the stored label.
 - A flow of intent `link` started before `SOCIAL_SIGN_IN_CONFIG` was emptied still gets its receipt
   of intent `link` at the callback, recording the unavailable provider as a failure, so the gateway
   routes it to the link finish (`auth.provider-link-failed`); a sign-in callback then answers

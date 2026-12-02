@@ -332,6 +332,29 @@ describe('FederatedSignInFlow of intent link', () => {
       );
   }
 
+  it('still issues the receipt of a link flow claimed just before its deadline, for two minutes', () => {
+    const lastMoment = new Date('2026-11-21T12:09:59Z');
+    const claimed = startLink().claim(claimInput, lastMoment);
+    expect(claimed.retainUntilMs).toBe(new Date('2026-11-21T12:11:59Z').getTime());
+    const late = new Date('2026-11-21T12:10:30Z');
+    const completed = restore(claimed).completeLink({ kind: 'failed' }, receiptHash, late);
+    expect(restore(completed).snapshot.phase).toMatchObject({
+      continuation: { outcome: { kind: 'failed' }, issuedAtMs: late.getTime() },
+    });
+    expect(completed.retainUntilMs).toBe(new Date('2026-11-21T12:12:30Z').getTime());
+    expect(() =>
+      claimed.completeLink({ kind: 'failed' }, receiptHash, new Date('2026-11-21T12:11:59Z')),
+    ).toThrow(FederatedSignInRefusedError);
+    expect(() => startLink().claim(claimInput, new Date('2026-11-21T12:10:00Z'))).toThrow(
+      FederatedSignInRefusedError,
+    );
+    const signIn = start().claim({ provider: 'google', stateHash, browserBindingHash }, lastMoment);
+    expect(signIn.retainUntilMs).toBe(signIn.snapshot.expiresAtMs);
+    expect(() =>
+      signIn.complete({ connection: google, subject }, linkedAccount(), receiptHash, late),
+    ).toThrow(FederatedSignInRefusedError);
+  });
+
   it('keeps its intent and binding through persistence', () => {
     const flow = restore(startLink());
     expect(flow.intent).toBe('link');

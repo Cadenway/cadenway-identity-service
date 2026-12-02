@@ -17,12 +17,14 @@ import type { AccountSessions } from '../../ports/outbound/identity/sessions/acc
  * @param {AccountsStore} store - The repositories of the transaction.
  * @param {AccountSessions} sessions - The sessions of the person.
  * @param {{ readonly actorUserId: string; readonly userId: string; readonly sessionId: string }} request - The actor, the account of the path and the session.
+ * @param {boolean} lockSession - Also locks the session row, after the account, for a write that must not outlive it.
  * @returns {Promise<{ readonly user: User; readonly recent: boolean } | Refusal>} The locked account and whether its window counts, or the refusal.
  */
 export async function lockActorSession(
   store: AccountsStore,
   sessions: AccountSessions,
   request: { readonly actorUserId: string; readonly userId: string; readonly sessionId: string },
+  lockSession: boolean = false,
 ): Promise<{ readonly user: User; readonly recent: boolean } | Refusal> {
   if (request.actorUserId !== request.userId) {
     return { reason: 'user-not-found' };
@@ -31,7 +33,9 @@ export async function lockActorSession(
   if (user === null) {
     return { reason: 'user-not-found' };
   }
-  const authentication: SessionAuthentication = await sessions.check(user.id, request.sessionId);
+  const authentication: SessionAuthentication = lockSession
+    ? await sessions.check(user.id, request.sessionId, true)
+    : await sessions.check(user.id, request.sessionId);
   if (authentication === 'not-found') {
     return { reason: 'session-not-found' };
   }

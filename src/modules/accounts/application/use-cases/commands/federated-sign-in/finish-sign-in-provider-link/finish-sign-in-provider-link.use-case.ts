@@ -56,7 +56,8 @@ export class FinishSignInProviderLink {
     // A refusal after the receipt matched commits its consumption, so it is returned, not thrown.
     const result = await this.unitOfWork.run(
       async (store): Promise<LinkedSignInProviderView | Refusal> => {
-        const located = await lockActorSession(store, this.sessions, input);
+        // Lock order: the account, then the session (as a revocation locks it), then the flow.
+        const located = await lockActorSession(store, this.sessions, input, true);
         if ('reason' in located) throw new AccountRefusal(located);
         const record = await store.findFlowByReceiptHash(receiptHash);
         if (record === null) throw new AccountRefusal({ reason: 'provider-link-expired' });

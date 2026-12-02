@@ -1,5 +1,5 @@
 {
-  "id": "750577a7-4fe0-43fa-8151-db073c6f8a48",
+  "id": "4089428d-4ebb-4877-8174-ac76e1ee92cc",
   "prevId": "f5db2126-a210-4d7a-8a3c-020cf60ea342",
   "version": "7",
   "dialect": "postgresql",
@@ -1035,6 +1035,13 @@
           "primaryKey": false,
           "notNull": false
         },
+        "account_label_captured": {
+          "name": "account_label_captured",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "expires_at": {
           "name": "expires_at",
           "type": "timestamp with time zone",
@@ -1136,6 +1143,10 @@
         "federated_sign_in_flows_account_label_check": {
           "name": "federated_sign_in_flows_account_label_check",
           "value": "\"federated_sign_in_flows\".\"account_label\" is null or char_length(\"federated_sign_in_flows\".\"account_label\") between 1 and 254"
+        },
+        "federated_sign_in_flows_account_label_captured_check": {
+          "name": "federated_sign_in_flows_account_label_captured_check",
+          "value": "\"federated_sign_in_flows\".\"account_label\" is null or \"federated_sign_in_flows\".\"account_label_captured\""
         }
       },
       "isRLSEnabled": false

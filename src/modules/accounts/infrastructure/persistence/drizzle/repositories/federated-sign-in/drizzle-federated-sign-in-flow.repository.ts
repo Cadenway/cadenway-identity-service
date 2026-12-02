@@ -13,8 +13,11 @@ interface StoredFlow {
   /** The version its next save must match. */
   readonly version: number;
 
-  /** The label of a verified social sign-in callback, or `null`. */
-  readonly accountLabel: string | null;
+  /**
+   * The label a social sign-in callback of this release captured (`null`: the provider gave none),
+   * or `undefined` when none was captured, as on a receipt of the previous release.
+   */
+  readonly accountLabel: string | null | undefined;
   // #endregion
 }
 
@@ -66,6 +69,25 @@ export class DrizzleFederatedSignInFlowRepository {
   }
 
   /**
+   * Locks a flow of intent `link` selected by its receipt digest. A sign-in flow is never selected,
+   * so the link finish takes no lock a sign-in finish could wait on.
+   */
+  public async findLinkByReceiptHash(receiptHash: string): Promise<StoredFlow | null> {
+    const rows = await this.scope.db
+      .select()
+      .from(federatedSignInFlows)
+      .where(
+        and(
+          eq(federatedSignInFlows.receiptHash, receiptHash),
+          sql`jsonb_exists(${federatedSignInFlows.state}, 'link')`,
+        ),
+      )
+      .limit(1)
+      .for('update');
+    return this.restore(rows[0]);
+  }
+
+  /**
    * Advances one phase with compare-and-swap, leaving competing attempts unable to overwrite it.
    * A given `accountLabel` is written beside the state, never in it: the previous release restores
    * and compares the state whole.
@@ -86,12 +108,8 @@ export class DrizzleFederatedSignInFlowRepository {
       .set({
         state,
         receiptHash,
-        expiresAt: new Date(
-          phase.kind === 'complete'
-            ? Math.max(state.expiresAtMs, phase.continuation.expiresAtMs)
-            : state.expiresAtMs,
-        ),
-        ...(accountLabel === undefined ? {} : { accountLabel }),
+        expiresAt: new Date(flow.retainUntilMs),
+        ...(accountLabel === undefined ? {} : { accountLabel, accountLabelCaptured: true }),
         version: sql`${federatedSignInFlows.version} + 1`,
         updatedAt: sql`now()`,
       })
@@ -131,7 +149,11 @@ export class DrizzleFederatedSignInFlowRepository {
     ) {
       throw new Error('Stored federated flow indexes do not match its state.');
     }
-    return { flow, version: row.version, accountLabel: row.accountLabel };
+    return {
+      flow,
+      version: row.version,
+      accountLabel: row.accountLabelCaptured ? row.accountLabel : undefined,
+    };
   }
   // #endregion
 }

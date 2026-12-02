@@ -50,29 +50,46 @@ export class UnlinkSignInProvider {
 
   // #region Methods
   /**
-   * Removes the link.
+   * Removes the link. When only SAML links could remain, each of their organizations is tried in
+   * turn: its membership is read from organization-service outside any transaction, then every
+   * check runs again under the locks, the SAML link counting only when the local active membership
+   * is the confirmed one. The first that holds removes the link.
    *
    * @throws {AccountRefusal} `user.not-found`, `session.not-found`, `sign-in-provider.not-found`,
    * `auth.reauthentication-required` or `auth.last-sign-in-method`.
-   * @throws {MembershipUnverifiable} When organization-service cannot confirm a needed membership.
+   * @throws {MembershipUnverifiable} When no organization held and one could not be read.
    */
   public async execute(input: UnlinkSignInProviderInput): Promise<void> {
-    const first = await this.unitOfWork.run((store) => this.attempt(store, input, new Map()));
+    const first = await this.unitOfWork.run((store) => this.attempt(store, input, null));
     if (first.kind === 'removed') return;
-    const confirmed = await this.confirmMemberships(input, first.organizationIds);
-    const second = await this.unitOfWork.run((store) => this.attempt(store, input, confirmed));
-    if (second.kind !== 'removed') {
-      throw new AccountRefusal({ reason: 'last-sign-in-method', provider: input.provider });
+    let unresolved = false;
+    for (const organizationId of first.organizationIds) {
+      const memberId = await this.liveMemberId(organizationId, input.userId);
+      if (memberId === undefined) {
+        unresolved = true;
+        continue;
+      }
+      if (memberId === null) continue;
+      const confirmed = { organizationId, memberId };
+      const next = await this.unitOfWork.run((store) => this.attempt(store, input, confirmed));
+      if (next.kind === 'removed') return;
     }
+    if (unresolved) throw new MembershipUnverifiable();
+    throw new AccountRefusal({ reason: 'last-sign-in-method', provider: input.provider });
   }
 
-  /** Runs every check under the lock of the account and removes the link when a method remains. */
+  /**
+   * Runs every check under the locks of the account and the session and removes the link when a
+   * method remains; a SAML link counts only for the `confirmed` membership, and only when the
+   * locked local active membership of its organization is that member.
+   */
   private async attempt(
     store: SignInProviderStore,
     input: UnlinkSignInProviderInput,
-    confirmed: ReadonlyMap<string, string>,
+    confirmed: { readonly organizationId: string; readonly memberId: string } | null,
   ): Promise<Attempt> {
-    const located = await lockActorSession(store, this.sessions, input);
+    // Lock order: the account, then the session (as a revocation locks it), then the links.
+    const located = await lockActorSession(store, this.sessions, input, true);
     if ('reason' in located) throw new AccountRefusal(located);
     const userId = located.user.id;
     const links = await store.socialLinks(userId);
@@ -91,10 +108,15 @@ export class UnlinkSignInProvider {
         enabledSocialLinks: links.filter(
           (other) => other.id !== link.id && isConfiguredSocialLink(this.providers, other.identity),
         ).length,
-        confirmedSamlLinks: await this.countConfirmed(store, userId, organizationIds, confirmed),
+        confirmedSamlLinks:
+          confirmed !== null &&
+          organizationIds.includes(confirmed.organizationId) &&
+          (await store.activeMembershipId(userId, confirmed.organizationId)) === confirmed.memberId
+            ? 1
+            : 0,
       };
       if (!keepsSignInMethod(remaining)) {
-        if (organizationIds.length === 0 || confirmed.size > 0) {
+        if (organizationIds.length === 0) {
           throw new AccountRefusal({ reason: 'last-sign-in-method', provider: input.provider });
         }
         return { kind: 'verify', organizationIds };
@@ -105,55 +127,20 @@ export class UnlinkSignInProvider {
   }
 
   /**
-   * Counts the SAML organizations whose membership organization-service confirmed and whose local
-   * active membership, locked in this transaction, is that same membership: the match the SAML
-   * callback and the federated finish require. A membership removed or replaced since the live check
-   * does not count.
+   * Reads, outside any transaction, the member organization-service holds for the account in the
+   * organization: its id, `null` for a confirmed absence, `undefined` when it cannot be read.
    */
-  private async countConfirmed(
-    store: SignInProviderStore,
+  private async liveMemberId(
+    organizationId: string,
     userId: string,
-    organizationIds: readonly string[],
-    confirmed: ReadonlyMap<string, string>,
-  ): Promise<number> {
-    let count = 0;
-    for (const organizationId of organizationIds) {
-      const memberId = confirmed.get(organizationId);
-      if (
-        memberId !== undefined &&
-        (await store.activeMembershipId(userId, organizationId)) === memberId
-      ) {
-        count += 1;
-      }
+  ): Promise<string | null | undefined> {
+    if (this.memberships === null) return undefined;
+    try {
+      const membership = await this.memberships.find(organizationId, userId);
+      return membership?.organizationId === organizationId ? membership.memberId : null;
+    } catch {
+      return undefined;
     }
-    return count;
-  }
-
-  /**
-   * Asks organization-service, outside any transaction, which of these organizations still count
-   * the account as an active member, stopping at the first that does, and keeps the membership it
-   * names. A failure to read any of them, with none confirmed, fails closed.
-   *
-   * @throws {MembershipUnverifiable} When no membership is confirmed and one could not be read.
-   */
-  private async confirmMemberships(
-    input: UnlinkSignInProviderInput,
-    organizationIds: readonly string[],
-  ): Promise<ReadonlyMap<string, string>> {
-    let unverifiable = this.memberships === null;
-    for (const organizationId of organizationIds) {
-      if (this.memberships === null) break;
-      try {
-        const membership = await this.memberships.find(organizationId, input.userId);
-        if (membership?.organizationId === organizationId) {
-          return new Map([[organizationId, membership.memberId]]);
-        }
-      } catch {
-        unverifiable = true;
-      }
-    }
-    if (unverifiable) throw new MembershipUnverifiable();
-    throw new AccountRefusal({ reason: 'last-sign-in-method', provider: input.provider });
   }
 
   /** Revokes the link, moves the account to its next version and appends the event. */

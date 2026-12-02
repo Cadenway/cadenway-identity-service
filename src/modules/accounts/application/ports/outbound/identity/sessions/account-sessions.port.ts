@@ -20,9 +20,11 @@ export interface AccountSessions {
    *
    * @param {string} userId - The person, the actor.
    * @param {string} sessionId - The session of the request.
+   * @param {boolean} [lock] - Locks the session row until the transaction ends, after the account,
+   * so a revocation that committed first is seen and a later one waits for the write.
    * @returns {Promise<SessionAuthentication>} `recent`, `stale` or `not-found`.
    */
-  check(userId: string, sessionId: string): Promise<SessionAuthentication>;
+  check(userId: string, sessionId: string, lock?: boolean): Promise<SessionAuthentication>;
 
   /**
    * Method authenticate

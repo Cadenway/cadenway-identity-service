@@ -124,11 +124,11 @@ function fixture(saml = false, intent: 'sign-in' | 'link' = 'sign-in') {
 }
 
 describe('FinishFederatedSignIn', () => {
-  it('consumes a receipt once and does not record password authentication', async () => {
+  it('consumes a receipt once and records the verified sign-in as recent first-factor authentication', async () => {
     const f = fixture();
     await expect(f.finish.execute(f.input)).resolves.toMatchObject({ kind: 'signed-in' });
     expect(f.sessions.opened).toHaveLength(1);
-    expect(f.sessions.opened[0]?.request.authentication).toBeNull();
+    expect(f.sessions.opened[0]?.request.authentication).toBe('password');
     expect(f.sessions.opened[0]?.request.persistent).toBe(true);
     await expect(f.finish.execute(f.input)).rejects.toBeInstanceOf(FederatedFinishRefusal);
     expect(f.recordLinkUse).toHaveBeenCalledExactlyOnceWith('link', '@cmartin', f.clock.now());

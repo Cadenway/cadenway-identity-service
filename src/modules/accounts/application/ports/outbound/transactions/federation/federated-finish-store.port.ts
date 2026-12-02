@@ -9,12 +9,12 @@ export interface FederatedFinishStore extends AccountsStore {
   // #region Methods
   /**
    * Locks the flow selected by its continuation digest, with the display label its social callback
-   * captured (`null` for none, or a receipt of the previous release).
+   * captured (`null`: the provider gave none; `undefined`: none captured, a previous receipt).
    */
   findByReceiptHash(hash: string): Promise<{
     readonly flow: FederatedSignInFlow;
     readonly version: number;
-    readonly accountLabel: string | null;
+    readonly accountLabel: string | null | undefined;
   } | null>;
 
   /** Saves the receipt transition in the current transaction. */
@@ -31,8 +31,8 @@ export interface FederatedFinishStore extends AccountsStore {
 
   /**
    * Records a sign-in through an active social link that opened a session or a challenge: its
-   * `lastUsedAt`, and its display label when the callback captured one.
+   * `lastUsedAt`, and its display label as the callback captured it (`undefined`: kept).
    */
-  recordLinkUse(linkId: string, accountLabel: string | null, now: Date): Promise<void>;
+  recordLinkUse(linkId: string, accountLabel: string | null | undefined, now: Date): Promise<void>;
   // #endregion
 }

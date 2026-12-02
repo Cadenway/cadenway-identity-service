@@ -148,7 +148,11 @@ export class InMemorySignInProviders implements SignInProviderUnitOfWork {
       findFlowByReceiptHash: (hash) => {
         const entry = draft.flows.find(({ flow }) => {
           const { phase } = flow.snapshot;
-          return phase.kind === 'complete' && phase.continuation.receiptHash === hash;
+          return (
+            flow.intent === 'link' &&
+            phase.kind === 'complete' &&
+            phase.continuation.receiptHash === hash
+          );
         });
         return Promise.resolve(entry === undefined ? null : { ...entry });
       },

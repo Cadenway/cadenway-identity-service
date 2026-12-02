@@ -292,15 +292,19 @@ export class DrizzleFederatedAccountLinkRepository {
   }
 
   /**
-   * Records a sign-in through an active social link, refreshing its label when the callback
-   * captured one (`null`: none captured, the label stays).
+   * Records a sign-in through an active social link and sets its label as the callback captured it,
+   * `null` included; `undefined` (a receipt of the previous release) keeps the stored label.
    */
-  public async recordUse(id: string, accountLabel: string | null, now: Date): Promise<void> {
+  public async recordUse(
+    id: string,
+    accountLabel: string | null | undefined,
+    now: Date,
+  ): Promise<void> {
     await this.scope.db
       .update(federatedAccountLinks)
       .set({
         lastUsedAt: now,
-        ...(accountLabel === null ? {} : { accountLabel }),
+        ...(accountLabel === undefined ? {} : { accountLabel }),
         updatedAt: sql`now()`,
       })
       .where(

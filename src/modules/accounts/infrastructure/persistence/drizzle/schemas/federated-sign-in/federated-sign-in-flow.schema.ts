@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import {
+  boolean,
   check,
   index,
   integer,
@@ -25,10 +26,12 @@ export const federatedSignInFlows = pgTable(
     state: jsonb('state').$type<FederatedSignInFlowState>().notNull(),
     /**
      * Display label of the provider account from a verified social sign-in callback, which the
-     * finish writes on the link. Kept out of `state`, which the previous release restores and
-     * compares whole.
+     * finish writes on the link (`null`: the provider gave none). Kept out of `state`, which the
+     * previous release restores and compares whole.
      */
     accountLabel: text('account_label'),
+    /** Whether a callback of this release captured the label; `false` on a previous receipt. */
+    accountLabelCaptured: boolean('account_label_captured').notNull().default(false),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     version: integer('version').notNull().default(1),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -47,6 +50,10 @@ export const federatedSignInFlows = pgTable(
     check(
       'federated_sign_in_flows_account_label_check',
       sql`${table.accountLabel} is null or char_length(${table.accountLabel}) between 1 and 254`,
+    ),
+    check(
+      'federated_sign_in_flows_account_label_captured_check',
+      sql`${table.accountLabel} is null or ${table.accountLabelCaptured}`,
     ),
   ],
 );

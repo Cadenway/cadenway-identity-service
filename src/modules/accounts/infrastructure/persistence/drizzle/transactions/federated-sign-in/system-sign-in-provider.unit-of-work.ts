@@ -58,7 +58,7 @@ export class SystemSignInProviderUnitOfWork implements SignInProviderUnitOfWork 
                 return id;
               },
               insertFlow: (flow) => flows.insert(flow),
-              findFlowByReceiptHash: (hash) => flows.findByReceiptHash(hash),
+              findFlowByReceiptHash: (hash) => flows.findLinkByReceiptHash(hash),
               saveFlow: (flow, version) => flows.save(flow, version),
               socialLinks: (userId) => links.listActiveSocial(userId),
               samlLinks: (userId) => links.listActiveSaml(userId),

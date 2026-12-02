@@ -195,7 +195,7 @@ describe('identity-service sign-in providers', () => {
    * @returns The response.
    */
   async function call(
-    method: 'get' | 'post',
+    method: 'get' | 'post' | 'delete',
     path: string,
     claims: InternalTokenClaims,
     body?: object,
@@ -620,32 +620,78 @@ describe('identity-service sign-in providers', () => {
     expect(wrongFinish.body).toMatchObject({ code: 'auth.federated-sign-in-refused' });
     expect((await finishLink(theo, receipt)).status).toBe(201);
 
+    /** Signs in through GitHub and returns the session it opened. */
+    const socialSignIn = async (): Promise<{ id: string }> => {
+      const start = await call('post', '/internal/v1/auth/sign-in/federated/start', anonymous, {
+        provider: 'github',
+      });
+      expect(start.status).toBe(200);
+      const signInCallback = await callback(
+        start.body as { authorizationUrl: string; browserBinding: string },
+      );
+      expect(signInCallback.status).toBe(200);
+      const signInReceipt = CompleteOAuthSignInInternalResponse.parse(signInCallback.body);
+      expect(signInCallback.body).not.toHaveProperty('intent');
+      secrets.push(signInReceipt.receipt);
+      const session = await call('post', '/internal/v1/auth/sign-in/federated/finish', anonymous, {
+        receipt: signInReceipt.receipt,
+        client,
+      });
+      expect(session.status).toBe(200);
+      const issued = FinishFederatedSignInInternalResponse.parse(session.body);
+      secrets.push(issued.token);
+      expect(issued.user.id).toBe(theo.userId);
+      return issued.session;
+    };
+    const listed = async () =>
+      ListLinkedSignInProvidersInternalResponse.parse(
+        (
+          await call(
+            'get',
+            `/internal/v1/users/${theo.userId}/sign-in-providers`,
+            user(theo.userId),
+          )
+        ).body,
+      ).items;
+
     githubUser = { id: 734003, login: 'theo-renamed' };
-    const start = await call('post', '/internal/v1/auth/sign-in/federated/start', anonymous, {
-      provider: 'github',
-    });
-    expect(start.status).toBe(200);
-    const signInCallback = await callback(
-      start.body as { authorizationUrl: string; browserBinding: string },
+    await socialSignIn();
+    expect(await listed()).toMatchObject([{ accountLabel: '@theo-renamed' }]);
+    expect((await listed())[0]?.lastUsedAt).not.toBeNull();
+
+    // A verified response without a usable login clears the label.
+    githubUser = { id: 734003, login: '-not-a-login-' };
+    const socialSession = await socialSignIn();
+    expect(await listed()).toMatchObject([{ accountLabel: null }]);
+
+    // The social sign-in that opened the session counts as its recent authentication.
+    const removed = await unlink({ ...theo, sessionId: socialSession.id });
+    expect(removed.status).toBe(204);
+  });
+
+  it('commits no link once the session that started it is revoked', async () => {
+    githubUser = { id: 734006, login: 'nina' };
+    const nina = await signedIn('Nina');
+    const receipt = await linkReceipt(nina);
+    const revoked = await call(
+      'delete',
+      `/internal/v1/sessions/${nina.sessionId}`,
+      user(nina.userId),
     );
-    expect(signInCallback.status).toBe(200);
-    const signInReceipt = CompleteOAuthSignInInternalResponse.parse(signInCallback.body);
-    expect(signInCallback.body).not.toHaveProperty('intent');
-    secrets.push(signInReceipt.receipt);
-    const session = await call('post', '/internal/v1/auth/sign-in/federated/finish', anonymous, {
-      receipt: signInReceipt.receipt,
-      client,
-    });
-    expect(session.status).toBe(200);
-    const issued = FinishFederatedSignInInternalResponse.parse(session.body);
-    secrets.push(issued.token);
-    expect(issued.user.id).toBe(theo.userId);
-    const listed = ListLinkedSignInProvidersInternalResponse.parse(
-      (await call('get', `/internal/v1/users/${theo.userId}/sign-in-providers`, user(theo.userId)))
-        .body,
-    );
-    expect(listed.items).toMatchObject([{ accountLabel: '@theo-renamed' }]);
-    expect(listed.items[0]?.lastUsedAt).not.toBeNull();
+    expect(revoked.status).toBe(204);
+    const finished = await finishLink(nina, receipt);
+    expect(finished.status).toBe(404);
+    expect(finished.body).toMatchObject({ code: 'session.not-found' });
+    expect(
+      await systemQuery(`select 1 from federated_account_links where subject = '734006'`),
+    ).toEqual([]);
+    expect(
+      await systemQuery(
+        `select state->'phase'->'continuation'->>'redeemedAtMs' as redeemed
+           from federated_sign_in_flows where state->'link'->>'userId' = $1`,
+        [nina.userId],
+      ),
+    ).toEqual([{ redeemed: null }]);
   });
 
   it('refuses to remove the last sign-in method and removes a link that another method backs', async () => {

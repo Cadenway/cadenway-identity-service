@@ -167,6 +167,16 @@ describe('federated sign-in persistence', () => {
       expect(await repository.listActiveSocial(anotherUserId)).toMatchObject([
         { accountLabel: '@ines', lastUsedAt: checkedAt },
       ]);
+      // A receipt of the previous release captured no label: the stored one stays.
+      await repository.recordUse(relinked.id, undefined, checkedAt);
+      expect(await repository.listActiveSocial(anotherUserId)).toMatchObject([
+        { accountLabel: '@ines' },
+      ]);
+      // A callback that captured no label clears it.
+      await repository.recordUse(relinked.id, null, checkedAt);
+      expect(await repository.listActiveSocial(anotherUserId)).toMatchObject([
+        { accountLabel: null },
+      ]);
     });
 
     // One active link per account and provider, whatever the identity.
@@ -351,8 +361,12 @@ describe('federated sign-in persistence', () => {
     await complete(false);
     await runner.run(async (scope) => {
       const flows = new DrizzleFederatedSignInFlowRepository(scope);
+      // The link finish never selects, so never locks, a sign-in receipt.
+      expect(await flows.findLinkByReceiptHash(receiptHash)).toBeNull();
       const stored = await flows.findByReceiptHash(receiptHash);
       if (stored === null) throw new Error('Missing receipt.');
+      // Written by a callback of the previous release: no label captured.
+      expect(stored.accountLabel).toBeUndefined();
       const result = stored.flow.redeem(
         receiptHash,
         {

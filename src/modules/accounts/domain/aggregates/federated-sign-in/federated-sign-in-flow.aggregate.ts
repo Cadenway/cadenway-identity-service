@@ -11,6 +11,8 @@ import type { VerifiedFederatedIdentity } from '../../value-objects/federated-si
 
 const flowLifetimeMs = 10 * 60_000;
 const receiptLifetimeMs = 2 * 60_000;
+// A link flow claimed just before its deadline still records its outcome on a receipt within this.
+const linkCompletionWindowMs = 2 * 60_000;
 const sha256Hex = /^[\da-f]{64}$/u;
 const supportedProviders: readonly FederatedConnection['provider'][] = [
   'google',
@@ -134,6 +136,21 @@ function isStoredLabel(value: unknown): boolean {
 
 function isLinkContinuation(continuation: Continuation): continuation is LinkContinuation {
   return 'outcome' in continuation;
+}
+
+/**
+ * The end of the receipt issuance of a claimed flow: its deadline, or for a flow of intent `link`,
+ * at least two minutes after the claim, so a callback that claimed it just before the deadline still
+ * issues the receipt its link finish reports (`completeOAuthSignInInternal`).
+ */
+function completionDeadline(
+  link: FederatedLinkBinding | undefined,
+  expiresAtMs: number,
+  claimedAtMs: number,
+): number {
+  return link === undefined
+    ? expiresAtMs
+    : Math.max(expiresAtMs, claimedAtMs + linkCompletionWindowMs);
 }
 
 function timeWithin(value: number, start: number, end: number): boolean {
@@ -265,6 +282,18 @@ export class FederatedSignInFlow {
   public get intent(): 'sign-in' | 'link' {
     return this.state.link === undefined ? 'sign-in' : 'link';
   }
+
+  /**
+   * Until when the flow must be kept, in milliseconds since the epoch, for the expiry cleanup: its
+   * deadline while open, the end of its receipt issuance once claimed, then the later of its deadline
+   * and the end of its receipt.
+   */
+  public get retainUntilMs(): number {
+    const { phase, expiresAtMs, link } = this.state;
+    if (phase.kind === 'open') return expiresAtMs;
+    if (phase.kind === 'claimed') return completionDeadline(link, expiresAtMs, phase.claimedAtMs);
+    return Math.max(expiresAtMs, phase.continuation.expiresAtMs);
+  }
   // #endregion
 
   // #region Constructor
@@ -325,7 +354,11 @@ export class FederatedSignInFlow {
         receipt.receiptHash === stateHash ||
         receipt.receiptHash === browserBindingHash ||
         !isValidContinuation(connection, link, receipt) ||
-        !timeWithin(receipt.issuedAtMs, phase.claimedAtMs, expiresAtMs) ||
+        !timeWithin(
+          receipt.issuedAtMs,
+          phase.claimedAtMs,
+          completionDeadline(link, expiresAtMs, phase.claimedAtMs),
+        ) ||
         !validLifetime(receipt.issuedAtMs, receipt.expiresAtMs, receiptLifetimeMs) ||
         (receipt.redeemedAtMs !== null &&
           !timeWithin(receipt.redeemedAtMs, receipt.issuedAtMs, receipt.expiresAtMs))
@@ -427,7 +460,11 @@ export class FederatedSignInFlow {
     if (
       link === undefined ||
       phase.kind !== 'claimed' ||
-      !timeWithin(issuedAtMs, phase.claimedAtMs, expiresAtMs) ||
+      !timeWithin(
+        issuedAtMs,
+        phase.claimedAtMs,
+        completionDeadline(link, expiresAtMs, phase.claimedAtMs),
+      ) ||
       (response.kind === 'verified' && !isSameConnection(connection, response.proof.connection))
     ) {
       throw new FederatedSignInRefusedError();
