@@ -113,5 +113,11 @@ export interface ApiTokenRepository {
    * @returns {Promise<void>} Resolves once deleted.
    */
   eraseOfUser(userId: string): Promise<void>;
+
+  /**
+   * Deletes at most `limit` tokens of an organization deleted for good, in its tenant
+   * transaction, and returns how many it deleted.
+   */
+  eraseBatchOfOrganization(organizationId: string, limit: number): Promise<number>;
   // #endregion
 }

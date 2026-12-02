@@ -17,7 +17,9 @@ import type { IntrospectApiTokenOutput } from './introspect-api-token.output.js'
  * gateway calls it on every request with a bearer token and never caches the answer. A token is
  * active when it is known by the hash of its secret, neither revoked nor expired, and its user is
  * still a member of its organization; a malformed, unknown, expired, out-of-scope or revoked token
- * answers `active: false`. When Organization is configured, membership is verified outside the
+ * answers `active: false`, and so does a token whose stored `apiTokenGeneration` is lower than
+ * the one of the current membership proof (a deletion of its organization was cancelled since its
+ * creation was authorized). When Organization is configured, membership is verified outside the
  * transaction and the token is checked again before use. A rollout without that authority reads
  * the projection in one system transaction. An active answer records the use at most once a
  * minute, without a lock. While the policy of its organization requires two-step verification
@@ -170,7 +172,11 @@ export class IntrospectApiToken {
     });
   }
 
-  /** Applies the account's authentication policy before using an active token. */
+  /**
+   * Refuses a token whose stored generation is lower than the `apiTokenGeneration` of the
+   * current proof, then applies the account's authentication policy before using it. A
+   * membership of the local copy carries no generation: only the proof fences the tokens.
+   */
   private async answer(
     tokens: ApiTokenRepository,
     token: ApiToken,
@@ -179,6 +185,12 @@ export class IntrospectApiToken {
   ): Promise<IntrospectApiTokenOutput> {
     const { organizationId, userId, scopes, expiresAt } = token.snapshot;
     if (membership?.organizationId !== organizationId) {
+      return { active: false };
+    }
+    if (
+      membership.apiTokenGeneration !== null &&
+      !token.isAcceptedAtGeneration(membership.apiTokenGeneration)
+    ) {
       return { active: false };
     }
     const withheld = await this.access.isWithheld(organizationId, userId, membership.role);

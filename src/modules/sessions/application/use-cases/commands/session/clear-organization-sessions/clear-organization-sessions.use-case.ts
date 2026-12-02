@@ -1,0 +1,46 @@
+import type { SessionsStore } from '../../../../models/session/sessions-store.model.js';
+import type { Clock } from '../../../../ports/outbound/time/session/clock.port.js';
+import type { SessionsUnitOfWork } from '../../../../ports/outbound/transactions/session/sessions-unit-of-work.port.js';
+import type { ClearOrganizationSessionsInput } from './clear-organization-sessions.input.js';
+
+/**
+ * Clears one batch of the sessions whose current organization is one whose deletion was
+ * scheduled, the housekeeping identity-service owes `organization.deletion-scheduled.v1`
+ * ("Session contexts (housekeeping)" of `openapi/internal/identity-service.yaml`): each session
+ * neither revoked nor expired leaves the organization with its next version and appends
+ * `session.organization-changed.v1`, so that realtime-gateway evicts its sockets. The access was
+ * already cut by organization-service's membership proof; nothing is ever restored, and the last
+ * choice of each account stays as it is. Runs in one system transaction: the sessions belong to
+ * accounts and only name the organization, and their events carry no organization. Idempotent: a
+ * batch that finds no such session changes nothing. Resolves with the count cleared; the caller
+ * repeats it until a batch clears fewer than `limit`.
+ */
+export class ClearOrganizationSessions {
+  // #region Constructor
+  /** Binds the system transaction and the clock. */
+  public constructor(
+    private readonly unitOfWork: SessionsUnitOfWork,
+    private readonly clock: Clock,
+  ) {}
+  // #endregion
+
+  // #region Methods
+  /** Clears at most `limit` sessions and returns how many it cleared. */
+  public execute(input: ClearOrganizationSessionsInput): Promise<number> {
+    const now: Date = this.clock.now();
+    return this.unitOfWork.run(async (store: SessionsStore): Promise<number> => {
+      const acting = await store.sessions.lockUnendedActingOn(
+        input.organizationId,
+        now,
+        input.limit,
+      );
+      for (const session of acting) {
+        const cleared = session.leaveOrganization();
+        await store.sessions.chooseOrganization(cleared);
+        await store.events.sessionOrganizationChanged(cleared);
+      }
+      return acting.length;
+    });
+  }
+  // #endregion
+}

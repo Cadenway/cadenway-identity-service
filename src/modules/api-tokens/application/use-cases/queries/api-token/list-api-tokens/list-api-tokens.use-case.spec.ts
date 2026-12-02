@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import {
   FakeApiTokenSecrets,
+  FakeMembershipProofs,
   FakeRecentAuthentications,
   FixedClock,
   InMemoryApiTokens,
@@ -57,6 +58,7 @@ describe('ListApiTokens', () => {
       new FakeApiTokenSecrets(),
       new FakeRecentAuthentications('recent'),
       clock,
+      new FakeMembershipProofs(),
     );
     list = new ListApiTokens(store, clock);
   });

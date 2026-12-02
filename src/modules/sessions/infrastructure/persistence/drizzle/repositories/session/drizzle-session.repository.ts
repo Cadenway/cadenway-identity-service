@@ -335,6 +335,28 @@ export class DrizzleSessionRepository implements SessionRepository {
     return rows.map(toSession);
   }
 
+  /** Locks a bounded batch of the unended sessions acting on an organization, by its index. */
+  public async lockUnendedActingOn(
+    organizationId: string,
+    now: Date,
+    limit: number,
+  ): Promise<Session[]> {
+    const rows: SessionRow[] = await this.db
+      .select(SESSION_COLUMNS)
+      .from(sessions)
+      .where(
+        and(
+          eq(sessions.organizationId, organizationId),
+          isNull(sessions.revokedAt),
+          gt(sessions.expiresAt, now),
+        ),
+      )
+      .orderBy(sessions.id)
+      .limit(limit)
+      .for('update');
+    return rows.map(toSession);
+  }
+
   /**
    * Method countOpen
    *

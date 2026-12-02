@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { ApiTokenNotFound } from '../../../../models/api-token/api-token-not-found.model.js';
 import {
   FakeApiTokenSecrets,
+  FakeMembershipProofs,
   FakeRecentAuthentications,
   FixedClock,
   InMemoryApiTokens,
@@ -31,6 +32,7 @@ describe('RevokeApiToken', () => {
       new FakeApiTokenSecrets(),
       new FakeRecentAuthentications('recent'),
       clock,
+      new FakeMembershipProofs(),
     ).execute({
       actorUserId: CAMILLE_ID,
       organizationId: ATELIER_NORD,

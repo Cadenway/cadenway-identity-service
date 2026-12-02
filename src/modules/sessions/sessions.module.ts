@@ -37,6 +37,8 @@ import { checkOrganizationSessionAuthenticationProvider } from './composition/pr
 import { checkSessionAuthenticationProvider } from './composition/providers/use-cases/session/check-session-authentication.provider.js';
 import { countOpenSessionsProvider } from './composition/providers/use-cases/session/count-open-sessions.provider.js';
 import { endRecentAuthenticationProvider } from './composition/providers/use-cases/session/end-recent-authentication.provider.js';
+import { clearOrganizationSessionsProvider } from './composition/providers/use-cases/session/clear-organization-sessions.provider.js';
+import { eraseOrganizationSessionDataProvider } from './composition/providers/use-cases/session/erase-organization-session-data.provider.js';
 import { eraseUserSessionsProvider } from './composition/providers/use-cases/session/erase-user-sessions.provider.js';
 import { getRecentAuthenticationProvider } from './composition/providers/use-cases/session/get-recent-authentication.provider.js';
 import { introspectTokenProvider } from './composition/providers/use-cases/session/introspect-token.provider.js';
@@ -54,6 +56,8 @@ import { CheckOrganizationSessionAuthentication } from './public/session/check-o
 import { CheckSessionAuthentication } from './public/session/check-session-authentication.js';
 import { CountOpenSessions } from './public/session/count-open-sessions.js';
 import { EndRecentAuthentication } from './public/session/end-recent-authentication.js';
+import { ClearOrganizationSessions } from './public/session/clear-organization-sessions.js';
+import { EraseOrganizationSessionData } from './public/session/erase-organization-session-data.js';
 import { EraseUserSessions } from './public/session/erase-user-sessions.js';
 import { OpenSession } from './public/session/open-session.js';
 import { RevokeUserSessions } from './public/session/revoke-user-sessions.js';
@@ -102,6 +106,8 @@ import { RevokeUserSessions } from './public/session/revoke-user-sessions.js';
     revokeUserSessionsProvider,
     countOpenSessionsProvider,
     eraseUserSessionsProvider,
+    clearOrganizationSessionsProvider,
+    eraseOrganizationSessionDataProvider,
     organizationMembersProvider,
     recordTwoStepVerificationProvider,
     trustDeviceProvider,
@@ -127,6 +133,8 @@ import { RevokeUserSessions } from './public/session/revoke-user-sessions.js';
     RevokeUserSessions,
     CountOpenSessions,
     EraseUserSessions,
+    ClearOrganizationSessions,
+    EraseOrganizationSessionData,
     RecordTwoStepVerification,
     TrustDevice,
     CheckTrustedDevice,

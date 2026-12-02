@@ -26,30 +26,37 @@ the sessions.
 
 ## Public entry points
 
-| Entry point                                       | Consumers                      |
-| ------------------------------------------------- | ------------------------------ |
-| `memberships.module`                              | sessions, api-tokens, accounts |
-| `public/membership/find-active-membership`        | sessions, api-tokens           |
-| `public/membership/find-authoritative-membership` | accounts, sessions, api-tokens |
-| `public/membership/lock-active-membership`        | accounts, sessions             |
-| `public/membership/find-owned-organizations`      | accounts                       |
-| `public/membership/find-user-memberships`         | sessions                       |
-| `public/membership/find-organization-member`      | sessions                       |
-| `public/membership/list-organization-members`     | sessions                       |
+| Entry point                                        | Consumers                                              |
+| -------------------------------------------------- | ------------------------------------------------------ |
+| `memberships.module`                               | sessions, api-tokens, accounts, organization-deletions |
+| `public/membership/find-active-membership`         | sessions, api-tokens                                   |
+| `public/membership/find-authoritative-membership`  | accounts, sessions, api-tokens                         |
+| `public/membership/lock-active-membership`         | accounts, sessions                                     |
+| `public/membership/find-owned-organizations`       | accounts                                               |
+| `public/membership/find-user-memberships`          | sessions                                               |
+| `public/membership/find-organization-member`       | sessions                                               |
+| `public/membership/list-organization-members`      | sessions                                               |
+| `public/membership/record-deleted-organization`    | organization-deletions                                 |
+| `public/membership/erase-organization-memberships` | organization-deletions                                 |
 
 `MembershipsModule` exports the `FindActiveMembership`, `LockActiveMembership`, `FindOwnedOrganizations`,
-`FindUserMemberships`, `FindOrganizationMember` and `ListOrganizationMembers` providers, each with
+`FindUserMemberships`, `FindOrganizationMember`, `ListOrganizationMembers`,
+`RecordDeletedOrganization` and `EraseOrganizationMemberships` providers, each with
 its input and output types. `FindActiveMembership`, `FindOwnedOrganizations` and
 `FindUserMemberships` and `LockActiveMembership` run in the system transaction of their caller and join it; they must not be
 called from a tenant transaction (the kit refuses to open a system transaction inside a tenant one).
 `FindOrganizationMember` and `ListOrganizationMembers` run in the tenant transaction of their
-caller, the routes of the authentication policy, and join it.
+caller, the routes of the authentication policy, and join it. `RecordDeletedOrganization` and
+`EraseOrganizationMemberships` run in the tenant transaction of the organization context of their
+caller, the organization-deletions module, and join it.
 
 `FindAuthoritativeMembership` proves the current membership against Organization for credential
 introspection, SAML sign-in, realtime redemption, organization choice and authentication policy
 writes. It runs outside the caller's transaction. When
 `ORGANIZATION_SERVICE_URL` and `IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK` are configured,
-the adapter calls `GET /internal/v1/search-membership` at the trusted origin. The Identity token
+the adapter calls `GET /internal/v1/search-membership` at the trusted origin. The proof carries
+`apiTokenGeneration`, `0` when organization-service sends none, which the api-tokens module stores
+with a new token and compares at each introspection. The Identity token
 names the verified account and organization with no delegated role or scopes. A confirmed
 `organization.not-found` means that the membership is absent. An unavailable or invalid response
 fails with `503 organization.unavailable`, as do proof-dependent decisions when both settings are
@@ -58,15 +65,20 @@ unavailable. Organization must first trust the Identity issuer for that operatio
 
 ## Owned tables
 
-| Table         | Key                                | Organization scoping                                     |
-| ------------- | ---------------------------------- | -------------------------------------------------------- |
-| `memberships` | `id`, the `memberId` of the events | `organization_id`, policy of the kit, enabled and forced |
+| Table                     | Key                                | Organization scoping                                     |
+| ------------------------- | ---------------------------------- | -------------------------------------------------------- |
+| `memberships`             | `id`, the `memberId` of the events | `organization_id`, policy of the kit, enabled and forced |
+| `organization_tombstones` | `organization_id`                  | `organization_id`, policy of the kit, enabled and forced |
 
 Created by `migrations/0003_organization_context_and_api_tokens.sql`, which forces its policy by
 hand. `id` is the id organization-service gave the membership, not one PostgreSQL generates: a
 projection keeps the id of its owner. `user_id` names an account of the accounts module without a
 foreign key. Index `(organization_id, user_id)`, and `(user_id)` for the organizations an account
 owns (migration 0004).
+
+`organization_tombstones` (migration 0014) holds one row per organization deleted for good, never
+removed, written by `RecordDeletedOrganization` in the tenant transaction that applies
+`organization.deleted.v1`; its policy is forced by hand.
 
 ## API
 
@@ -170,6 +182,12 @@ then, within 7 days of its outbox retention, organization-service publishes the 
   new `memberId`, hence a new row.
 - The role is the role of the highest version applied. Only `organization.ownership-transferred.v1`
   gives or takes the role `owner` after a membership begins.
+- A membership of an organization deleted for good is never written again: its tombstone drops
+  every later member event and transfer of ownership of the organization (`ApplyMembershipChange`
+  and `ApplyOwnershipTransfer` check it in the transaction of the event), and
+  `EraseOrganizationMemberships` deletes its memberships, removed ones included, by batches. Its
+  owner then no longer counts as an owner for the deletion of the account; until then a pending
+  deletion still counts.
 - A membership never moves: an event that names another organization or account than the stored
   copy is refused. In the tenant transaction of the event, row-level security hides the rows of any
   other organization: the insert of an id stored under another one inserts nothing, the row stays

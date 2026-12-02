@@ -32,6 +32,7 @@ export function toApiToken(row: ApiTokenRow): ApiToken {
     expiresAt: row.expiresAt,
     lastUsedAt: row.lastUsedAt,
     revokedAt: row.revokedAt,
+    apiTokenGeneration: row.apiTokenGeneration,
     version: row.version,
   });
 }

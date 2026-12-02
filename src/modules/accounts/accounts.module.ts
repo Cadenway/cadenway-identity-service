@@ -52,6 +52,7 @@ import { signUpProvider } from './composition/providers/use-cases/accounts/sign-
 import { updateUserProfileProvider } from './composition/providers/use-cases/accounts/update-user-profile.provider.js';
 import { verifySignUpProvider } from './composition/providers/use-cases/accounts/verify-sign-up.provider.js';
 import { federatedSignInProviders } from './composition/providers/use-cases/federated-sign-in/federated-sign-in.provider.js';
+import { eraseOrganizationSamlDataProvider } from './composition/providers/use-cases/federated-sign-in/erase-organization-saml-data.provider.js';
 import { finishFederatedSignInProvider } from './composition/providers/use-cases/federated-sign-in/finish-federated-sign-in.provider.js';
 import { purgeExpiredFederationProvider } from './composition/providers/use-cases/federated-sign-in/purge-expired-federation.provider.js';
 import { addSecurityKeyProvider } from './composition/providers/use-cases/two-step/add-security-key.provider.js';
@@ -72,6 +73,7 @@ import { NotificationRecipientController } from './presentation/http/controllers
 import { VerifiedEmailController } from './presentation/http/controllers/accounts/verified-email.controller.js';
 import { UsersController } from './presentation/http/controllers/accounts/users.controller.js';
 import { AuthController } from './presentation/http/controllers/authentication/auth.controller.js';
+import { EraseOrganizationSamlData } from './public/federated-sign-in/erase-organization-saml-data.js';
 import { FederatedSignInController } from './presentation/http/controllers/authentication/federated-sign-in.controller.js';
 import { ReauthenticationController } from './presentation/http/controllers/authentication/reauthentication.controller.js';
 import { SignInChallengeController } from './presentation/http/controllers/authentication/sign-in-challenge.controller.js';
@@ -96,7 +98,9 @@ import { TwoStepVerificationController } from './presentation/http/controllers/t
  * personal API tokens through those of `ApiTokensModule` (`AccountApiTokens`); the copy of the
  * memberships through `FindOwnedOrganizations` of `MembershipsModule` (`OwnedOrganizations`). Every
  * one of them joins the system transaction of the use case. The job producer, scheduler and worker
- * registry come from the global `JobsRuntimeModule` of `src/app.module.ts`.
+ * registry come from the global `JobsRuntimeModule` of `src/app.module.ts`. It exports
+ * `EraseOrganizationSamlData`, which the organization-deletions module calls at the final deletion of
+ * an organization.
  */
 @Module({
   imports: [SessionsModule, ApiTokensModule, MembershipsModule],
@@ -148,6 +152,7 @@ import { TwoStepVerificationController } from './presentation/http/controllers/t
     finishFederatedSignInProvider,
     purgeExpiredFederationProvider,
     federationExpirySweepHandlerProvider,
+    eraseOrganizationSamlDataProvider,
     requestSignInCodeProvider,
     signInWithCodeProvider,
     getUserProvider,
@@ -179,6 +184,7 @@ import { TwoStepVerificationController } from './presentation/http/controllers/t
     startAuthenticatorAppSetupProvider,
     startSecurityKeyRegistrationProvider,
   ],
+  exports: [EraseOrganizationSamlData],
 })
 export class AccountsModule implements NestModule {
   // #region Methods

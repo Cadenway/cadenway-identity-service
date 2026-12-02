@@ -14,6 +14,7 @@ const REQUEST: ApiTokenRequest = {
   scopes: ['tasks:read'],
   expiration: '30-days',
   prefix: 'cw_pat_Exam',
+  apiTokenGeneration: 0,
 };
 
 /**
@@ -39,8 +40,25 @@ describe('ApiToken', () => {
       expiresAt: new Date('2026-12-08T14:02:00Z'),
       lastUsedAt: null,
       revokedAt: null,
+      apiTokenGeneration: 0,
       version: 1,
     });
+  });
+
+  it('is accepted by a proof of its own generation or a lower one, refused by a higher one', () => {
+    const token: ApiToken = stored({ ...REQUEST, apiTokenGeneration: 1 });
+
+    expect(token.isAcceptedAtGeneration(0)).toBe(true);
+    expect(token.isAcceptedAtGeneration(1)).toBe(true);
+    expect(token.isAcceptedAtGeneration(2)).toBe(false);
+  });
+
+  it('refuses a generation that is not a non-negative integer', () => {
+    for (const apiTokenGeneration of [-1, 1.5, Number.NaN]) {
+      expect(() => ApiToken.create({ ...REQUEST, apiTokenGeneration }, CREATED_AT)).toThrow(
+        InvalidApiTokenError,
+      );
+    }
   });
 
   it('expires after 90 days, a calendar year, or never', () => {

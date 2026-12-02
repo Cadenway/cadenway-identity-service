@@ -12,5 +12,11 @@ export interface FindAuthoritativeMembershipOutput {
 
   /** The current role. */
   readonly role: 'owner' | 'admin' | 'member' | 'guest';
+
+  /**
+   * The `apiTokenGeneration` of the proof: the count of the cancellations of a deletion of the
+   * organization, `0` when the proof carries none.
+   */
+  readonly apiTokenGeneration: number;
   // #endregion
 }

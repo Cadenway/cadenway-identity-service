@@ -1,0 +1,57 @@
+-- Expand only. The new tables are empty. The column of "api_tokens" has a constant default, a
+-- metadata-only change, and its check is added NOT VALID, so the short table lock does not scan
+-- "api_tokens": every existing row holds the default 0 and PostgreSQL checks every written row. The
+-- two indexes on "sessions" and "organization_choices" are built under the lock timeout below; the
+-- running version neither reads nor writes what this migration adds. The three tenant tables get
+-- their forced policy by hand, as drizzle-kit only enables it.
+SET LOCAL lock_timeout = '5s';--> statement-breakpoint
+CREATE TABLE "organization_tombstones" (
+	"organization_id" uuid PRIMARY KEY NOT NULL,
+	"deleted_at" timestamp with time zone NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
+ALTER TABLE "organization_tombstones" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
+CREATE TABLE "organization_deletion_recoveries" (
+	"id" text PRIMARY KEY NOT NULL,
+	"cursor" text,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "organization_deletion_recoveries_id_check" CHECK ("organization_deletion_recoveries"."id" = 'deleted-organizations'),
+	CONSTRAINT "organization_deletion_recoveries_cursor_check" CHECK ("organization_deletion_recoveries"."cursor" is null or char_length("organization_deletion_recoveries"."cursor") between 1 and 1024)
+);
+--> statement-breakpoint
+CREATE TABLE "organization_deletion_states" (
+	"organization_id" uuid PRIMARY KEY NOT NULL,
+	"status" text NOT NULL,
+	"deletion_sequence" integer DEFAULT 0 NOT NULL,
+	"deleted_at" timestamp with time zone,
+	"erased_at" timestamp with time zone,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "organization_deletion_states_status_check" CHECK ("organization_deletion_states"."status" in ('none', 'scheduled', 'cancelled', 'deleted')),
+	CONSTRAINT "organization_deletion_states_sequence_check" CHECK ("organization_deletion_states"."deletion_sequence" >= 0),
+	CONSTRAINT "organization_deletion_states_tombstone_check" CHECK (("organization_deletion_states"."status" = 'deleted') = ("organization_deletion_states"."deleted_at" is not null) and ("organization_deletion_states"."erased_at" is null or "organization_deletion_states"."deleted_at" is not null))
+);
+--> statement-breakpoint
+ALTER TABLE "organization_deletion_states" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
+CREATE TABLE "organization_session_clearances" (
+	"organization_id" uuid NOT NULL,
+	"deletion_id" uuid NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "organization_session_clearances_organization_id_deletion_id_pk" PRIMARY KEY("organization_id","deletion_id")
+);
+--> statement-breakpoint
+ALTER TABLE "organization_session_clearances" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
+ALTER TABLE "api_tokens" ADD COLUMN "api_token_generation" integer DEFAULT 0 NOT NULL;--> statement-breakpoint
+CREATE INDEX "organization_deletion_states_unerased_index" ON "organization_deletion_states" USING btree ("deleted_at","organization_id") WHERE "organization_deletion_states"."deleted_at" is not null and "organization_deletion_states"."erased_at" is null;--> statement-breakpoint
+CREATE INDEX "organization_choices_organization_id_index" ON "organization_choices" USING btree ("organization_id");--> statement-breakpoint
+CREATE INDEX "sessions_organization_id_index" ON "sessions" USING btree ("organization_id") WHERE "sessions"."organization_id" is not null;--> statement-breakpoint
+ALTER TABLE "api_tokens" ADD CONSTRAINT "api_tokens_api_token_generation_check" CHECK ("api_tokens"."api_token_generation" >= 0) NOT VALID;--> statement-breakpoint
+CREATE POLICY "organization_tombstones_organization_isolation" ON "organization_tombstones" AS PERMISSIVE FOR ALL TO public USING (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid or current_setting('app.system_access', true) = 'on') WITH CHECK (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid or current_setting('app.system_access', true) = 'on');--> statement-breakpoint
+CREATE POLICY "organization_deletion_states_organization_isolation" ON "organization_deletion_states" AS PERMISSIVE FOR ALL TO public USING (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid or current_setting('app.system_access', true) = 'on') WITH CHECK (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid or current_setting('app.system_access', true) = 'on');--> statement-breakpoint
+CREATE POLICY "organization_session_clearances_organization_isolation" ON "organization_session_clearances" AS PERMISSIVE FOR ALL TO public USING (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid or current_setting('app.system_access', true) = 'on') WITH CHECK (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid or current_setting('app.system_access', true) = 'on');--> statement-breakpoint
+ALTER TABLE "organization_tombstones" FORCE ROW LEVEL SECURITY;--> statement-breakpoint
+ALTER TABLE "organization_deletion_states" FORCE ROW LEVEL SECURITY;--> statement-breakpoint
+ALTER TABLE "organization_session_clearances" FORCE ROW LEVEL SECURITY;--> statement-breakpoint
+SET LOCAL lock_timeout TO DEFAULT;

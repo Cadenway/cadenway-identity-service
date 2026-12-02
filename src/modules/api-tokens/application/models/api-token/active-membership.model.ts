@@ -38,5 +38,17 @@ export interface ActiveMembership {
    * @readonly
    */
   readonly role: 'owner' | 'admin' | 'member' | 'guest';
+
+  /**
+   * Property apiTokenGeneration
+   *
+   * @description
+   * The `apiTokenGeneration` of organization-service's membership proof, or `null` when the
+   * membership comes from the local copy, which does not know it.
+   *
+   * @type {number | null}
+   * @readonly
+   */
+  readonly apiTokenGeneration: number | null;
   // #endregion
 }

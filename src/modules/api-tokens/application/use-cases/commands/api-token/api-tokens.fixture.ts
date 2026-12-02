@@ -177,6 +177,16 @@ export class InMemoryApiTokens implements ApiTokensUnitOfWork {
         }
         return Promise.resolve();
       },
+      eraseBatchOfOrganization: (organizationId: string, limit: number): Promise<number> => {
+        let deleted: number = 0;
+        for (const [id, stored] of rows) {
+          if (deleted < limit && stored.state.organizationId === organizationId) {
+            rows.delete(id);
+            deleted += 1;
+          }
+        }
+        return Promise.resolve(deleted);
+      },
     };
     const result: TResult = await work(repository);
     this.rows = rows;
@@ -280,6 +290,42 @@ export class FakeActiveMemberships implements ActiveMemberships {
    */
   public find(organizationId: string, userId: string): Promise<ActiveMembership | null> {
     return Promise.resolve(this.active.get(`${organizationId}/${userId}`) ?? null);
+  }
+  // #endregion
+}
+
+/**
+ * A membership proof of organization-service that confirms every account in every organization,
+ * with the given `apiTokenGeneration`, and counts its reads.
+ */
+export class FakeMembershipProofs implements Pick<ActiveMemberships, 'find'> {
+  // #region Properties
+  /** How many proofs were read. */
+  public reads: number = 0;
+
+  /** The organizations whose proof confirms no membership. */
+  public readonly absentFrom: Set<string> = new Set<string>();
+  // #endregion
+
+  // #region Constructor
+  /** Takes the generation every proof carries. */
+  public constructor(public apiTokenGeneration: number = 0) {}
+  // #endregion
+
+  // #region Methods
+  /** The proof of an account in an organization, or `null` when it is absent. */
+  public find(organizationId: string): Promise<ActiveMembership | null> {
+    this.reads += 1;
+    return Promise.resolve(
+      this.absentFrom.has(organizationId)
+        ? null
+        : {
+            memberId: '019a6b10-0000-7000-8000-000000000001',
+            organizationId,
+            role: 'member',
+            apiTokenGeneration: this.apiTokenGeneration,
+          },
+    );
   }
   // #endregion
 }

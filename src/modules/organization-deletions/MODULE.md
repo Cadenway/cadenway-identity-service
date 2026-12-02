@@ -1,0 +1,139 @@
+# Organization deletions
+
+## Purpose
+
+The deletion of an organization as identity-service follows it (gap B12, `@cadenway/contracts`
+0.56.0, "Deletion of an organization" of `openapi/internal/identity-service.yaml` and "Ordering of
+the deletion events" of `asyncapi/organization-service.yaml`):
+
+- the deletion state of each organization, ordered by `deletionSequence`, with the tombstone of an
+  organization deleted for good;
+- the housekeeping of a scheduling: the session contexts that hold the organization leave it, once
+  per `deletionId`, each with `session.organization-changed.v1`;
+- the erasure, at the final deletion, of the data of the organization the other modules keep: its
+  personal API tokens, the last choices that name it, its authentication policy, its realtime
+  tickets, its SAML links and replay markers, and the copy of its memberships;
+- the recovery of missed final deletions from `GET /internal/v1/deleted-organizations` of
+  organization-service.
+
+It does not cut the access: organization-service's membership proof refuses an organization whose
+deletion is pending from the commit of the scheduling. It does not fence the personal API tokens
+either: the api-tokens module does, synchronously, by `apiTokenGeneration`.
+
+## Public entry points
+
+| Entry point | Consumers |
+| ----------- | --------- |
+| None        | None      |
+
+`OrganizationDeletionsModule` is imported by `src/app.module.ts` only and exports nothing. It binds
+its own ports to `RecordDeletedOrganization` and `EraseOrganizationMemberships` of the memberships
+module, `ClearOrganizationSessions` and `EraseOrganizationSessionData` of the sessions module,
+`EraseOrganizationApiTokens` of the api-tokens module and `EraseOrganizationSamlData` of the
+accounts module.
+
+## Owned tables
+
+| Table                              | Key                              | Organization scoping                                  |
+| ---------------------------------- | -------------------------------- | ----------------------------------------------------- |
+| `organization_deletion_states`     | `organization_id`                | `organization_id`, policy of the kit, enabled, forced |
+| `organization_session_clearances`  | `(organization_id, deletion_id)` | `organization_id`, policy of the kit, enabled, forced |
+| `organization_deletion_recoveries` | `id` (`deleted-organizations`)   | None: the cursor of the recovery, no policy           |
+
+Created by `migrations/0014_organization_deletion.sql`, which forces the two policies by hand. A
+state row holds the last transition applied (`none`, `scheduled`, `cancelled`, `deleted`), the
+highest `deletion_sequence` applied, the tombstone (`deleted_at`, never removed) and the end of the
+erasure (`erased_at`). The partial index on `(deleted_at, organization_id)` where the erasure did
+not finish serves the recovery.
+
+## API
+
+None.
+
+## Events emitted
+
+None directly. `ClearOrganizationSessions` of the sessions module appends
+`session.organization-changed.v1` for each session that leaves the organization.
+
+## Events consumed
+
+| Event                                | Durable consumer                                          | Effect                                                                        |
+| ------------------------------------ | --------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `organization.deletion-scheduled.v1` | `identity-service__apply-organization-deletion-scheduled` | State by sequence; the clearing of the session contexts once per `deletionId` |
+| `organization.deletion-cancelled.v1` | `identity-service__apply-organization-deletion-cancelled` | State by sequence only: nothing to restore                                    |
+| `organization.deleted.v1`            | `identity-service__apply-organization-deleted`            | Tombstones, then the erasure in batches                                       |
+
+- Registered only while `IDENTITY_ORGANIZATION_DELETION_ENABLED` is `true` (default `false`), with
+  the default `deliverPolicy: 'all'`. Each delivery runs in the tenant transaction the deduplicator
+  of the kit opens for the organization of its envelope, which records its event id.
+- Grants: the `identity` NATS user may create, read, pull from and acknowledge on these three
+  consumers by their exact names and filters (`evt.organization.deletion-scheduled.v1`,
+  `evt.organization.deletion-cancelled.v1`, `evt.organization.deleted.v1`), as `compose.dev.yaml`
+  shows. cadenway-ops grants them in every environment before the flag is turned on.
+- Redelivery: the schedule of the copy of the memberships (1 s, 5 s, 30 s, 2 min, 10 min, 30 min,
+  then every hour, 32 deliveries, about 25 h 43 min); a dead letter goes to `EVENTS_DLQ`. A final
+  deletion given up is made up by the recovery; a scheduling given up leaves session contexts that
+  the membership proof already refuses.
+
+## Invariants
+
+- A scheduling or a cancellation changes the state only when its `deletionSequence` is greater
+  than the highest applied; the version of the organization never orders them.
+- The housekeeping of a scheduling runs whatever the sequence, once per `deletionId`
+  (`organization_session_clearances`), and never restores anything.
+- `organization.deleted.v1`, or a tombstone of the export, is final: once applied, every later
+  event of the organization changes nothing here, and the tombstone of the copy of the memberships
+  drops its late member events and transfers of ownership.
+- The erasure runs only for an organization deleted for good, emits no event per erased row, and
+  is recorded once (`erased_at`).
+- The personal API tokens are fenced by `apiTokenGeneration` at every introspection, not by these
+  events, so they are not revoked at the scheduling.
+
+## Transactions
+
+- The three handlers run in the tenant transaction of the deduplicator, which
+  `TenantOrganizationDeletionsUnitOfWork` joins: the state row is locked (inserted first when
+  missing, so two events of one organization serialize), and the clearance record, the tombstone of
+  the copy of the memberships (`RecordDeletedOrganization` joins the same transaction) and the jobs
+  commit with the processed event id, or not at all.
+- `organization.session-clearance` (payload `deletionId`, occurrence key `deletionId`) clears the
+  sessions in batches of 100, each one system transaction of the sessions module with its events.
+- `organization.erasure` (no payload, occurrence key `erasure`) runs in the organization context of
+  its job: the sessions still acting on it leave it, then each eraser deletes its rows in batches
+  of 500, each in its own tenant transaction, in this order: personal API tokens, session data
+  (choices, policy, tickets), SAML data, memberships; last, the state records the erasure. A retry
+  resumes with what is left.
+- `organization.deletion-recovery` runs every 10 minutes in UTC, and once at start-up, while the
+  flag is on. It reads the export outside any transaction, signed as the system actor
+  `identity-service` without organization, applies each tombstone as the event does in the
+  organization context of that organization, stores the cursor after each page in a system
+  transaction (keeping the cursor of the last page, read again next time), then enqueues again,
+  once an hour per organization, the erasures left unfinished for more than an hour.
+- The two erasure queues retry 5 times with backoff from 30 seconds; their dead letters
+  (`organization.session-clearance.dead-letter`, `organization.erasure.dead-letter`) are kept
+  14 days. An operator reads the error, fixes the cause; the recovery enqueues an unfinished
+  erasure again by itself.
+
+## Decisions
+
+- A module of its own, at the top of the graph: it imports memberships, sessions, api-tokens and
+  accounts and nobody imports it. The copy of the memberships keeps its own tombstone
+  (`organization_tombstones`), since the memberships module cannot depend on this one.
+- The housekeeping is a job rather than work in the handler: `session.organization-changed.v1`
+  carries no organization, and the kit refuses an event without organization in the tenant
+  transaction of the deduplicator.
+- The clearing of the session contexts is recorded per `deletionId` in a table, not only by the
+  occurrence key of its job, which holds a day.
+- The personal API tokens are not revoked at the scheduling: the contract makes it optional, and a
+  late scheduling after a cancellation would otherwise revoke tokens created after it. The final
+  deletion erases them.
+- The sessions themselves are not erased, only made to leave the organization: they belong to
+  accounts. A SAML session of the organization keeps its source binding and fails its membership
+  proof until it expires.
+- A member event that commits concurrently with the final deletion, before its tombstone, can leave
+  one membership row after the erasure. Accepted: it grants nothing (the proof refuses the
+  organization), and organization-service emits no member event after the deletion.
+- `tests/organization-deletion.int-spec.ts` proves on real PostgreSQL and NATS the fence of the
+  tokens by generation, the order by sequence with a cancellation first, the clearing once per
+  deletion with its events, the erasure and the drop of every later event, and the recovery from
+  the export.

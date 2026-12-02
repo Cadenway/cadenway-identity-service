@@ -17,7 +17,9 @@ those of `asyncapi/identity-service.yaml` (`eventSchemas` of
 `password-reset-link.issued.v1`, all with `organizationId: null`, appended by the outbox adapters of
 the accounts and sessions modules.
 The memberships module consumes `member.joined.v1`, `member.role-changed.v1`,
-`member.removed.v1` and `organization.ownership-transferred.v1` of `@cadenway/contracts/events/organization-service`. Another event is published or
+`member.removed.v1` and `organization.ownership-transferred.v1` of `@cadenway/contracts/events/organization-service`; the organization-deletions module consumes
+`organization.deletion-scheduled.v1`, `organization.deletion-cancelled.v1` and
+`organization.deleted.v1` behind `IDENTITY_ORGANIZATION_DELETION_ENABLED`. Another event is published or
 consumed only once its AsyncAPI spec is released (`cw-contract-first`).
 
 - Publish through the outbox inside the use case transaction. Match the transaction runner to the

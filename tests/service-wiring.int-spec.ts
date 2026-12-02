@@ -80,8 +80,10 @@ const platformTables = [
  * The tables of the business modules: accounts (users, credentials, codes, throttles, lockout,
  * reset links, pending changes of address, two-step verification), sessions (sessions, realtime
  * tickets, the last organization each account chose, trusted devices, two-step enrollments and the
- * authentication policies), memberships (the copy of the memberships) and api-tokens. Those with an
- * `organization_id` carry the forced policy of the kit.
+ * authentication policies), memberships (the copy of the memberships and the tombstones of the
+ * organizations deleted for good), api-tokens and organization-deletions (the deletion states, the
+ * clearances of session contexts and the cursor of the recovery). Those with an `organization_id`
+ * carry the forced policy of the kit.
  */
 const businessTables = [
   'api_tokens',
@@ -96,6 +98,10 @@ const businessTables = [
   'memberships',
   'one_time_codes',
   'organization_choices',
+  'organization_deletion_recoveries',
+  'organization_deletion_states',
+  'organization_session_clearances',
+  'organization_tombstones',
   'password_credentials',
   'password_reset_links',
   'password_reset_requests',
@@ -117,7 +123,7 @@ const businessTables = [
 const allTables = [...platformTables, ...businessTables].sort();
 
 /** Migrations of `migrations/meta/_journal.json`. */
-const migrationCount = 14;
+const migrationCount = 15;
 
 /**
  * Runs `docker compose` on the throwaway project.
@@ -436,6 +442,9 @@ describe('identity-service wiring', () => {
       'idempotency_keys',
       'memberships',
       'organization_choices',
+      'organization_deletion_states',
+      'organization_session_clearances',
+      'organization_tombstones',
       'outbox_events',
       'realtime_tickets',
       'saml_account_links',
@@ -461,6 +470,18 @@ describe('identity-service wiring', () => {
       {
         tablename: 'organization_choices',
         policyname: 'organization_choices_organization_isolation',
+      },
+      {
+        tablename: 'organization_deletion_states',
+        policyname: 'organization_deletion_states_organization_isolation',
+      },
+      {
+        tablename: 'organization_session_clearances',
+        policyname: 'organization_session_clearances_organization_isolation',
+      },
+      {
+        tablename: 'organization_tombstones',
+        policyname: 'organization_tombstones_organization_isolation',
       },
       { tablename: 'outbox_events', policyname: 'outbox_events_organization_isolation' },
       { tablename: 'realtime_tickets', policyname: 'realtime_tickets_organization_isolation' },
@@ -1317,6 +1338,12 @@ describe('identity-service wiring', () => {
       'account.deletion-sweep.dead-letter',
       'account.federation-expiry',
       'account.federation-expiry.dead-letter',
+      'organization.deletion-recovery',
+      'organization.deletion-recovery.dead-letter',
+      'organization.erasure',
+      'organization.erasure.dead-letter',
+      'organization.session-clearance',
+      'organization.session-clearance.dead-letter',
       'session.realtime-ticket-expiry',
       'session.realtime-ticket-expiry.dead-letter',
     ]);

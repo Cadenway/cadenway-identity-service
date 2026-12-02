@@ -16,6 +16,7 @@ import { jobQueues } from './config/job-queues.js';
 import { AccountsModule } from './modules/accounts/accounts.module.js';
 import { ApiTokensModule } from './modules/api-tokens/api-tokens.module.js';
 import { MembershipsModule } from './modules/memberships/memberships.module.js';
+import { OrganizationDeletionsModule } from './modules/organization-deletions/organization-deletions.module.js';
 import { PlatformModule } from './modules/platform/platform.module.js';
 import { SessionsModule } from './modules/sessions/sessions.module.js';
 
@@ -72,6 +73,10 @@ import { SessionsModule } from './modules/sessions/sessions.module.js';
  * - `SessionsModule`: sessions, their current organization, their introspection and their
  *   revocation.
  * - `ApiTokensModule`: the personal API tokens and their introspection.
+ * - `OrganizationDeletionsModule`: the deletion of an organization as this service follows it: its
+ *   three events behind `IDENTITY_ORGANIZATION_DELETION_ENABLED`, the clearing of the session
+ *   contexts, the erasure of the data of an organization deleted for good and the recovery of missed
+ *   deletions.
  */
 @Module({
   imports: [
@@ -118,6 +123,7 @@ import { SessionsModule } from './modules/sessions/sessions.module.js';
     SessionsModule,
     AccountsModule,
     ApiTokensModule,
+    OrganizationDeletionsModule,
   ],
 })
 export class AppModule {}

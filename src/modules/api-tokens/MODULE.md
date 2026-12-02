@@ -12,15 +12,18 @@ It does not own the scopes a route requires nor the rate limit (the gateway), no
 
 ## Public entry points
 
-| Entry point                               | Consumers |
-| ----------------------------------------- | --------- |
-| `api-tokens.module`                       | accounts  |
-| `public/api-token/revoke-user-api-tokens` | accounts  |
-| `public/api-token/erase-user-api-tokens`  | accounts  |
+| Entry point                                      | Consumers                        |
+| ------------------------------------------------ | -------------------------------- |
+| `api-tokens.module`                              | accounts, organization-deletions |
+| `public/api-token/revoke-user-api-tokens`        | accounts                         |
+| `public/api-token/erase-user-api-tokens`         | accounts                         |
+| `public/api-token/erase-organization-api-tokens` | organization-deletions           |
 
 `ApiTokensModule` exports the `RevokeUserApiTokens` and `EraseUserApiTokens` providers, with their
 input and output types: the accounts module binds them to its `AccountApiTokens` port for the
-deletion of an account, and they join its system transaction. `ApiTokensModule` imports
+deletion of an account, and they join its system transaction. It also exports
+`EraseOrganizationApiTokens`, which the organization-deletions module calls in the tenant
+transaction of an organization deleted for good. `ApiTokensModule` imports
 `MembershipsModule` and binds its own `ActiveMemberships` port to the `FindActiveMembership`
 provider that module exports, and `SessionsModule`, binding its `RecentAuthentications` port to
 `CheckOrganizationSessionAuthentication` and its `OrganizationAccess` port to
@@ -38,7 +41,8 @@ hand. `user_id` names an account of the accounts module without a foreign key. I
 `(organization_id, user_id, created_at, id)` for the list, and `(user_id)` for the revocation and
 the erasure of the tokens of a person in every organization (migration 0004); `scopes` is a
 `text[]` with a `CHECK` on the four known scopes, widened by a migration when the contract adds
-one.
+one. `api_token_generation` (migration 0014, default `0`, so the tokens created before it hold
+`0`) is the `apiTokenGeneration` of the membership proof that authorized the creation.
 
 ## API
 
@@ -81,6 +85,17 @@ answers `active: false` for a token whose user is no longer a member of its orga
   created: `[password]`, or `[authenticator-app]` for an account with two-step verification, whose
   recent authentication counts only by a second factor (P2c-2); a session that is not an open session of the actor acting on that
   organization answers `session.not-found`.
+- The creation also requires a current membership proof of organization-service for the actor in
+  the organization, read before the transaction; the token stores its `apiTokenGeneration`. A
+  proof that confirms no membership answers `session.not-found` and creates nothing; an
+  unavailable proof answers `503 organization.unavailable`.
+- A token whose stored generation is lower than the `apiTokenGeneration` of the current proof is
+  inactive for good: a cancellation of the deletion of its organization committed after its
+  creation was authorized, even one in flight at the scheduling ("Personal API tokens of an
+  organization whose deletion was cancelled", `openapi/internal/identity-service.yaml`). The copy
+  of the memberships knows no generation: a rollout without the authority does not fence.
+- The final deletion of an organization erases its tokens (`EraseOrganizationApiTokens`, by
+  batches through the index the organization leads); the scheduling revokes none.
 - The scheduling of the deletion of an account revokes every token of the person, in every
   organization, with the next version of each; the deletion erases them.
 - Name trimmed, 1 to 100 characters; 1 to 4 scopes among `tasks:read`, `tasks:write`,
@@ -129,6 +144,10 @@ answers `active: false` for a token whose user is no longer a member of its orga
   tokens of a person for the deletion of the account are the other bounded exception: they serve
   no route with an organization, name their rows by `user_id`, and join the system transaction of
   the accounts module.
+- The contract lists no `503` and no proof refusal for `POST /internal/v1/api-tokens`; the
+  creation answers the `503 organization.unavailable` of every proof-dependent route and maps a
+  confirmed absence to its declared `404 session.not-found`, which the gateway answers as
+  `401 auth.session-expired`. An open point for cadenway-api-contracts.
 - The internal creation body carries `sessionId` as optional (`@cadenway/contracts` 0.7.0); the
   gateway always sends it, and its absence answers `403 auth.reauthentication-required`, as the
   contract states.

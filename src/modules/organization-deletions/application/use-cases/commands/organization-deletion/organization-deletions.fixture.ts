@@ -1,0 +1,193 @@
+import { OrganizationDeletion } from '../../../../domain/aggregates/organization-deletion/organization-deletion.aggregate.js';
+import type { OrganizationDeletionState } from '../../../../domain/value-objects/organization-deletion/organization-deletion-state.value-object.js';
+import type { DeletedOrganizationPage } from '../../../models/organization-deletion/deleted-organization-page.model.js';
+import type { OrganizationDeletionStore } from '../../../models/organization-deletion/organization-deletion-store.model.js';
+import type { OrganizationContexts } from '../../../ports/outbound/context/organization-deletion/organization-contexts.port.js';
+import type { DeletedOrganizations } from '../../../ports/outbound/organization/organization-deletion/deleted-organizations.port.js';
+import type { DeletionRecoveryUnitOfWork } from '../../../ports/outbound/transactions/organization-deletion/deletion-recovery-unit-of-work.port.js';
+import type { OrganizationDeletionsUnitOfWork } from '../../../ports/outbound/transactions/organization-deletion/organization-deletions-unit-of-work.port.js';
+
+/** A job the fake enqueued: its queue, its organization and its occurrence key. */
+export interface EnqueuedJob {
+  // #region Properties
+  /** `session-clearance` or `erasure`. */
+  readonly kind: 'session-clearance' | 'erasure';
+
+  /** The organization of the transaction. */
+  readonly organizationId: string;
+
+  /** The occurrence key. */
+  readonly occurrence: string;
+  // #endregion
+}
+
+/**
+ * A fake `OrganizationDeletionsUnitOfWork` over an in-memory table, bound to the organization of
+ * the current fake context and committed only when the work resolves; a job is kept once per
+ * organization, queue and occurrence, as the kit keys it.
+ */
+export class InMemoryOrganizationDeletions implements OrganizationDeletionsUnitOfWork {
+  // #region Properties
+  /** Committed states by organization. */
+  public states: Map<string, OrganizationDeletionState> = new Map<
+    string,
+    OrganizationDeletionState
+  >();
+
+  /** Committed clearances, `<organizationId>/<deletionId>`. */
+  public clearances: Set<string> = new Set<string>();
+
+  /** Committed jobs. */
+  public jobs: EnqueuedJob[] = [];
+
+  /** The organization of the current fake context, set by `FakeOrganizationContexts`. */
+  public organizationId: string | null = null;
+  // #endregion
+
+  // #region Methods
+  /** Runs the work on copies of the rows, committed when it resolves. */
+  public async run<TResult>(
+    work: (store: OrganizationDeletionStore) => Promise<TResult>,
+  ): Promise<TResult> {
+    const organizationId = this.organizationId;
+    if (organizationId === null) {
+      throw new Error('A tenant transaction needs an organization context.');
+    }
+    const states = new Map(this.states);
+    const clearances = new Set(this.clearances);
+    const jobs = [...this.jobs];
+    const enqueue = (kind: EnqueuedJob['kind'], occurrence: string): Promise<void> => {
+      if (
+        !jobs.some(
+          (job) =>
+            job.kind === kind &&
+            job.organizationId === organizationId &&
+            job.occurrence === occurrence,
+        )
+      ) {
+        jobs.push({ kind, organizationId, occurrence });
+      }
+      return Promise.resolve();
+    };
+    const result = await work({
+      deletions: {
+        lock: (id: string): Promise<OrganizationDeletion> => {
+          if (id !== organizationId) {
+            throw new Error('The fake row-level security hides another organization.');
+          }
+          const state = states.get(id) ?? OrganizationDeletion.start(id).snapshot;
+          states.set(id, state);
+          return Promise.resolve(OrganizationDeletion.restore(state));
+        },
+        save: (deletion: OrganizationDeletion): Promise<void> => {
+          states.set(deletion.snapshot.organizationId, deletion.snapshot);
+          return Promise.resolve();
+        },
+        recordClearance: (id: string, deletionId: string): Promise<boolean> => {
+          const key = `${id}/${deletionId}`;
+          const inserted = !clearances.has(key);
+          clearances.add(key);
+          return Promise.resolve(inserted);
+        },
+      },
+      jobs: {
+        enqueueSessionClearance: (deletionId: string): Promise<void> =>
+          enqueue('session-clearance', deletionId),
+        enqueueErasure: (occurrence: string): Promise<void> => enqueue('erasure', occurrence),
+      },
+    });
+    this.states = states;
+    this.clearances = clearances;
+    this.jobs = jobs;
+    return result;
+  }
+  // #endregion
+}
+
+/** Sets the organization of the fake transactions while work runs. */
+export class FakeOrganizationContexts implements OrganizationContexts {
+  // #region Constructor
+  /** Binds the fake transactions. */
+  public constructor(private readonly deletions: InMemoryOrganizationDeletions) {}
+  // #endregion
+
+  // #region Methods
+  /** Runs the work in the context of the organization. */
+  public async runIn<TResult>(
+    organizationId: string,
+    work: () => Promise<TResult>,
+  ): Promise<TResult> {
+    const previous = this.deletions.organizationId;
+    this.deletions.organizationId = organizationId;
+    try {
+      return await work();
+    } finally {
+      this.deletions.organizationId = previous;
+    }
+  }
+  // #endregion
+}
+
+/** A fake export: pages keyed by the cursor that reads them (`start` for the first). */
+export class FakeDeletedOrganizations implements DeletedOrganizations {
+  // #region Properties
+  /** The pages by cursor. */
+  public readonly pages: Map<string, DeletedOrganizationPage> = new Map<
+    string,
+    DeletedOrganizationPage
+  >();
+
+  /** The cursors read, in order. */
+  public readonly reads: (string | null)[] = [];
+  // #endregion
+
+  // #region Methods
+  /** Answers the page of the cursor, an empty last page when unknown. */
+  public page(cursor: string | null): Promise<DeletedOrganizationPage> {
+    this.reads.push(cursor);
+    return Promise.resolve(this.pages.get(cursor ?? 'start') ?? { items: [], nextCursor: null });
+  }
+  // #endregion
+}
+
+/** A fake recovery table over the fake deletion states. */
+export class InMemoryDeletionRecovery implements DeletionRecoveryUnitOfWork {
+  // #region Properties
+  /** The stored cursor. */
+  public cursor: string | null = null;
+  // #endregion
+
+  // #region Constructor
+  /** Binds the fake deletion states. */
+  public constructor(private readonly deletions: InMemoryOrganizationDeletions) {}
+  // #endregion
+
+  // #region Methods
+  /** Reads the cursor. */
+  public readCursor(): Promise<string | null> {
+    return Promise.resolve(this.cursor);
+  }
+
+  /** Stores the cursor. */
+  public saveCursor(cursor: string | null): Promise<void> {
+    this.cursor = cursor;
+    return Promise.resolve();
+  }
+
+  /** Lists the unfinished erasures deleted before the instant, the oldest first. */
+  public findUnerased(deletedBefore: Date, limit: number): Promise<string[]> {
+    return Promise.resolve(
+      [...this.deletions.states.values()]
+        .filter(
+          (state) =>
+            state.deletedAt !== null &&
+            state.erasedAt === null &&
+            state.deletedAt.getTime() < deletedBefore.getTime(),
+        )
+        .sort((left, right) => (left.deletedAt?.getTime() ?? 0) - (right.deletedAt?.getTime() ?? 0))
+        .slice(0, limit)
+        .map((state) => state.organizationId),
+    );
+  }
+  // #endregion
+}

@@ -1,6 +1,7 @@
 import { Membership } from '../../../../domain/aggregates/membership/membership.aggregate.js';
 import type { MembershipState } from '../../../../domain/value-objects/membership/membership-state.value-object.js';
 import type { MembershipRepository } from '../../../ports/outbound/persistence/membership/membership-repository.port.js';
+import type { DeletedOrganizationsUnitOfWork } from '../../../ports/outbound/transactions/membership/deleted-organizations-unit-of-work.port.js';
 import type { MembershipsUnitOfWork } from '../../../ports/outbound/transactions/membership/memberships-unit-of-work.port.js';
 
 /**
@@ -146,4 +147,47 @@ function latestActive(
   return [...latest.values()]
     .sort((left: MembershipState, right: MembershipState) => left[key].localeCompare(right[key]))
     .map((row: MembershipState) => Membership.restore(row));
+}
+
+/**
+ * A fake `DeletedOrganizationsUnitOfWork` over an `InMemoryMemberships`: the tombstones it holds
+ * and the erasure of the committed memberships of an organization.
+ */
+export class InMemoryDeletedOrganizations implements DeletedOrganizationsUnitOfWork {
+  // #region Properties
+  /** The organizations with a tombstone. */
+  public readonly tombstones: Set<string> = new Set<string>();
+  // #endregion
+
+  // #region Constructor
+  /** Binds the copy whose memberships the erasure deletes. */
+  public constructor(
+    private readonly memberships: InMemoryMemberships = new InMemoryMemberships(),
+  ) {}
+  // #endregion
+
+  // #region Methods
+  /** Whether the organization has a tombstone. */
+  public isDeleted(organizationId: string): Promise<boolean> {
+    return Promise.resolve(this.tombstones.has(organizationId));
+  }
+
+  /** Records the tombstone. */
+  public record(organizationId: string): Promise<void> {
+    this.tombstones.add(organizationId);
+    return Promise.resolve();
+  }
+
+  /** Deletes at most `limit` committed memberships of the organization. */
+  public eraseMemberships(organizationId: string, limit: number): Promise<number> {
+    let deleted: number = 0;
+    for (const [id, row] of this.memberships.rows) {
+      if (deleted < limit && row.organizationId === organizationId) {
+        this.memberships.rows.delete(id);
+        deleted += 1;
+      }
+    }
+    return Promise.resolve(deleted);
+  }
+  // #endregion
 }

@@ -1,9 +1,11 @@
 import { ApiToken } from '../../../../../domain/aggregates/api-token/api-token.aggregate.js';
 import type { ApiTokenDraft } from '../../../../../domain/value-objects/api-token/api-token-draft.value-object.js';
 import { toApiTokenView } from '../../../../mappers/api-token/api-token-view.mapper.js';
+import type { ActiveMembership } from '../../../../models/api-token/active-membership.model.js';
 import type { IssuedApiToken } from '../../../../models/api-token/issued-api-token.model.js';
 import { ReauthenticationRequired } from '../../../../models/api-token/reauthentication-required.model.js';
 import { SessionNotFound } from '../../../../models/api-token/session-not-found.model.js';
+import type { ActiveMemberships } from '../../../../ports/outbound/memberships/api-token/active-memberships.port.js';
 import type { ApiTokenRepository } from '../../../../ports/outbound/persistence/api-token/api-token-repository.port.js';
 import type { ApiTokenSecrets } from '../../../../ports/outbound/security/api-token/api-token-secrets.port.js';
 import type { RecentAuthentications } from '../../../../ports/outbound/sessions/api-token/recent-authentications.port.js';
@@ -27,6 +29,14 @@ import type { CreateApiTokenOutput } from './create-api-token.output.js';
  * minutes, answers `auth.reauthentication-required` and creates nothing; a session that is not an
  * open session of the actor acting on that organization answers `session.not-found`. The check
  * joins the tenant transaction, so it commits with the creation.
+ *
+ * The creation also requires a current membership proof of organization-service for the actor in
+ * that organization, read before the transaction: the token stores the `apiTokenGeneration` of
+ * that proof, so that a cancellation of a deletion of the organization committed after this
+ * proof makes it inactive ("Personal API tokens of an organization whose deletion was
+ * cancelled", `openapi/internal/identity-service.yaml`). A proof that confirms no membership
+ * answers `session.not-found`, as for a session no longer acting on the organization; an
+ * unavailable proof fails with `503 organization.unavailable` and creates nothing.
  */
 export class CreateApiToken {
   // #region Properties
@@ -73,6 +83,9 @@ export class CreateApiToken {
    * @readonly
    */
   private readonly clock: Clock;
+
+  /** The current membership proof of organization-service, read outside the transaction. */
+  private readonly authority: Pick<ActiveMemberships, 'find'>;
   // #endregion
 
   // #region Constructor
@@ -87,6 +100,7 @@ export class CreateApiToken {
    * @param {RecentAuthentications} recentAuthentications - The recent authentication of the
    * session.
    * @param {Clock} clock - The time of the creation.
+   * @param {Pick<ActiveMemberships, 'find'>} authority - The current membership proof.
    * @constructor
    */
   public constructor(
@@ -94,11 +108,13 @@ export class CreateApiToken {
     secrets: ApiTokenSecrets,
     recentAuthentications: RecentAuthentications,
     clock: Clock,
+    authority: Pick<ActiveMemberships, 'find'>,
   ) {
     this.unitOfWork = unitOfWork;
     this.secrets = secrets;
     this.recentAuthentications = recentAuthentications;
     this.clock = clock;
+    this.authority = authority;
   }
   // #endregion
 
@@ -113,7 +129,8 @@ export class CreateApiToken {
    * scopes and the lifetime.
    * @returns {Promise<CreateApiTokenOutput>} The token and its secret.
    * @throws {ReauthenticationRequired} Without a recent authentication of the session.
-   * @throws {SessionNotFound} When the session is not an open session of the actor.
+   * @throws {SessionNotFound} When the session is not an open session of the actor, or the proof
+   * confirms the actor is not a member of the organization.
    * @throws {InvalidApiTokenError} When the name or the scopes break a rule the schema of the
    * route already checks.
    */
@@ -121,6 +138,13 @@ export class CreateApiToken {
     const sessionId: string | null = input.sessionId;
     if (sessionId === null) {
       throw new ReauthenticationRequired();
+    }
+    const proof: ActiveMembership | null = await this.authority.find(
+      input.organizationId,
+      input.actorUserId,
+    );
+    if (proof?.organizationId !== input.organizationId) {
+      throw new SessionNotFound();
     }
     const issued: IssuedApiToken = this.secrets.issue();
     const draft: ApiTokenDraft = ApiToken.create(
@@ -131,6 +155,7 @@ export class CreateApiToken {
         scopes: input.scopes,
         expiration: input.expiration,
         prefix: issued.prefix,
+        apiTokenGeneration: proof.apiTokenGeneration ?? 0,
       },
       this.clock.now(),
     );

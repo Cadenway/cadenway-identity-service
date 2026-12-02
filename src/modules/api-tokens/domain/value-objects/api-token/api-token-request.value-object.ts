@@ -73,5 +73,17 @@ export interface ApiTokenRequest {
    * @readonly
    */
   readonly prefix: string;
+
+  /**
+   * Property apiTokenGeneration
+   *
+   * @description
+   * The `apiTokenGeneration` of the membership proof that authorized the creation, `0` when the
+   * proof carried none.
+   *
+   * @type {number}
+   * @readonly
+   */
+  readonly apiTokenGeneration: number;
   // #endregion
 }

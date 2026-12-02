@@ -44,23 +44,25 @@ port uses `LockActiveMembership` to hold the active membership in the ticket tra
 
 ## Public entry points
 
-| Entry point                                                | Consumers            |
-| ---------------------------------------------------------- | -------------------- |
-| `sessions.module`                                          | accounts, api-tokens |
-| `public/session/open-session`                              | accounts             |
-| `public/session/check-session-authentication`              | accounts             |
-| `public/session/authenticate-session`                      | accounts             |
-| `public/session/end-recent-authentication`                 | accounts             |
-| `public/session/revoke-user-sessions`                      | accounts             |
-| `public/session/count-open-sessions`                       | accounts             |
-| `public/session/erase-user-sessions`                       | accounts             |
-| `public/session/check-organization-session-authentication` | api-tokens           |
-| `public/session/record-two-step-verification`              | accounts             |
-| `public/trusted-device/trust-device`                       | accounts             |
-| `public/trusted-device/check-trusted-device`               | accounts             |
-| `public/trusted-device/forget-trusted-devices`             | accounts             |
-| `public/authentication-policy/find-two-step-requirements`  | accounts             |
-| `public/authentication-policy/check-organization-access`   | api-tokens           |
+| Entry point                                                | Consumers                                    |
+| ---------------------------------------------------------- | -------------------------------------------- |
+| `sessions.module`                                          | accounts, api-tokens, organization-deletions |
+| `public/session/open-session`                              | accounts                                     |
+| `public/session/check-session-authentication`              | accounts                                     |
+| `public/session/authenticate-session`                      | accounts                                     |
+| `public/session/end-recent-authentication`                 | accounts                                     |
+| `public/session/revoke-user-sessions`                      | accounts                                     |
+| `public/session/count-open-sessions`                       | accounts                                     |
+| `public/session/erase-user-sessions`                       | accounts                                     |
+| `public/session/check-organization-session-authentication` | api-tokens                                   |
+| `public/session/record-two-step-verification`              | accounts                                     |
+| `public/trusted-device/trust-device`                       | accounts                                     |
+| `public/trusted-device/check-trusted-device`               | accounts                                     |
+| `public/trusted-device/forget-trusted-devices`             | accounts                                     |
+| `public/authentication-policy/find-two-step-requirements`  | accounts                                     |
+| `public/authentication-policy/check-organization-access`   | api-tokens                                   |
+| `public/session/clear-organization-sessions`               | organization-deletions                       |
+| `public/session/erase-organization-session-data`           | organization-deletions                       |
 
 `SessionsModule` exports the providers `OpenSession`, `CheckSessionAuthentication`,
 `AuthenticateSession`, `EndRecentAuthentication`, `RevokeUserSessions`, `CountOpenSessions`,
@@ -80,6 +82,13 @@ personal API token. `AuthenticateSession` takes the method of the recent authent
 `EndRecentAuthentication` its scope (every window, or the windows of a password);
 `CheckSessionAuthentication` and `CheckOrganizationSessionAuthentication` say whether the account
 has two-step verification.
+
+For the deletion of an organization, `SessionsModule` exports `ClearOrganizationSessions`, which
+makes at most a batch of the unended sessions acting on the organization leave it, each with
+`session.organization-changed.v1`, in one system transaction of its own, and
+`EraseOrganizationSessionData`, which deletes a batch of the last choices that name an organization
+deleted for good, its authentication policy and its realtime tickets in the tenant transaction of
+the organization context of its caller. The organization-deletions module calls both.
 
 ## Owned tables
 
@@ -133,6 +142,10 @@ pre-migration records cannot be classified reliably. Disable SAML before rolling
 that ignores the source membership. A fresh sign-in also replaces any SAML MFA challenge the old
 binary cannot read.
 
+Migration 0014 adds the partial index on `sessions.organization_id` (rows with one), which finds the
+sessions acting on an organization whose deletion was scheduled, and the index on
+`organization_choices.organization_id`, which the erasure of an organization reads.
+
 ## API
 
 From `openapi/internal/identity-service.yaml` of the installed `@cadenway/contracts`; issuer
@@ -154,7 +167,8 @@ owns the password, the authenticator app and their lockouts, and records the rec
 through `AuthenticateSession`.
 
 `GET .../recent-authentication` (`GetRecentAuthentication`) is what the gateway checks before it
-calls organization-service for `POST /v1/organization/ownership-transfer`. It applies the rule of
+calls organization-service for `POST /v1/organization/ownership-transfer` and
+`POST /v1/organization/deletion`. It applies the rule of
 the guarded routes of this service (`Session.recentAuthenticationAt`: 10 minutes, a second factor
 only for an account with two-step verification) and answers the window (`authenticatedAt`,
 `expiresAt`), else `403 auth.reauthentication-required` with `details.methods` (`[password]` or
@@ -180,11 +194,11 @@ points depend on the published P4 Identity contract.
 
 ## Events emitted
 
-| Event                             | When                                                                        | Actor                   |
-| --------------------------------- | --------------------------------------------------------------------------- | ----------------------- |
-| `session.revoked.v1`              | An active session is revoked: sign-out, revocation, others, reset, deletion | The user of the session |
-| `session.organization-changed.v1` | A selection changes the organization or membership, including the first one | The user of the session |
-| `session.opened-on-new-device.v1` | A sign-in opens a session on a device unused by the account for 90 days     | The user                |
+| Event                             | When                                                                                                                                       | Actor                   |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------- |
+| `session.revoked.v1`              | An active session is revoked: sign-out, revocation, others, reset, deletion                                                                | The user of the session |
+| `session.organization-changed.v1` | A selection changes the organization or membership, including the first one; a session leaves an organization whose deletion was scheduled | The user of the session |
+| `session.opened-on-new-device.v1` | A sign-in opens a session on a device unused by the account for 90 days                                                                    | The user                |
 
 `session.revoked.v1` is appended to the outbox in the transaction of the revocation, with the version of the
 session after the revocation (one more than its last choice of an organization) and
@@ -216,6 +230,11 @@ changes have yet to reach the copy. Bound SAML sessions also require proof of th
 membership. When the source and current organizations differ, both authority reads start
 together outside the transaction. An unavailable proof returns `503 organization.unavailable`
 and preserves the session and its local selection.
+
+The scheduling of the deletion of an organization reaches the sessions through the organization-deletions
+module: its sessions leave it (`Session.leaveOrganization`, the next version, the inactivity of a
+session without organization), nothing restores them, and the last choices that name it stay until
+the final deletion erases them.
 
 The change of an authentication policy, the trust and the forgetting of a device emit nothing: the
 contract declares no event for them. `user.two-step-verification-changed.v1` belongs to the

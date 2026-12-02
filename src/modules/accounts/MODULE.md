@@ -38,9 +38,14 @@ memberships (the memberships module).
 
 ## Public entry points
 
-| Entry point | Consumers |
-| ----------- | --------- |
-| None        | None      |
+| Entry point                                             | Consumers              |
+| ------------------------------------------------------- | ---------------------- |
+| `accounts.module`                                       | organization-deletions |
+| `public/federated-sign-in/erase-organization-saml-data` | organization-deletions |
+
+`AccountsModule` exports `EraseOrganizationSamlData`: at the final deletion of an organization, it
+deletes a batch of the SAML links and assertion replay markers of that organization in the tenant
+transaction of the organization context of its caller, the organization-deletions module.
 
 `accounts.module.ts` registers the HTTP controllers, the job handlers and the module's providers. It
 imports `SessionsModule`, `ApiTokensModule` and `MembershipsModule`, and binds its own ports to the

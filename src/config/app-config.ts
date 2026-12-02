@@ -48,6 +48,11 @@ import { socialSignInConfigShape, type SocialSignInConfig } from './social-sign-
  *   seals the authenticator-app secrets and the key of the backup code hashes.
  * - `AUTHENTICATION_COUNTER_RETENTION_ENABLED`: starts deletion of inactive counters after every
  *   replica can safely lock missing counters. Defaults to false for rolling-upgrade compatibility.
+ * - `IDENTITY_ORGANIZATION_DELETION_ENABLED`: subscribes the consumers of the deletion of an
+ *   organization (`organization.deletion-scheduled.v1`, `organization.deletion-cancelled.v1`,
+ *   `organization.deleted.v1`) and schedules the recovery of missed deletions from
+ *   organization-service, which then requires `ORGANIZATION_SERVICE_URL`. Defaults to false until
+ *   cadenway-ops grants the durable consumers and organization-service trusts the export call.
  * - `WEBAUTHN_RP_ID` and `WEBAUTHN_ORIGINS`: `webAuthnConfigShape`, the relying party of the
  *   security keys and the exact origins a key may answer from.
  *
@@ -64,6 +69,7 @@ export type AppConfig = BaseConfig &
   SocialSignInConfig &
   SamlSignInConfig & {
     readonly AUTHENTICATION_COUNTER_RETENTION_ENABLED: boolean;
+    readonly IDENTITY_ORGANIZATION_DELETION_ENABLED: boolean;
     readonly ORGANIZATION_SERVICE_URL?: string;
     readonly IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK?: InternalTokenSignerConfig['INTERNAL_TOKEN_PRIVATE_JWK'];
   };
@@ -276,6 +282,10 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),
+    IDENTITY_ORGANIZATION_DELETION_ENABLED: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((value) => value === 'true'),
     ...webAuthnConfigShape,
     ...socialSignInConfigShape,
     ...samlSignInConfigShape,
@@ -291,6 +301,15 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
     {
       path: ['IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK'],
       error: 'Required when ORGANIZATION_SERVICE_URL is configured.',
+    },
+  )
+  .refine(
+    (config) =>
+      !config.IDENTITY_ORGANIZATION_DELETION_ENABLED ||
+      config.ORGANIZATION_SERVICE_URL !== undefined,
+    {
+      path: ['ORGANIZATION_SERVICE_URL'],
+      error: 'Required when IDENTITY_ORGANIZATION_DELETION_ENABLED is true.',
     },
   )
   .refine(

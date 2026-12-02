@@ -63,11 +63,17 @@ export class OrganizationMembershipAuthority {
   // #endregion
 
   // #region Methods
-  /** Returns null only for the authority's confirmed absence of an active membership. */
+  /**
+   * Returns null only for the authority's confirmed absence of an active membership. A proof
+   * without `apiTokenGeneration` counts as generation `0`, the default of the generated validator,
+   * as the contract states.
+   */
   public async find(
     organizationId: string,
     userId: string,
-  ): Promise<Pick<SearchMembership, 'memberId' | 'role'> | null> {
+  ): Promise<
+    (Pick<SearchMembership, 'memberId' | 'role'> & { readonly apiTokenGeneration: number }) | null
+  > {
     assertNoActiveTransaction();
     try {
       const token = await this.signer.sign('organization-service', {
@@ -91,10 +97,10 @@ export class OrganizationMembershipAuthority {
         ?.trim()
         .toLowerCase();
       if (response.status === 200 && mediaType === 'application/json') {
-        const { memberId, role } = GetSearchMembershipInternalResponse.parse(
+        const { memberId, role, apiTokenGeneration } = GetSearchMembershipInternalResponse.parse(
           await readJson(response),
         );
-        return { memberId, role };
+        return { memberId, role, apiTokenGeneration };
       }
       if (response.status === 404 && mediaType === 'application/problem+json') {
         absentMembership.parse(await readJson(response));

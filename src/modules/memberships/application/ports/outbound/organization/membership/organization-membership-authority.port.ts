@@ -7,6 +7,9 @@ export interface OrganizationMembershipAuthority {
   find(
     organizationId: string,
     userId: string,
-  ): Promise<Pick<FindAuthoritativeMembershipOutput, 'memberId' | 'role'> | null>;
+  ): Promise<Pick<
+    FindAuthoritativeMembershipOutput,
+    'memberId' | 'role' | 'apiTokenGeneration'
+  > | null>;
   // #endregion
 }

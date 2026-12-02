@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { ApplyMembershipChange } from '../../../commands/membership/apply-membership-change/apply-membership-change.use-case.js';
-import { InMemoryMemberships } from '../../../commands/membership/memberships.fixture.js';
+import {
+  InMemoryDeletedOrganizations,
+  InMemoryMemberships,
+} from '../../../commands/membership/memberships.fixture.js';
 import { FindOwnedOrganizations } from './find-owned-organizations.use-case.js';
 
 /**
@@ -51,7 +54,7 @@ describe('FindOwnedOrganizations', () => {
 
   beforeEach(() => {
     store = new InMemoryMemberships();
-    apply = new ApplyMembershipChange(store);
+    apply = new ApplyMembershipChange(store, new InMemoryDeletedOrganizations(store));
     find = new FindOwnedOrganizations(store);
   });
 

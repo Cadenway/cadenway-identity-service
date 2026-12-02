@@ -362,6 +362,26 @@ export class Session {
   }
 
   /**
+   * Leaves the current organization of the session with the next version, as the scheduling of
+   * the deletion of that organization requires (`organization.deletion-scheduled.v1`, housekeeping
+   * of identity-service): the session then acts on no organization and follows the inactivity of
+   * a session without one. A session without an organization is returned as it is. Nothing ever
+   * restores it: the person chooses an organization again.
+   */
+  public leaveOrganization(): Session {
+    if (this.state.organizationId === null) {
+      return this;
+    }
+    return new Session({
+      ...this.state,
+      organizationId: null,
+      memberId: null,
+      inactivityTimeoutMinutes: Session.DEFAULT_INACTIVITY_TIMEOUT_MINUTES,
+      version: this.state.version + 1,
+    });
+  }
+
+  /**
    * Method closeForInactivity
    *
    * @description
