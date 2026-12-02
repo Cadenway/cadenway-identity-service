@@ -84,7 +84,9 @@ function fixture(saml = false, intent: 'sign-in' | 'link' = 'sign-in') {
         operation({
           ...store,
           findByReceiptHash: (hash) =>
-            Promise.resolve(hash === digest('receipt') ? { flow, version: 1 } : null),
+            Promise.resolve(
+              hash === digest('receipt') ? { flow, version: 1, accountLabel: '@cmartin' } : null,
+            ),
           save: (next) => {
             flow = next;
             return Promise.resolve(true);

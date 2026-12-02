@@ -1,5 +1,5 @@
 {
-  "id": "7afb37e6-628b-4240-87cc-4a0ca5d9f2b2",
+  "id": "750577a7-4fe0-43fa-8151-db073c6f8a48",
   "prevId": "f5db2126-a210-4d7a-8a3c-020cf60ea342",
   "version": "7",
   "dialect": "postgresql",
@@ -909,8 +909,8 @@
         }
       },
       "indexes": {
-        "federated_account_links_active_identity_unique": {
-          "name": "federated_account_links_active_identity_unique",
+        "federated_account_links_identity_hash_unique": {
+          "name": "federated_account_links_identity_hash_unique",
           "columns": [
             {
               "expression": "identity_hash",
@@ -920,7 +920,6 @@
             }
           ],
           "isUnique": true,
-          "where": "status = 'active'",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -1030,6 +1029,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "account_label": {
+          "name": "account_label",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "expires_at": {
           "name": "expires_at",
           "type": "timestamp with time zone",
@@ -1127,6 +1132,10 @@
         "federated_sign_in_flows_version_check": {
           "name": "federated_sign_in_flows_version_check",
           "value": "\"federated_sign_in_flows\".\"version\" > 0"
+        },
+        "federated_sign_in_flows_account_label_check": {
+          "name": "federated_sign_in_flows_account_label_check",
+          "value": "\"federated_sign_in_flows\".\"account_label\" is null or char_length(\"federated_sign_in_flows\".\"account_label\") between 1 and 254"
         }
       },
       "isRLSEnabled": false

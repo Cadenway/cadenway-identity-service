@@ -36,6 +36,12 @@ export interface SignInProviderStore extends AccountsStore {
   /** Lists the active SAML links of the account, in every organization. */
   samlLinks(userId: string): Promise<readonly SamlLinkRecord[]>;
 
+  /**
+   * Locks the local copy of the account's active membership of an organization and returns its id,
+   * which must match the membership organization-service confirmed for a SAML link to count.
+   */
+  activeMembershipId(userId: string, organizationId: string): Promise<string | null>;
+
   /** Locks the account that holds this exact provider identity through an active link, if any. */
   activeLinkOwner(identity: FederatedIdentity): Promise<string | null>;
 

@@ -147,10 +147,29 @@ describe('UnlinkSignInProvider', () => {
     const f = fixture({ password: false });
     f.providers.seedLink(f.camille.id, { ...github, subject: '482' });
     f.providers.seedSamlLink(f.camille.id, saml);
+    f.providers.memberships.set(`${atelierNordId}/${f.camille.id}`, 'member');
     await f.unlink.execute(f.input);
     expect(f.membership).toHaveBeenCalledExactlyOnceWith(atelierNordId, f.camille.id);
     expect(statuses(f)).toEqual(['revoked']);
   });
+
+  it.each([undefined, 'a-rejoined-membership'])(
+    'refuses when the local membership no longer matches the confirmed one (%s)',
+    async (localMemberId) => {
+      const f = fixture({ password: false });
+      f.providers.seedLink(f.camille.id, { ...github, subject: '482' });
+      f.providers.seedSamlLink(f.camille.id, saml);
+      if (localMemberId !== undefined) {
+        f.providers.memberships.set(`${atelierNordId}/${f.camille.id}`, localMemberId);
+      }
+      await expect(refusal(f.unlink.execute(f.input))).resolves.toEqual({
+        reason: 'last-sign-in-method',
+        provider: 'github',
+      });
+      expect(f.membership).toHaveBeenCalledOnce();
+      expect(statuses(f)).toEqual(['active']);
+    },
+  );
 
   it('refuses when organization-service confirms the SAML membership ended', async () => {
     const f = fixture({ password: false });

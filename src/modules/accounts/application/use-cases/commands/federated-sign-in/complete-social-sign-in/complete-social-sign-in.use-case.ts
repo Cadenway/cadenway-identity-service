@@ -1,5 +1,6 @@
 import { FederatedSignInRefusedError } from '../../../../../domain/errors/federated-sign-in/federated-sign-in-refused.error.js';
 import { SocialSignInProviderError } from '../../../../../domain/errors/federated-sign-in/social-sign-in-provider.error.js';
+import { normalizeAccountLabel } from '../../../../../domain/policies/federated-sign-in/account-label.policy.js';
 import type { VerifiedFederatedIdentity } from '../../../../../domain/value-objects/federated-sign-in/verified-federated-identity.value-object.js';
 import type { Clock } from '../../../../ports/outbound/clock/accounts/clock.port.js';
 import type { SocialProviderCatalog } from '../../../../ports/outbound/federation/social-sign-in/social-provider-catalog.port.js';
@@ -95,7 +96,8 @@ export class CompleteSocialSignIn {
           this.credentials.digest(receipt),
           this.clock.now(),
         );
-        if (!(await store.save(flow, record.version))) return { kind: 'refused' };
+        const label = normalizeAccountLabel(proof.accountLabel);
+        if (!(await store.save(flow, record.version, label))) return { kind: 'refused' };
         const phase = flow.snapshot.phase;
         if (phase.kind !== 'complete') return { kind: 'refused' };
         return { kind: 'issued', receipt, expiresAt: new Date(phase.continuation.expiresAtMs) };

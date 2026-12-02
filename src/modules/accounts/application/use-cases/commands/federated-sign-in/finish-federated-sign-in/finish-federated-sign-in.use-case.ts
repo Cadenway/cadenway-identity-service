@@ -66,7 +66,7 @@ export class FinishFederatedSignIn {
       ) {
         return null;
       }
-      const { identity, userId, accountLabel } = phase.continuation;
+      const { identity, userId } = phase.continuation;
       if (
         userId !== selectedUserId ||
         record.flow.snapshot.id !== selectedState.id ||
@@ -114,7 +114,11 @@ export class FinishFederatedSignIn {
       }
       if (redemption.decision.kind === 'refused' || user === null) return null;
       if (connection.provider !== 'saml') {
-        await store.recordLinkUse(redemption.decision.audit.linkId, accountLabel, this.clock.now());
+        await store.recordLinkUse(
+          redemption.decision.audit.linkId,
+          record.accountLabel,
+          this.clock.now(),
+        );
       }
       return completeFirstFactor(
         store,

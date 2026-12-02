@@ -81,7 +81,7 @@ export class SystemSocialFlowUnitOfWork implements SocialFlowUnitOfWork {
         },
         insert: (flow) => flows.insert(flow),
         findByStateHash: (hash) => flows.findByStateHash(hash),
-        save: (flow, version) => flows.save(flow, version),
+        save: (flow, version, accountLabel) => flows.save(flow, version, accountLabel),
         findLink: (identity) => links.findByIdentity(identity),
         isEligible: async (userId, connection, expectedMemberId) => {
           const user = await users.lock(userId);

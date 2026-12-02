@@ -5,6 +5,7 @@ import type { FederatedConnection } from '../../value-objects/federated-sign-in/
 import type { FederatedFinishAuthority } from '../../value-objects/federated-sign-in/federated-finish-authority.value-object.js';
 import type { LinkedFederatedAccount } from '../../value-objects/federated-sign-in/linked-federated-account.value-object.js';
 import { FederatedSignInFlow } from './federated-sign-in-flow.aggregate.js';
+import type { FederatedSignInFlowState } from './federated-sign-in-flow.aggregate.js';
 
 const camilleId = '01938f6e-8a42-7d5b-b2c9-5e1f3a6d9c24';
 const memberId = '01938f6e-0000-7000-8000-000000000078';
@@ -441,8 +442,8 @@ describe('FederatedSignInFlow of intent link', () => {
     expect(() => FederatedSignInFlow.restore(link)).toThrow(FederatedSignInRefusedError);
   });
 
-  it('carries the label of a social sign-in receipt for its finish', () => {
-    const flow = start()
+  it('keeps sign-in states in the exact shape the previous release restores and compares', () => {
+    const labelled = start()
       .claim({ provider: 'google', stateHash, browserBindingHash }, checkedAt)
       .complete(
         { connection: google, subject, accountLabel: 'camille.martin@ateliernord.fr' },
@@ -450,12 +451,77 @@ describe('FederatedSignInFlow of intent link', () => {
         receiptHash,
         checkedAt,
       );
-    expect(restore(flow).snapshot.phase).toMatchObject({
-      continuation: { accountLabel: 'camille.martin@ateliernord.fr' },
-    });
-    expect(complete(saml).snapshot.phase).not.toHaveProperty('continuation.accountLabel');
+    for (const flow of [start(), labelled, complete(saml)]) {
+      const stored = flow.snapshot;
+      // The previous release copies these members only and compares the copy with the row.
+      expect(stored).toStrictEqual(previousReleaseCopy(stored));
+    }
+    expect(JSON.stringify(labelled.snapshot)).not.toContain('ateliernord');
   });
 });
+
+/**
+ * The state as `FederatedSignInFlow.restore` of the release before linking rebuilds it (origin/main
+ * before Cadenway/cadenway-identity-service#53): any other member is dropped, so its save, which
+ * compares the rebuilt state with the stored one, would refuse a state that carries one.
+ */
+function previousReleaseCopy(state: FederatedSignInFlowState): unknown {
+  const { connection, phase } = state;
+  const copiedPhase =
+    phase.kind === 'open'
+      ? { kind: 'open' }
+      : phase.kind === 'claimed'
+        ? { kind: 'claimed', claimedAtMs: phase.claimedAtMs }
+        : 'outcome' in phase.continuation
+          ? null
+          : {
+              kind: 'complete',
+              claimedAtMs: phase.claimedAtMs,
+              continuation: {
+                identity:
+                  phase.continuation.identity.provider === 'saml'
+                    ? {
+                        provider: 'saml',
+                        issuer: phase.continuation.identity.issuer,
+                        organizationId: phase.continuation.identity.organizationId,
+                        connectionId: phase.continuation.identity.connectionId,
+                        subject: phase.continuation.identity.subject,
+                      }
+                    : {
+                        provider: phase.continuation.identity.provider,
+                        issuer: phase.continuation.identity.issuer,
+                        subject: phase.continuation.identity.subject,
+                      },
+                linkId: phase.continuation.linkId,
+                userId: phase.continuation.userId,
+                ...(phase.continuation.memberId === undefined
+                  ? {}
+                  : { memberId: phase.continuation.memberId }),
+                receiptHash: phase.continuation.receiptHash,
+                issuedAtMs: phase.continuation.issuedAtMs,
+                expiresAtMs: phase.continuation.expiresAtMs,
+                redeemedAtMs: phase.continuation.redeemedAtMs,
+              },
+            };
+  return {
+    id: state.id,
+    connection:
+      connection.provider === 'saml'
+        ? {
+            provider: 'saml',
+            issuer: connection.issuer,
+            organizationId: connection.organizationId,
+            connectionId: connection.connectionId,
+          }
+        : { provider: connection.provider, issuer: connection.issuer },
+    stateHash: state.stateHash,
+    browserBindingHash: state.browserBindingHash,
+    persistent: state.persistent,
+    issuedAtMs: state.issuedAtMs,
+    expiresAtMs: state.expiresAtMs,
+    phase: copiedPhase,
+  };
+}
 
 function restore(flow: FederatedSignInFlow): FederatedSignInFlow {
   return FederatedSignInFlow.restore(flow.snapshot);

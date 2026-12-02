@@ -1,4 +1,5 @@
 import { FederatedSignInRefusedError } from '../../errors/federated-sign-in/federated-sign-in-refused.error.js';
+import { normalizeAccountLabel } from '../../policies/federated-sign-in/account-label.policy.js';
 import type { FederatedConnection } from '../../value-objects/federated-sign-in/federated-connection.value-object.js';
 import type { FederatedFinishAuthority } from '../../value-objects/federated-sign-in/federated-finish-authority.value-object.js';
 import type { FederatedIdentity } from '../../value-objects/federated-sign-in/federated-identity.value-object.js';
@@ -11,8 +12,6 @@ import type { VerifiedFederatedIdentity } from '../../value-objects/federated-si
 const flowLifetimeMs = 10 * 60_000;
 const receiptLifetimeMs = 2 * 60_000;
 const sha256Hex = /^[\da-f]{64}$/u;
-// `LinkedSignInProvider.accountLabel`: at most 254 characters, display text without controls.
-const accountLabelPattern = /^[^\p{Cc}]{1,254}$/u;
 const supportedProviders: readonly FederatedConnection['provider'][] = [
   'google',
   'github',
@@ -74,12 +73,6 @@ interface SignInContinuation extends ReceiptLifetime {
 
   /** Membership proved at the SAML callback. Legacy receipts carry no usable membership proof. */
   readonly memberId?: string;
-
-  /**
-   * Display label of a social provider account from the verified callback, which the finish writes
-   * on the link. Absent on receipts issued before labels were captured, which refresh nothing.
-   */
-  readonly accountLabel?: string | null;
   // #endregion
 }
 
@@ -135,13 +128,8 @@ type FederatedLinkResponse =
   | { readonly kind: 'denied' }
   | { readonly kind: 'failed' };
 
-/** Keeps a provider display label only when it fits the contract, otherwise records none. */
-function accountLabelOf(value: string | null | undefined): string | null {
-  return typeof value === 'string' && accountLabelPattern.test(value) ? value : null;
-}
-
 function isStoredLabel(value: unknown): boolean {
-  return value === undefined || value === null || accountLabelOf(value as string) === value;
+  return value === undefined || value === null || normalizeAccountLabel(value as string) === value;
 }
 
 function isLinkContinuation(continuation: Continuation): continuation is LinkContinuation {
@@ -221,7 +209,7 @@ function persistedPhase(phase: FlowPhase): FlowPhase {
       },
     };
   }
-  const { identity, linkId, userId, memberId, accountLabel } = phase.continuation;
+  const { identity, linkId, userId, memberId } = phase.continuation;
   return {
     kind: 'complete',
     claimedAtMs,
@@ -230,7 +218,6 @@ function persistedPhase(phase: FlowPhase): FlowPhase {
       linkId,
       userId,
       ...(memberId === undefined ? {} : { memberId }),
-      ...(accountLabel === undefined ? {} : { accountLabel }),
       ...lifetime,
     },
   };
@@ -258,9 +245,7 @@ function isValidContinuation(
     continuation.linkId.trim().length > 0 &&
     continuation.userId.trim().length > 0 &&
     (continuation.memberId === undefined ||
-      (connection.provider === 'saml' && continuation.memberId.trim().length > 0)) &&
-    (continuation.accountLabel === undefined ||
-      (connection.provider !== 'saml' && isStoredLabel(continuation.accountLabel)))
+      (connection.provider === 'saml' && continuation.memberId.trim().length > 0))
   );
 }
 
@@ -417,9 +402,6 @@ export class FederatedSignInFlow {
           linkId: link.id,
           userId: link.userId,
           ...(memberId === undefined ? {} : { memberId }),
-          ...(connection.provider === 'saml'
-            ? {}
-            : { accountLabel: accountLabelOf(proof.accountLabel) }),
           receiptHash,
           issuedAtMs,
           expiresAtMs: issuedAtMs + receiptLifetimeMs,
@@ -455,7 +437,7 @@ export class FederatedSignInFlow {
         ? {
             kind: 'verified',
             identity: identityOf(connection, response.proof.subject),
-            accountLabel: accountLabelOf(response.proof.accountLabel),
+            accountLabel: normalizeAccountLabel(response.proof.accountLabel),
           }
         : { kind: response.kind };
     return FederatedSignInFlow.restore({

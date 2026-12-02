@@ -57,7 +57,7 @@ export class UnlinkSignInProvider {
    * @throws {MembershipUnverifiable} When organization-service cannot confirm a needed membership.
    */
   public async execute(input: UnlinkSignInProviderInput): Promise<void> {
-    const first = await this.unitOfWork.run((store) => this.attempt(store, input, new Set()));
+    const first = await this.unitOfWork.run((store) => this.attempt(store, input, new Map()));
     if (first.kind === 'removed') return;
     const confirmed = await this.confirmMemberships(input, first.organizationIds);
     const second = await this.unitOfWork.run((store) => this.attempt(store, input, confirmed));
@@ -70,7 +70,7 @@ export class UnlinkSignInProvider {
   private async attempt(
     store: SignInProviderStore,
     input: UnlinkSignInProviderInput,
-    confirmed: ReadonlySet<string>,
+    confirmed: ReadonlyMap<string, string>,
   ): Promise<Attempt> {
     const located = await lockActorSession(store, this.sessions, input);
     if ('reason' in located) throw new AccountRefusal(located);
@@ -91,7 +91,7 @@ export class UnlinkSignInProvider {
         enabledSocialLinks: links.filter(
           (other) => other.id !== link.id && isConfiguredSocialLink(this.providers, other.identity),
         ).length,
-        confirmedSamlLinks: organizationIds.filter((id) => confirmed.has(id)).length,
+        confirmedSamlLinks: await this.countConfirmed(store, userId, organizationIds, confirmed),
       };
       if (!keepsSignInMethod(remaining)) {
         if (organizationIds.length === 0 || confirmed.size > 0) {
@@ -105,22 +105,49 @@ export class UnlinkSignInProvider {
   }
 
   /**
+   * Counts the SAML organizations whose membership organization-service confirmed and whose local
+   * active membership, locked in this transaction, is that same membership: the match the SAML
+   * callback and the federated finish require. A membership removed or replaced since the live check
+   * does not count.
+   */
+  private async countConfirmed(
+    store: SignInProviderStore,
+    userId: string,
+    organizationIds: readonly string[],
+    confirmed: ReadonlyMap<string, string>,
+  ): Promise<number> {
+    let count = 0;
+    for (const organizationId of organizationIds) {
+      const memberId = confirmed.get(organizationId);
+      if (
+        memberId !== undefined &&
+        (await store.activeMembershipId(userId, organizationId)) === memberId
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  /**
    * Asks organization-service, outside any transaction, which of these organizations still count
-   * the account as an active member, stopping at the first that does. A confirmed absence leaves the
-   * set empty; a failure to read any of them, with none confirmed, fails closed.
+   * the account as an active member, stopping at the first that does, and keeps the membership it
+   * names. A failure to read any of them, with none confirmed, fails closed.
    *
    * @throws {MembershipUnverifiable} When no membership is confirmed and one could not be read.
    */
   private async confirmMemberships(
     input: UnlinkSignInProviderInput,
     organizationIds: readonly string[],
-  ): Promise<ReadonlySet<string>> {
+  ): Promise<ReadonlyMap<string, string>> {
     let unverifiable = this.memberships === null;
     for (const organizationId of organizationIds) {
       if (this.memberships === null) break;
       try {
         const membership = await this.memberships.find(organizationId, input.userId);
-        if (membership?.organizationId === organizationId) return new Set([organizationId]);
+        if (membership?.organizationId === organizationId) {
+          return new Map([[organizationId, membership.memberId]]);
+        }
       } catch {
         unverifiable = true;
       }

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import type { TransactionScope } from '@cadenway/nest-common/database';
-import { and, asc, desc, eq, ne, sql } from 'drizzle-orm';
+import { and, asc, eq, ne, sql } from 'drizzle-orm';
 
 import type { SamlLinkRecord } from '../../../../../application/models/federated-sign-in/saml-link-record.model.js';
 import type { SocialLinkRecord } from '../../../../../application/models/federated-sign-in/social-link-record.model.js';
@@ -122,7 +122,7 @@ export class DrizzleFederatedAccountLinkRepository {
     const [row] = await this.scope.db
       .insert(federatedAccountLinks)
       .values({ userId, provider, issuer, subject, identityHash: digest, status: 'active' })
-      .onConflictDoNothing()
+      .onConflictDoNothing({ target: federatedAccountLinks.identityHash })
       .returning();
     return toSocialLink(row);
   }
@@ -146,9 +146,6 @@ export class DrizzleFederatedAccountLinkRepository {
       .select()
       .from(federatedAccountLinks)
       .where(and(socialScope(identity), eq(federatedAccountLinks.identityHash, digest)))
-      // Revoked rows keep their digest: the active link, if any, is the one that signs in
-      // ('active' sorts before 'revoked'), else the latest revoked one.
-      .orderBy(asc(federatedAccountLinks.status), desc(federatedAccountLinks.createdAt))
       .limit(1)
       .for('update');
     if (row !== undefined && row.subject !== identity.subject) {
@@ -248,8 +245,12 @@ export class DrizzleFederatedAccountLinkRepository {
   }
 
   /**
-   * Inserts an active social link with its display label. `null` when an active link already holds
-   * the identity or the provider for the account: both unique indexes cover active rows only.
+   * Links a social identity to an account with its display label. An identity keeps one row: a
+   * revoked row of the same identity, whichever account it belonged to, is reactivated for this
+   * account with a new link id, so a challenge or receipt bound to the removed link never applies
+   * to the new one, and `linkedAt` restarts. `null` when an active link already holds the identity.
+   * The caller holds the account lock and has checked that the account has no active link of the
+   * provider, which the partial unique index enforces.
    */
   public async insertSocial(
     userId: string,
@@ -268,22 +269,38 @@ export class DrizzleFederatedAccountLinkRepository {
         status: 'active',
         accountLabel,
       })
-      .onConflictDoNothing()
+      .onConflictDoUpdate({
+        target: federatedAccountLinks.identityHash,
+        set: {
+          id: sql`uuidv7()`,
+          userId,
+          status: 'active',
+          accountLabel,
+          lastUsedAt: null,
+          createdAt: sql`now()`,
+          updatedAt: sql`now()`,
+        },
+        setWhere: and(
+          eq(federatedAccountLinks.status, 'revoked'),
+          eq(federatedAccountLinks.provider, provider),
+          eq(federatedAccountLinks.issuer, issuer),
+          eq(federatedAccountLinks.subject, subject),
+        ),
+      })
       .returning();
     return row === undefined ? null : toSocialRecord(row);
   }
 
-  /** Records a sign-in through an active social link, refreshing its label when one is given. */
-  public async recordUse(
-    id: string,
-    accountLabel: string | null | undefined,
-    now: Date,
-  ): Promise<void> {
+  /**
+   * Records a sign-in through an active social link, refreshing its label when the callback
+   * captured one (`null`: none captured, the label stays).
+   */
+  public async recordUse(id: string, accountLabel: string | null, now: Date): Promise<void> {
     await this.scope.db
       .update(federatedAccountLinks)
       .set({
         lastUsedAt: now,
-        ...(accountLabel === undefined ? {} : { accountLabel }),
+        ...(accountLabel === null ? {} : { accountLabel }),
         updatedAt: sql`now()`,
       })
       .where(

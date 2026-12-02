@@ -62,6 +62,9 @@ export class InMemorySignInProviders implements SignInProviderUnitOfWork {
   /** The committed state. */
   public state: ProviderState = { links: [], samlLinks: [], flows: [], events: [] };
 
+  /** The local copy of the active memberships, by `organizationId/userId`. */
+  public readonly memberships = new Map<string, string>();
+
   /** Ids assigned so far. */
   private ids = 0;
   // #endregion
@@ -162,6 +165,8 @@ export class InMemorySignInProviders implements SignInProviderUnitOfWork {
         Promise.resolve(draft.links.filter((link) => link.userId === userId && active(link))),
       samlLinks: (userId) =>
         Promise.resolve(draft.samlLinks.filter((link) => link.userId === userId)),
+      activeMembershipId: (userId, organizationId) =>
+        Promise.resolve(this.memberships.get(`${organizationId}/${userId}`) ?? null),
       activeLinkOwner: (identity) =>
         Promise.resolve(
           draft.links.find(
@@ -192,7 +197,15 @@ export class InMemorySignInProviders implements SignInProviderUnitOfWork {
           lastUsedAt: null,
           status: 'active',
         };
-        draft.links.push(link);
+        // One row per identity: a revoked row of the identity is reactivated, as the database does.
+        const revoked = draft.links.findIndex(
+          (candidate) =>
+            candidate.identity.provider === identity.provider &&
+            candidate.identity.issuer === identity.issuer &&
+            candidate.identity.subject === identity.subject,
+        );
+        if (revoked === -1) draft.links.push(link);
+        else draft.links[revoked] = link;
         return Promise.resolve(link);
       },
       revokeSocialLink: (userId, revoked) => {

@@ -17,8 +17,11 @@ export interface SocialFlowStore {
     hash: string,
   ): Promise<{ readonly flow: FederatedSignInFlow; readonly version: number } | null>;
 
-  /** Advances the locked phase only when its prior version still matches. */
-  save(flow: FederatedSignInFlow, version: number): Promise<boolean>;
+  /**
+   * Advances the locked phase only when its prior version still matches, writing beside the state
+   * the display label a verified social sign-in callback captured, when given.
+   */
+  save(flow: FederatedSignInFlow, version: number, accountLabel?: string | null): Promise<boolean>;
 
   /** Locks the exact existing social identity without email-based account matching. */
   findLink(identity: FederatedIdentity): Promise<LinkedFederatedAccount | null>;

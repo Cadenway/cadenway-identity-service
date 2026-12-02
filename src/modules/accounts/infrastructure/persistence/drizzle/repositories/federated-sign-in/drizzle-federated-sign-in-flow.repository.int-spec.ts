@@ -44,6 +44,16 @@ const saml = {
 const issuedAt = new Date('2026-11-21T12:00:00Z');
 const checkedAt = new Date('2026-11-21T12:01:00Z');
 
+/** The identity digest the repository computes. */
+function digestOf(subjectIdentity: { provider: string; issuer: string; subject: string }): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([subjectIdentity.provider, subjectIdentity.issuer, subjectIdentity.subject]),
+      'utf8',
+    )
+    .digest('hex');
+}
+
 function compose(...args: string[]): string {
   return execFileSync(
     'docker',
@@ -100,57 +110,90 @@ describe('federated sign-in persistence', () => {
     }
   });
 
-  it('binds a verified identity to one account while active and frees it once revoked', async () => {
-    const first = await runner.run((scope) =>
-      new DrizzleFederatedAccountLinkRepository(scope).insert(userId, identity),
-    );
+  it('binds a verified identity to one account while active and reuses its single row once revoked', async () => {
+    const links = (scope: Parameters<Parameters<typeof runner.run>[0]>[0]) =>
+      new DrizzleFederatedAccountLinkRepository(scope);
+    const first = await runner.run((scope) => links(scope).insert(userId, identity));
     expect(first).not.toBeNull();
     if (first === null) throw new Error('Expected an account link.');
-    await expect(
-      runner.run((scope) =>
-        new DrizzleFederatedAccountLinkRepository(scope).insert(userId, identity),
-      ),
-    ).resolves.toBeNull();
+    await expect(runner.run((scope) => links(scope).insert(userId, identity))).resolves.toBeNull();
     await runner.run(async (scope) => {
-      const links = new DrizzleFederatedAccountLinkRepository(scope);
-      expect(await links.findByIdentity(identity)).toEqual(first);
-      expect(await links.findByIdentity({ ...identity, subject: 'SUBJECT-1' })).toBeNull();
-      expect(await links.findById(userId, first.id, connection)).toEqual(first);
-      expect(await links.insert(anotherUserId, identity)).toBeNull();
-      expect(await links.revoke(userId, first.id, connection)).toBe(true);
+      const repository = links(scope);
+      expect(await repository.findByIdentity(identity)).toEqual(first);
+      expect(await repository.findByIdentity({ ...identity, subject: 'SUBJECT-1' })).toBeNull();
+      expect(await repository.findById(userId, first.id, connection)).toEqual(first);
+      expect(await repository.insertSocial(anotherUserId, identity, null)).toBeNull();
+      expect(await repository.revoke(userId, first.id, connection)).toBe(true);
     });
-    const relinked = await runner.run((scope) =>
-      new DrizzleFederatedAccountLinkRepository(scope).insert(anotherUserId, identity),
-    );
-    expect(relinked).toMatchObject({ userId: anotherUserId, status: 'active' });
+
+    // The same account links the identity again: its row is reactivated under a new link id.
+    const again = await runner.run((scope) => links(scope).insertSocial(userId, identity, '@cm'));
+    expect(again).toMatchObject({ identity, accountLabel: '@cm', lastUsedAt: null });
+    expect(again?.id).not.toBe(first.id);
     await runner.run(async (scope) => {
-      const links = new DrizzleFederatedAccountLinkRepository(scope);
-      expect(await links.findByIdentity(identity)).toEqual(relinked);
-      expect(await links.findById(userId, first.id, connection)).toMatchObject({
-        status: 'revoked',
+      expect(await links(scope).findById(userId, first.id, connection)).toBeNull();
+      expect(await links(scope).revoke(userId, again?.id ?? '', connection)).toBe(true);
+    });
+
+    // Another account links it: the same row moves to that account.
+    const relinked = await runner.run((scope) =>
+      links(scope).insertSocial(anotherUserId, identity, null),
+    );
+    if (relinked === null) throw new Error('Expected the identity to be linked again.');
+    await runner.run(async (scope) => {
+      const repository = links(scope);
+      expect(await repository.findByIdentity(identity)).toEqual({
+        id: relinked.id,
+        userId: anotherUserId,
+        identity,
+        status: 'active',
       });
-      expect(await links.activeOwner(identity)).toBe(anotherUserId);
-      expect(
-        await links.insertSocial(anotherUserId, { ...identity, subject: 'subject-2' }, null),
-      ).toBeNull();
-      expect(await links.listActiveSocial(anotherUserId)).toEqual([
-        {
-          id: relinked?.id,
-          identity,
-          accountLabel: null,
-          linkedAt: expect.any(Date) as unknown,
-          lastUsedAt: null,
-        },
-      ]);
-      if (relinked === null) throw new Error('Expected the identity to be linked again.');
-      await links.recordUse(relinked.id, '@ines', checkedAt);
-      expect(await links.listActiveSocial(anotherUserId)).toMatchObject([
+      expect(await repository.activeOwner(identity)).toBe(anotherUserId);
+      expect(await repository.listActiveSocial(userId)).toEqual([]);
+      expect(await repository.listActiveSocial(anotherUserId)).toEqual([relinked]);
+      // The lookup of the release before linking: one row per digest, no order.
+      const { rows } = await scope.client.query(
+        `select user_id, status from federated_account_links
+          where provider = $1 and issuer = $2 and identity_hash = $3 limit 1`,
+        [identity.provider, identity.issuer, digestOf(identity)],
+      );
+      expect(rows).toEqual([{ user_id: anotherUserId, status: 'active' }]);
+      const count = await scope.client.query(
+        'select count(*)::int as count from federated_account_links where identity_hash = $1',
+        [digestOf(identity)],
+      );
+      expect(count.rows).toEqual([{ count: 1 }]);
+      await repository.recordUse(relinked.id, '@ines', checkedAt);
+      expect(await repository.listActiveSocial(anotherUserId)).toMatchObject([
         { accountLabel: '@ines', lastUsedAt: checkedAt },
       ]);
-      expect(await links.revoke(anotherUserId, relinked.id, connection)).toBe(true);
+    });
+
+    // One active link per account and provider, whatever the identity.
+    await expect(
+      runner.run((scope) =>
+        links(scope).insertSocial(anotherUserId, { ...identity, subject: 'subject-2' }, null),
+      ),
+    ).rejects.toThrow();
+    await runner.run(async (scope) => {
+      expect(await links(scope).revoke(anotherUserId, relinked.id, connection)).toBe(true);
     });
   });
 
+  it('finds a link by its digest through the unique digest index', async () => {
+    const plan = await runner.run(async ({ client }) => {
+      await client.query('set local enable_seqscan = off');
+      const { rows } = await client.query(
+        `explain (format json)
+         select * from federated_account_links
+          where provider = $1 and issuer = $2 and identity_hash = $3 limit 1 for update`,
+        [identity.provider, identity.issuer, digestOf(identity)],
+      );
+      return JSON.stringify(rows);
+    });
+    expect(plan).toContain('"Index Name":"federated_account_links_identity_hash_unique"');
+    expect(plan).not.toContain('Sort');
+  });
   it('isolates SAML links by organization and connection and ignores legacy unscoped links', async () => {
     const legacyId = '01938f6e-0000-7000-8000-000000000074';
     const digest = createHash('sha256')

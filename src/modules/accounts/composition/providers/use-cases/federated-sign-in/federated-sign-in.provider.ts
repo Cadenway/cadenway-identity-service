@@ -10,6 +10,7 @@ import { FindAuthoritativeMembership } from '../../../../../memberships/public/m
 import { LockActiveMembership } from '../../../../../memberships/public/membership/lock-active-membership.js';
 import type { Clock } from '../../../../application/ports/outbound/clock/accounts/clock.port.js';
 import type { DeviceReader } from '../../../../application/ports/outbound/device/accounts/device-reader.port.js';
+import type { SocialFlowCredentials } from '../../../../application/ports/outbound/security/federation/social-flow-credentials.port.js';
 import type { SocialProviderCatalog } from '../../../../application/ports/outbound/federation/social-sign-in/social-provider-catalog.port.js';
 import type { AccountSessions } from '../../../../application/ports/outbound/identity/sessions/account-sessions.port.js';
 import type { AccountsUnitOfWork } from '../../../../application/ports/outbound/transactions/accounts/accounts-unit-of-work.port.js';
@@ -68,6 +69,21 @@ interface FederationAuthority {
 function randomCredential(): string {
   return randomBytes(32).toString('base64url');
 }
+
+/**
+ * The flow credentials of a deployment without `SOCIAL_SIGN_IN_CONFIG`: a state can still be
+ * digested and a receipt issued, but no flow starts and no provider secret is derived.
+ */
+const unconfiguredSocialCredentials: SocialFlowCredentials = {
+  issue: () => {
+    throw new Error('Social sign-in is not configured.');
+  },
+  receipt: randomCredential,
+  digest: digestFederatedCredential,
+  providerSecrets: () => {
+    throw new Error('Social sign-in is not configured.');
+  },
+};
 
 const samlCredentials = {
   issue: () => ({ state: randomCredential(), browserBinding: randomCredential() }),
@@ -147,10 +163,15 @@ export const federatedSignInProviders: readonly FactoryProvider[] = [
   {
     provide: CompleteSocialSignIn,
     inject: [federationRuntime, CLOCK, federationWork],
+    // Built even without SOCIAL_SIGN_IN_CONFIG: a link flow started before the configuration was
+    // emptied still gets its receipt of intent `link`, recording an unavailable provider.
     useFactory: ({ social }: FederationRuntime, clock: Clock, work: SystemSocialFlowUnitOfWork) =>
-      social === null
-        ? null
-        : new CompleteSocialSignIn(social.providers, social.credentials, clock, work),
+      new CompleteSocialSignIn(
+        social?.providers ?? noSocialProviders,
+        social?.credentials ?? unconfiguredSocialCredentials,
+        clock,
+        work,
+      ),
   },
   {
     provide: StartSamlSignIn,
@@ -173,14 +194,21 @@ export const federatedSignInProviders: readonly FactoryProvider[] = [
   },
   {
     provide: signInProviderWork,
-    inject: [SystemTransactionRunner, UNIT_OF_WORK, OutboxWriter, OutboxRelay],
+    inject: [
+      SystemTransactionRunner,
+      UNIT_OF_WORK,
+      OutboxWriter,
+      OutboxRelay,
+      FEDERATED_SIGN_IN_AUTHORITY,
+    ],
     useFactory: (
       runner: SystemTransactionRunner,
       accounts: AccountsUnitOfWork,
       outbox: OutboxWriter,
       relay: OutboxRelay,
+      authority: FederationAuthority,
     ): SignInProviderUnitOfWork =>
-      new SystemSignInProviderUnitOfWork(runner, accounts, outbox, relay),
+      new SystemSignInProviderUnitOfWork(runner, accounts, outbox, relay, authority),
   },
   {
     provide: ListEnabledSignInProviders,

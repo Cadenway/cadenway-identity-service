@@ -159,7 +159,9 @@ describe('identity-service sign-in providers', () => {
     http.get('https://api.github.com/user', () => HttpResponse.json(githubUser)),
   );
   /** How organization-service answers the next membership reads. */
-  let membership: 'member' | 'absent' | 'unavailable' = 'member';
+  let membership: 'member' | 'absent' | 'unavailable' | 'removed-after-check' = 'member';
+  /** The membership organization-service holds for each account in Atelier Nord. */
+  const liveMembers = new Map<string, string>();
   let app: NestExpressApplication;
   let gateway: InternalTokenSigner;
   let migrator: pg.Pool;
@@ -431,15 +433,23 @@ describe('identity-service sign-in providers', () => {
       ]),
     );
     membershipAuthority = await startOrganizationMembershipAuthority(
-      (organizationId): Promise<SearchMembership | null> => {
+      async (organizationId, userId): Promise<SearchMembership | null> => {
         if (membership === 'unavailable') {
-          return Promise.reject(new Error('organization-service is unavailable'));
+          throw new Error('organization-service is unavailable');
         }
-        return Promise.resolve(
-          membership === 'absent' || organizationId !== samlConnection.organizationId
-            ? null
-            : { memberId: randomUUID(), role: 'member', version: 1 },
-        );
+        const memberId = liveMembers.get(userId);
+        if (
+          membership === 'absent' ||
+          organizationId !== samlConnection.organizationId ||
+          memberId === undefined
+        ) {
+          return null;
+        }
+        if (membership === 'removed-after-check') {
+          // The member leaves between this answer and the transaction of the removal.
+          await systemQuery('update memberships set removed_at = now() where id = $1', [memberId]);
+        }
+        return { memberId, role: 'member', version: 1 };
       },
     );
     vi.stubEnv('ORGANIZATION_SERVICE_URL', membershipAuthority.origin);
@@ -667,10 +677,22 @@ describe('identity-service sign-in providers', () => {
     expect(missing.status).toBe(404);
     expect(missing.body).toMatchObject({ code: 'sign-in-provider.not-found' });
 
+    /** The rows of the GitHub identity, as the release before linking looks it up. */
+    const identityRows = (): Promise<{ user_id: string; status: string }[]> =>
+      systemQuery(
+        `select user_id, status from federated_account_links
+          where provider = 'github' and subject = '734004'`,
+      );
+    const sameAccount = await finishLink(lea, await linkReceipt(lea));
+    expect(sameAccount.status).toBe(201);
+    expect(await identityRows()).toEqual([{ user_id: lea.userId, status: 'active' }]);
+    expect((await unlink(lea)).status).toBe(204);
+
     const camille = await signedIn('Camille');
     const relinked = await finishLink(camille, await linkReceipt(camille));
     expect(relinked.status).toBe(201);
     expect(relinked.body).toMatchObject({ provider: 'github', accountLabel: '@lea' });
+    expect(await identityRows()).toEqual([{ user_id: camille.userId, status: 'active' }]);
   });
 
   it('checks a SAML link with organization-service and fails closed when it cannot', async () => {
@@ -691,6 +713,25 @@ describe('identity-service sign-in providers', () => {
         createHash('sha256').update(sami.userId).digest('hex'),
       ],
     );
+    /** Stores the membership in the local copy and in organization-service. */
+    const join = async (): Promise<string> => {
+      const memberId = randomUUID();
+      await systemQuery(
+        `insert into memberships (id, organization_id, user_id, role, version)
+         values ($1, $2, $3, 'member', 1)`,
+        [memberId, samlConnection.organizationId, sami.userId],
+      );
+      liveMembers.set(sami.userId, memberId);
+      return memberId;
+    };
+    const firstMemberId = await join();
+    const linkStatus = async (): Promise<string[]> =>
+      (
+        await systemQuery<{ status: string }>(
+          `select status from federated_account_links where user_id = $1 and provider = 'github'`,
+          [sami.userId],
+        )
+      ).map(({ status }) => status);
     try {
       membership = 'unavailable';
       const unavailable = await unlink(sami);
@@ -700,9 +741,27 @@ describe('identity-service sign-in providers', () => {
       const absent = await unlink(sami);
       expect(absent.status).toBe(409);
       expect(absent.body).toMatchObject({ code: 'auth.last-sign-in-method' });
+
+      membership = 'removed-after-check';
+      const removedMeanwhile = await unlink(sami);
+      expect(removedMeanwhile.status).toBe(409);
+      expect(removedMeanwhile.body).toMatchObject({
+        code: 'auth.last-sign-in-method',
+        details: { provider: 'github' },
+      });
+      expect(
+        await systemQuery(
+          'select removed_at is not null as removed from memberships where id = $1',
+          [firstMemberId],
+        ),
+      ).toEqual([{ removed: true }]);
+      expect(await linkStatus()).toEqual(['active']);
       expect(await events('user.sign-in-provider-unlinked.v1', sami.userId)).toEqual([]);
+
+      await join();
       membership = 'member';
       expect((await unlink(sami)).status).toBe(204);
+      expect(await linkStatus()).toEqual(['revoked']);
     } finally {
       membership = 'member';
     }

@@ -15,6 +15,7 @@ function fixture() {
   let version = 0;
   let tail: Promise<void> = Promise.resolve();
   let completedTransactions = 0;
+  const labels: (string | null)[] = [];
   const connection = { provider: 'google' as const, issuer: 'https://issuer.example' };
   const credentials: SocialFlowCredentials = {
     issue: () => ({ state: 'opaque-state', browserBinding: 'opaque-browser' }),
@@ -43,8 +44,9 @@ function fixture() {
     },
     findByStateHash: (hash) =>
       Promise.resolve(flow !== null && flow.snapshot.stateHash === hash ? { flow, version } : null),
-    save: (next, expected) => {
+    save: (next, expected, label) => {
       if (version !== expected) return Promise.resolve(false);
+      if (label !== undefined) labels.push(label);
       flow = next;
       version += 1;
       return Promise.resolve(true);
@@ -98,6 +100,19 @@ function fixture() {
     isEligible,
     findLink,
     current: () => flow,
+    labels,
+    /** The callback once `SOCIAL_SIGN_IN_CONFIG` was emptied, as the composition builds it. */
+    unconfigured: new CompleteSocialSignIn(
+      { find: () => null },
+      {
+        ...credentials,
+        providerSecrets: () => {
+          throw new Error('Social sign-in is not configured.');
+        },
+      },
+      clock,
+      work,
+    ),
     /** Stores an open flow of intent `link`, as the link start does. */
     startLink: () =>
       store.insert(
@@ -257,11 +272,37 @@ describe('social link callback', () => {
     },
   );
 
-  it('issues a sign-in receipt without an intent', async () => {
+  it('still issues a link receipt recording a failure once the provider is no longer configured', async () => {
     const f = fixture();
+    await f.startLink();
+    await expect(f.unconfigured.execute(f.callback)).resolves.toMatchObject({
+      kind: 'issued',
+      intent: 'link',
+    });
+    expect(f.current()?.snapshot.phase).toMatchObject({
+      continuation: { outcome: { kind: 'failed' } },
+    });
+    expect(f.verify).not.toHaveBeenCalled();
+  });
+
+  it('answers a sign-in callback as unavailable once the provider is no longer configured', async () => {
+    const f = fixture();
+    await f.start.execute({ provider: 'google', rememberMe: false });
+    await expect(f.unconfigured.execute(f.callback)).resolves.toEqual({ kind: 'unavailable' });
+  });
+
+  it('issues a sign-in receipt without an intent, its label stored beside the state', async () => {
+    const f = fixture();
+    f.verify.mockResolvedValueOnce({
+      connection: { provider: 'google', issuer: 'https://issuer.example' },
+      subject: 'subject',
+      accountLabel: 'camille.martin@ateliernord.fr',
+    } as never);
     await f.start.execute({ provider: 'google', rememberMe: false });
     const result = await f.complete.execute(f.callback);
     expect(result).toMatchObject({ kind: 'issued' });
     expect(result).not.toHaveProperty('intent');
+    expect(f.labels).toEqual(['camille.martin@ateliernord.fr']);
+    expect(JSON.stringify(f.current()?.snapshot)).not.toContain('ateliernord');
   });
 });

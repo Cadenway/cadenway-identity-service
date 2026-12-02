@@ -235,9 +235,9 @@ describe('FinishSignInProviderLink', () => {
     f.providers.state.links[0] = { ...previous, status: 'revoked' };
     f.callback({ kind: 'verified', subject: '482', accountLabel: '@cmartin' });
     await expect(f.finish.execute(f.input)).resolves.toMatchObject({ provider: 'github' });
-    expect(f.providers.state.links.map(({ userId, status }) => ({ userId, status }))).toEqual([
-      { userId: f.theo.id, status: 'revoked' },
-      { userId: f.camille.id, status: 'active' },
+    expect(f.providers.state.links).toMatchObject([
+      { userId: f.camille.id, status: 'active', accountLabel: '@cmartin' },
     ]);
+    expect(f.providers.state.links.map(({ id }) => id)).not.toContain(previous.id);
   });
 });

@@ -56,7 +56,8 @@ const APP_ROLE: string = 'identity_app';
  * migrator builds each with `CREATE INDEX CONCURRENTLY` once the migrations committed, outside any
  * transaction, as `finishOutboxLeaseMigration` does for the outbox: an index left invalid by an
  * interrupted build is dropped concurrently and built again, and one whose definition differs
- * stops the migration. Added by migration 0014 (deletion of an organization).
+ * stops the migration. Added by migration 0014 (deletion of an organization) and migration 0016 (one
+ * active link per account and provider).
  *
  * @type {readonly { readonly name: string; readonly definition: string; readonly create: string }[]}
  */
@@ -80,13 +81,6 @@ const concurrentIndexes: readonly {
       'create index concurrently if not exists organization_choices_organization_id_index on public.organization_choices using btree (organization_id)',
   },
   {
-    name: 'federated_account_links_active_identity_unique',
-    definition:
-      "CREATE UNIQUE INDEX federated_account_links_active_identity_unique ON public.federated_account_links USING btree (identity_hash) WHERE (status = 'active'::text)",
-    create:
-      "create unique index concurrently if not exists federated_account_links_active_identity_unique on public.federated_account_links using btree (identity_hash) where status = 'active'",
-  },
-  {
     name: 'federated_account_links_active_provider_unique',
     definition:
       "CREATE UNIQUE INDEX federated_account_links_active_provider_unique ON public.federated_account_links USING btree (user_id, provider) WHERE (status = 'active'::text)",
@@ -96,26 +90,12 @@ const concurrentIndexes: readonly {
 ];
 
 /**
- * Constant retiredIndexes
- *
- * @description
- * Indexes the schemas no longer declare, dropped concurrently once every index of
- * `concurrentIndexes` is valid, so the rule a retired index enforced holds through its replacement
- * first. Added by migration 0016: the unique index on every identity digest of
- * `federated_account_links`, which kept a revoked identity from being linked again, is replaced by
- * `federated_account_links_active_identity_unique`.
- *
- * @type {readonly string[]}
- */
-const retiredIndexes: readonly string[] = ['federated_account_links_identity_hash_unique'];
-
-/**
  * Function finishConcurrentIndexes
  *
  * @description
  * Builds the indexes of `concurrentIndexes` that are missing or invalid, concurrently, in the
- * session of the migrator that holds the migration lock, outside any transaction, then drops the
- * `retiredIndexes` concurrently. Idempotent: a valid index is left as it is.
+ * session of the migrator that holds the migration lock, outside any transaction. Idempotent: a
+ * valid index is left as it is.
  *
  * @param {pg.PoolClient} client - The session of the migrator, outside a transaction.
  * @returns {Promise<void>} Resolves once every index is valid.
@@ -140,9 +120,6 @@ async function finishConcurrentIndexes(client: pg.PoolClient): Promise<void> {
     if (current?.valid !== true) {
       await client.query(index.create);
     }
-  }
-  for (const name of retiredIndexes) {
-    await client.query(`drop index concurrently if exists public.${name}`);
   }
 }
 

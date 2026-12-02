@@ -18,12 +18,16 @@ import { DrizzleFederatedSignInFlowRepository } from '../../repositories/federat
  */
 export class SystemSignInProviderUnitOfWork implements SignInProviderUnitOfWork {
   // #region Constructor
-  /** Joins the runner of the kit to the accounts unit of work. */
+  /**
+   * Joins the runner of the kit to the accounts unit of work; the membership lock of the memberships
+   * module joins the same system transaction.
+   */
   public constructor(
     private readonly runner: SystemTransactionRunner,
     private readonly accounts: AccountsUnitOfWork,
     private readonly outbox: OutboxWriter,
     private readonly relay: OutboxRelay,
+    private readonly memberships: Pick<SignInProviderStore, 'activeMembershipId'>,
   ) {}
   // #endregion
 
@@ -58,6 +62,8 @@ export class SystemSignInProviderUnitOfWork implements SignInProviderUnitOfWork 
               saveFlow: (flow, version) => flows.save(flow, version),
               socialLinks: (userId) => links.listActiveSocial(userId),
               samlLinks: (userId) => links.listActiveSaml(userId),
+              activeMembershipId: (userId, organizationId) =>
+                this.memberships.activeMembershipId(userId, organizationId),
               activeLinkOwner: (identity) =>
                 identity.provider === 'saml'
                   ? Promise.reject(new Error('A sign-in provider link is always social.'))

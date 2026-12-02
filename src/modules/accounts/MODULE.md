@@ -176,15 +176,25 @@ provider identity required to look up an existing link and its display label: th
 state and calls the provider outside the database transaction.
 
 Migration 0016 (`@cadenway/contracts` 0.60.0, sign-in providers) adds `account_label` (the display
-label of the provider account, its check added `NOT VALID`) and `last_used_at` to
-`federated_account_links`, expand only. The unique index on every identity digest kept a revoked
-identity from being linked again: `src/migrate.ts` builds the unique indexes on active rows only
-(`federated_account_links_active_identity_unique` on the digest,
-`federated_account_links_active_provider_unique` on the account and the provider) with
-`CREATE INDEX CONCURRENTLY` once the migrations committed, then drops the former index
-concurrently, so the digest stays unique at every moment. A build stops on a duplicate active
-provider of an account, which no released version could write. Rolling back to the previous image
-leaves both columns unread and unwritten; that image never inserts a link.
+label of the provider account) and `last_used_at` to `federated_account_links`, and
+`account_label` to `federated_sign_in_flows`, expand only, their checks added `NOT VALID`. The
+unique index on every identity digest stays: an identity keeps one row, which linking it again
+after its removal reactivates for the same or another account, with a new link id (so a challenge
+or receipt bound to the removed link never applies to the new one) and a new `created_at`. A lookup
+by digest therefore finds one row through that index, the unordered `LIMIT 1` of the previous
+release included. `src/migrate.ts` builds `federated_account_links_active_provider_unique` (one
+active link per account and provider) with `CREATE INDEX CONCURRENTLY` once the migrations
+committed; a build stops on a duplicate active provider of an account, which no released version
+could write.
+
+The label a social sign-in callback captures is stored in `federated_sign_in_flows.account_label`,
+never in `state`: the previous release rebuilds the state from the members it knows and its save
+compares the rebuilt state with the stored one, so any other member would make its finish refuse a
+receipt issued by this release. A sign-in state keeps exactly that shape (the aggregate spec replays
+the previous copy). A flow of intent `link` carries its binding and outcome in `state`; the
+previous release refuses it at the claim (the binding makes the state differ) and has no link
+finish route. Rolling back to the previous image leaves the new columns unread and unwritten; that
+image never inserts a link.
 
 `SOCIAL_SIGN_IN_CONFIG` enables the providers. A social sign-in only reaches an account linked in
 `federated_account_links`, and a link is created only by the link finish of an account signed in by
@@ -579,7 +589,7 @@ None.
   account `version`.
 - A provider identity (provider, issuer, subject) belongs to one account at most through an active
   link, and an account has at most one active link per provider; a revoked identity can be linked
-  again, to any account. A link is never made by matching addresses: the address of the provider
+  again, to any account, which reactivates its single row under a new link id. A link is never made by matching addresses: the address of the provider
   account is never compared with the address of the account, and an identity linked elsewhere is
   refused without merging or naming the other account.
 - A flow of intent `link` is bound to the account and the session that started it, with a recent
@@ -590,11 +600,18 @@ None.
 - The display label of a link (`@login` for GitHub, the `email` claim for Google and Microsoft,
   `@preferred_username` for GitLab, `null` without a usable one) is display only. It is captured at
   the link and refreshed, with `last_used_at`, by each federated sign-in through the link that opens
-  a session or a challenge.
+  a session or a challenge (a receipt without a captured label, such as one of the previous
+  release, keeps the stored label).
+- A flow of intent `link` started before `SOCIAL_SIGN_IN_CONFIG` was emptied still gets its receipt
+  of intent `link` at the callback, recording the unavailable provider as a failure, so the gateway
+  routes it to the link finish (`auth.provider-link-failed`); a sign-in callback then answers
+  `503 auth.federated-unavailable`.
 - A link is removed only while another sign-in method remains, under the lock of the account: a
   password, another active link whose provider is configured, or an active SAML link whose
   connection is configured and whose membership organization-service confirms live, outside the
-  transaction, before every check runs again; when it cannot, the removal fails closed with
+  transaction, before every check runs again; under the lock the local active membership of that
+  organization must be the confirmed member id, the match a SAML sign-in requires, so a member who
+  left in between does not count. When the membership cannot be read, the removal fails closed with
   `503 organization.unavailable` and keeps the link. A link whose provider is not configured never
   counts and its removal is never refused.
 - Never logged, never stored in clear by this module: a password, a code, a token, a reset link, the

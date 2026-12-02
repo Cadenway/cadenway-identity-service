@@ -414,7 +414,7 @@ describe('identity-service wiring', () => {
     expect(journal.rows).toEqual([{ applied: migrationCount }]);
   });
 
-  it('builds the indexes of the live tables concurrently after the migrations, again when one is missing, and drops the retired one', async () => {
+  it('builds the indexes of the live tables concurrently after the migrations, and again when one is missing', async () => {
     const indexes = async (): Promise<{ relname: string; indisvalid: boolean }[]> =>
       (
         await migrator.query<{ relname: string; indisvalid: boolean }>(
@@ -423,15 +423,14 @@ describe('identity-service wiring', () => {
             where c.relnamespace = 'public'::regnamespace
               and c.relname in ('sessions_organization_id_index',
                                 'organization_choices_organization_id_index',
-                                'federated_account_links_active_identity_unique',
                                 'federated_account_links_active_provider_unique',
                                 'federated_account_links_identity_hash_unique')
             order by c.relname`,
         )
       ).rows;
     const valid = [
-      { relname: 'federated_account_links_active_identity_unique', indisvalid: true },
       { relname: 'federated_account_links_active_provider_unique', indisvalid: true },
+      { relname: 'federated_account_links_identity_hash_unique', indisvalid: true },
       { relname: 'organization_choices_organization_id_index', indisvalid: true },
       { relname: 'sessions_organization_id_index', indisvalid: true },
     ];

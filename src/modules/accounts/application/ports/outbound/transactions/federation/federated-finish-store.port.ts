@@ -7,10 +7,15 @@ import type { AccountsStore } from '../../../../models/transactions/accounts-sto
 /** The locked receipt, account, membership and policy of one sign-in transaction. */
 export interface FederatedFinishStore extends AccountsStore {
   // #region Methods
-  /** Locks the flow selected by its continuation digest. */
-  findByReceiptHash(
-    hash: string,
-  ): Promise<{ readonly flow: FederatedSignInFlow; readonly version: number } | null>;
+  /**
+   * Locks the flow selected by its continuation digest, with the display label its social callback
+   * captured (`null` for none, or a receipt of the previous release).
+   */
+  findByReceiptHash(hash: string): Promise<{
+    readonly flow: FederatedSignInFlow;
+    readonly version: number;
+    readonly accountLabel: string | null;
+  } | null>;
 
   /** Saves the receipt transition in the current transaction. */
   save(flow: FederatedSignInFlow, version: number): Promise<boolean>;
@@ -26,8 +31,8 @@ export interface FederatedFinishStore extends AccountsStore {
 
   /**
    * Records a sign-in through an active social link that opened a session or a challenge: its
-   * `lastUsedAt`, and its display label from the verified callback unless the receipt predates it.
+   * `lastUsedAt`, and its display label when the callback captured one.
    */
-  recordLinkUse(linkId: string, accountLabel: string | null | undefined, now: Date): Promise<void>;
+  recordLinkUse(linkId: string, accountLabel: string | null, now: Date): Promise<void>;
   // #endregion
 }
