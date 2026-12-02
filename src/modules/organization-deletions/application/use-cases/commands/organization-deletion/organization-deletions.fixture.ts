@@ -1,5 +1,6 @@
 import { OrganizationDeletion } from '../../../../domain/aggregates/organization-deletion/organization-deletion.aggregate.js';
 import type { OrganizationDeletionState } from '../../../../domain/value-objects/organization-deletion/organization-deletion-state.value-object.js';
+import type { DeletionRecoveryState } from '../../../models/organization-deletion/deletion-recovery-state.model.js';
 import type { DeletedOrganizationPage } from '../../../models/organization-deletion/deleted-organization-page.model.js';
 import type { OrganizationDeletionStore } from '../../../models/organization-deletion/organization-deletion-store.model.js';
 import type { OrganizationContexts } from '../../../ports/outbound/context/organization-deletion/organization-contexts.port.js';
@@ -178,8 +179,17 @@ export class FakeDeletedOrganizations implements DeletedOrganizations {
 /** A fake recovery table over the fake deletion states. */
 export class InMemoryDeletionRecovery implements DeletionRecoveryUnitOfWork {
   // #region Properties
-  /** The stored cursor. */
+  /** The stored cursor of the tail. */
   public cursor: string | null = null;
+
+  /** When the full scan in progress started. */
+  public scanStartedAt: Date | null = null;
+
+  /** The checkpoint of the full scan in progress. */
+  public scanCursor: string | null = null;
+
+  /** When the last full scan that finished started. */
+  public lastFullScanAt: Date | null = null;
   // #endregion
 
   // #region Constructor
@@ -188,14 +198,42 @@ export class InMemoryDeletionRecovery implements DeletionRecoveryUnitOfWork {
   // #endregion
 
   // #region Methods
-  /** Reads the cursor. */
-  public readCursor(): Promise<string | null> {
-    return Promise.resolve(this.cursor);
+  /** Reads where the recovery stands. */
+  public readState(): Promise<DeletionRecoveryState> {
+    return Promise.resolve({
+      cursor: this.cursor,
+      scanStartedAt: this.scanStartedAt,
+      scanCursor: this.scanCursor,
+      lastFullScanAt: this.lastFullScanAt,
+    });
   }
 
-  /** Stores the cursor. */
+  /** Stores the cursor of the tail. */
   public saveCursor(cursor: string | null): Promise<void> {
     this.cursor = cursor;
+    return Promise.resolve();
+  }
+
+  /** Starts a full scan. */
+  public startFullScan(startedAt: Date): Promise<void> {
+    this.scanStartedAt = startedAt;
+    this.scanCursor = null;
+    return Promise.resolve();
+  }
+
+  /** Stores the checkpoint of the full scan. */
+  public saveScanCursor(cursor: string | null): Promise<void> {
+    this.scanCursor = cursor;
+    return Promise.resolve();
+  }
+
+  /** Ends the full scan. */
+  public finishFullScan(): Promise<void> {
+    if (this.scanStartedAt !== null) {
+      this.lastFullScanAt = this.scanStartedAt;
+    }
+    this.scanStartedAt = null;
+    this.scanCursor = null;
     return Promise.resolve();
   }
 

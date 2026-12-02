@@ -32,6 +32,9 @@ export class InMemoryMemberships implements MembershipsUnitOfWork {
    * @type {number}
    */
   public writes: number = 0;
+
+  /** The organizations deleted for good, with their tombstone. */
+  public readonly deletedOrganizations: Set<string> = new Set<string>();
   // #endregion
 
   // #region Methods
@@ -69,6 +72,8 @@ export class InMemoryMemberships implements MembershipsUnitOfWork {
         writes.count += 1;
         return Promise.resolve();
       },
+      isOrganizationDeleted: (organizationId: string): Promise<boolean> =>
+        Promise.resolve(this.deletedOrganizations.has(organizationId)),
       findActive: (organizationId: string, userId: string): Promise<Membership | null> => {
         const state: MembershipState | undefined = [...rows.values()].findLast(
           (row: MembershipState) =>
@@ -155,8 +160,6 @@ function latestActive(
  */
 export class InMemoryDeletedOrganizations implements DeletedOrganizationsUnitOfWork {
   // #region Properties
-  /** The organizations with a tombstone. */
-  public readonly tombstones: Set<string> = new Set<string>();
   // #endregion
 
   // #region Constructor
@@ -169,12 +172,12 @@ export class InMemoryDeletedOrganizations implements DeletedOrganizationsUnitOfW
   // #region Methods
   /** Whether the organization has a tombstone. */
   public isDeleted(organizationId: string): Promise<boolean> {
-    return Promise.resolve(this.tombstones.has(organizationId));
+    return Promise.resolve(this.memberships.deletedOrganizations.has(organizationId));
   }
 
   /** Records the tombstone. */
   public record(organizationId: string): Promise<void> {
-    this.tombstones.add(organizationId);
+    this.memberships.deletedOrganizations.add(organizationId);
     return Promise.resolve();
   }
 

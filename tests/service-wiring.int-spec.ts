@@ -110,6 +110,7 @@ const businessTables = [
   'saml_assertion_replays',
   'security_key_registrations',
   'security_keys',
+  'session_deletion_clearances',
   'sessions',
   'sign_in_attempts',
   'sign_in_challenges',
@@ -473,6 +474,7 @@ describe('identity-service wiring', () => {
       'realtime_tickets',
       'saml_account_links',
       'saml_assertion_replays',
+      'session_deletion_clearances',
       'sessions',
     ]);
     expect(tables.rows).toEqual(
@@ -513,6 +515,10 @@ describe('identity-service wiring', () => {
       {
         tablename: 'saml_assertion_replays',
         policyname: 'saml_assertion_replays_organization_isolation',
+      },
+      {
+        tablename: 'session_deletion_clearances',
+        policyname: 'session_deletion_clearances_organization_isolation',
       },
       { tablename: 'sessions', policyname: 'sessions_organization_isolation' },
     ]);

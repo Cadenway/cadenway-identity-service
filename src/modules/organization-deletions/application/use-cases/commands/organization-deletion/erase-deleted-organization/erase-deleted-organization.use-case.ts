@@ -1,17 +1,22 @@
 import type { OrganizationDeletionStore } from '../../../../models/organization-deletion/organization-deletion-store.model.js';
 import type { OrganizationDataEraser } from '../../../../ports/outbound/erasure/organization-deletion/organization-data-eraser.port.js';
 import type { OrganizationContexts } from '../../../../ports/outbound/context/organization-deletion/organization-contexts.port.js';
+import type { OrganizationSessions } from '../../../../ports/outbound/sessions/organization-deletion/organization-sessions.port.js';
 import type { Clock } from '../../../../ports/outbound/time/organization-deletion/clock.port.js';
 import type { OrganizationDeletionsUnitOfWork } from '../../../../ports/outbound/transactions/organization-deletion/organization-deletions-unit-of-work.port.js';
-import type { ClearDeletingOrganizationSessions } from '../clear-deleting-organization-sessions/clear-deleting-organization-sessions.use-case.js';
 import type { EraseDeletedOrganizationInput } from './erase-deleted-organization.input.js';
+
+/** Sessions settled per system transaction. */
+const SESSION_BATCH_SIZE: number = 100;
 
 /** Rows each eraser deletes per tenant transaction. */
 const BATCH_SIZE: number = 500;
 
 /**
  * Erases the data of an organization deleted for good (`organization.deleted.v1`, best effort, no
- * acknowledgement in this version): first the sessions still acting on it leave it, then each
+ * acknowledgement in this version): first the sessions that still name it are settled (an idle
+ * one closed for good, so losing the authentication policy can never revive it; an open one made to
+ * leave the organization), then each
  * eraser deletes its rows in bounded batches, each in its own tenant transaction of the
  * organization, in the order given (the personal API tokens first), until a batch deletes nothing;
  * last, the deletion state records the erasure. Emits no event per erased row. Idempotent and
@@ -24,7 +29,7 @@ export class EraseDeletedOrganization {
   /** Binds the state, the sessions, the erasers, the clock and the organization contexts. */
   public constructor(
     private readonly unitOfWork: OrganizationDeletionsUnitOfWork,
-    private readonly sessions: ClearDeletingOrganizationSessions,
+    private readonly sessions: OrganizationSessions,
     private readonly erasers: readonly OrganizationDataEraser[],
     private readonly clock: Clock,
     private readonly contexts: OrganizationContexts,
@@ -48,7 +53,11 @@ export class EraseDeletedOrganization {
     if (!pending) {
       return false;
     }
-    await this.sessions.execute({ organizationId: input.organizationId }, signal);
+    let settled: number;
+    do {
+      signal.throwIfAborted();
+      settled = await this.sessions.endBatch(input.organizationId, SESSION_BATCH_SIZE);
+    } while (settled === SESSION_BATCH_SIZE);
     for (const eraser of this.erasers) {
       let count: number;
       do {

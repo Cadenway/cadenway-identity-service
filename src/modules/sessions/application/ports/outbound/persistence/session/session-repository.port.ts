@@ -122,10 +122,30 @@ export interface SessionRepository {
   /**
    * Reads and locks at most `limit` sessions open at an instant (neither revoked, expired nor idle
    * beyond the inactivity of their organization) whose current organization is `organizationId`,
-   * in the order of their ids, through the index on `organization_id`. Called in a system
-   * transaction: the sessions belong to accounts and only name the organization.
+   * that did not leave it yet for the deletion `deletionId`, in the order of their ids, through the
+   * index on `organization_id`. Called in a system transaction: the sessions belong to accounts and
+   * only name the organization.
    */
-  lockOpenActingOn(organizationId: string, now: Date, limit: number): Promise<Session[]>;
+  lockOpenActingOn(
+    organizationId: string,
+    deletionId: string,
+    now: Date,
+    limit: number,
+  ): Promise<Session[]>;
+
+  /** Records that a session left the organization for the deletion `deletionId`. */
+  recordDeletionClearance(
+    session: Session,
+    organizationId: string,
+    deletionId: string,
+  ): Promise<void>;
+
+  /**
+   * Reads and locks at most `limit` sessions neither revoked nor expired at an instant, idle ones
+   * included, whose current organization is `organizationId`, in the order of their ids, through
+   * the index on `organization_id`, in a system transaction.
+   */
+  lockUnendedActingOn(organizationId: string, now: Date, limit: number): Promise<Session[]>;
 
   /**
    * Method countOpen

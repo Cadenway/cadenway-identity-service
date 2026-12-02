@@ -59,6 +59,13 @@ export interface MembershipRepository {
    */
   findActive(organizationId: string, userId: string): Promise<Membership | null>;
 
+  /**
+   * Whether the organization is deleted for good (its tombstone), read under the shared lock of
+   * the organization that the record of the tombstone takes exclusively, held until the transaction
+   * ends.
+   */
+  isOrganizationDeleted(organizationId: string): Promise<boolean>;
+
   /** Locks the latest active membership for this organization and account until transaction end. */
   lockActive(organizationId: string, userId: string): Promise<Membership | null>;
 

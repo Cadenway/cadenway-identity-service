@@ -1,17 +1,23 @@
 import type { TenantTransactionRunner } from '@cadenway/nest-common/database';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 
 import type { OrganizationSessionDataUnitOfWork } from '../../../../../application/ports/outbound/transactions/session/organization-session-data-unit-of-work.port.js';
 import policies from '../../schemas/authentication-policy/authentication-policy.schema.js';
 import choices from '../../schemas/session/organization-choice.schema.js';
 import tickets from '../../schemas/session/realtime-ticket.schema.js';
+import clearances from '../../schemas/session/session-deletion-clearance.schema.js';
+import sessions from '../../schemas/session/session.schema.js';
 
 /**
  * Erases the session data of an organization deleted for good in the tenant transaction of the
  * organization context, which the forced policies of the three tables limit to that organization;
  * every statement also names it. The choices are read through their index on `organization_id`,
  * the policy by its key, and the tickets, which live 60 seconds and are purged every minute, by a
- * bounded scan of their small table.
+ * bounded scan of their small table; the clearances of its sessions through their index on
+ * `organization_id`. The policy is deleted last, and only once no session neither revoked nor
+ * expired still names the organization (`EndOrganizationSessions` settled them before): losing it
+ * would give such a session the longer inactivity of a session without organization. When one is
+ * still there, the batch fails and the erasure job retries, settling the sessions first.
  */
 export class TenantOrganizationSessionDataUnitOfWork implements OrganizationSessionDataUnitOfWork {
   // #region Constructor
@@ -43,12 +49,40 @@ export class TenantOrganizationSessionDataUnitOfWork implements OrganizationSess
         .where(
           and(eq(tickets.organizationId, organizationId), inArray(tickets.tokenHash, ticketBatch)),
         );
+      const clearanceBatch = db
+        .select({ deletionId: clearances.deletionId, sessionId: clearances.sessionId })
+        .from(clearances)
+        .where(eq(clearances.organizationId, organizationId))
+        .limit(limit);
+      const deletedClearances = await db
+        .delete(clearances)
+        .where(
+          and(
+            eq(clearances.organizationId, organizationId),
+            inArray(sql`(${clearances.deletionId}, ${clearances.sessionId})`, clearanceBatch),
+          ),
+        );
+      const unended = await db
+        .select({ id: sessions.id })
+        .from(sessions)
+        .where(
+          and(
+            eq(sessions.organizationId, organizationId),
+            isNull(sessions.revokedAt),
+            gt(sessions.expiresAt, sql`now()`),
+          ),
+        )
+        .limit(1);
+      if (unended.length > 0) {
+        throw new Error('A session still acts on the deleted organization: the erasure retries.');
+      }
       const deletedPolicies = await db
         .delete(policies)
         .where(eq(policies.organizationId, organizationId));
       return (
         (deletedChoices.rowCount ?? 0) +
         (deletedTickets.rowCount ?? 0) +
+        (deletedClearances.rowCount ?? 0) +
         (deletedPolicies.rowCount ?? 0)
       );
     });

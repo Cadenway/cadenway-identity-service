@@ -182,6 +182,10 @@ then, within 7 days of its outbox retention, organization-service publishes the 
   new `memberId`, hence a new row.
 - The role is the role of the highest version applied. Only `organization.ownership-transferred.v1`
   gives or takes the role `owner` after a membership begins.
+- `FindActiveMembership` answers no membership in an organization deleted for good, reading its
+  tombstone under the same shared lock: a sign-in that opens a session in its last organization
+  either commits before the tombstone, and the erasure then settles the session, or sees the
+  tombstone and opens without an organization.
 - A membership of an organization deleted for good is never written again: its tombstone drops
   every later member event and transfer of ownership of the organization (`ApplyMembershipChange`
   and `ApplyOwnershipTransfer` check it in the transaction of the event, under a shared advisory

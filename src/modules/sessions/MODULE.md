@@ -63,6 +63,7 @@ port uses `LockActiveMembership` to hold the active membership in the ticket tra
 | `public/authentication-policy/check-organization-access`   | api-tokens                                   |
 | `public/session/clear-organization-sessions`               | organization-deletions                       |
 | `public/session/erase-organization-session-data`           | organization-deletions                       |
+| `public/session/end-organization-sessions`                 | organization-deletions                       |
 
 `SessionsModule` exports the providers `OpenSession`, `CheckSessionAuthentication`,
 `AuthenticateSession`, `EndRecentAuthentication`, `RevokeUserSessions`, `CountOpenSessions`,
@@ -89,19 +90,28 @@ makes at most a batch of the sessions open at that instant and acting on the org
 would give it the longer inactivity of a session without organization), each with
 `session.organization-changed.v1`, in one system transaction of its own, and
 `EraseOrganizationSessionData`, which deletes a batch of the last choices that name an organization
-deleted for good, its authentication policy and its realtime tickets in the tenant transaction of
-the organization context of its caller. The organization-deletions module calls both.
+deleted for good, its realtime tickets, the clearances of its sessions and, once no unended session
+names the organization, its authentication policy, in the tenant transaction of the organization
+context of its caller; and `EndOrganizationSessions`, which settles a batch of the sessions
+neither revoked nor expired that still name an organization deleted for good, in a system
+transaction: one idle beyond the inactivity of its policy is closed for good, without an event,
+before the policy goes, and an open one leaves the organization with its event.
+`ClearOrganizationSessions` records each session it clears for the deletion
+(`session_deletion_clearances`) with its event and never takes one already recorded, so a retry
+leaves alone a session that chose the organization again. The organization-deletions module calls
+the three.
 
 ## Owned tables
 
-| Table                     | Key                       | Organization scoping                                        |
-| ------------------------- | ------------------------- | ----------------------------------------------------------- |
-| `sessions`                | `id`, unique `token_hash` | `organization_id`, the current one or `null`; policy forced |
-| `organization_choices`    | `user_id`                 | `organization_id`, the last one chosen; policy forced       |
-| `trusted_devices`         | `id`, unique `token_hash` | none: a device of an account                                |
-| `two_step_enrollments`    | `user_id`                 | none: a fact of an account                                  |
-| `authentication_policies` | `organization_id`         | `organization_id`, tenant table; policy forced              |
-| `realtime_tickets`        | `token_hash`              | `organization_id`, bound to the session; policy forced      |
+| Table                         | Key                         | Organization scoping                                        |
+| ----------------------------- | --------------------------- | ----------------------------------------------------------- |
+| `sessions`                    | `id`, unique `token_hash`   | `organization_id`, the current one or `null`; policy forced |
+| `organization_choices`        | `user_id`                   | `organization_id`, the last one chosen; policy forced       |
+| `trusted_devices`             | `id`, unique `token_hash`   | none: a device of an account                                |
+| `two_step_enrollments`        | `user_id`                   | none: a fact of an account                                  |
+| `authentication_policies`     | `organization_id`           | `organization_id`, tenant table; policy forced              |
+| `realtime_tickets`            | `token_hash`                | `organization_id`, bound to the session; policy forced      |
+| `session_deletion_clearances` | `(deletion_id, session_id)` | `organization_id`, of the deletion; policy forced           |
 
 `sessions` was created by `migrations/0001_accounts_and_sessions.sql`; its `organization_id` and
 `member_id` (the membership it acts through, both `null` together) and `organization_choices` by

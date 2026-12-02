@@ -22,6 +22,7 @@ import { MembershipsModule } from '../memberships/memberships.module.js';
 import { EraseOrganizationMemberships } from '../memberships/public/membership/erase-organization-memberships.js';
 import { RecordDeletedOrganization } from '../memberships/public/membership/record-deleted-organization.js';
 import { ClearOrganizationSessions } from '../sessions/public/session/clear-organization-sessions.js';
+import { EndOrganizationSessions } from '../sessions/public/session/end-organization-sessions.js';
 import { EraseOrganizationSessionData } from '../sessions/public/session/erase-organization-session-data.js';
 import { SessionsModule } from '../sessions/sessions.module.js';
 import type { OrganizationContexts } from './application/ports/outbound/context/organization-deletion/organization-contexts.port.js';
@@ -35,7 +36,6 @@ import type { OrganizationDeletionsUnitOfWork } from './application/ports/outbou
 import { ApplyOrganizationDeleted } from './application/use-cases/commands/organization-deletion/apply-organization-deleted/apply-organization-deleted.use-case.js';
 import { ApplyOrganizationDeletionCancelled } from './application/use-cases/commands/organization-deletion/apply-organization-deletion-cancelled/apply-organization-deletion-cancelled.use-case.js';
 import { ApplyOrganizationDeletionScheduled } from './application/use-cases/commands/organization-deletion/apply-organization-deletion-scheduled/apply-organization-deletion-scheduled.use-case.js';
-import { ClearDeletingOrganizationSessions } from './application/use-cases/commands/organization-deletion/clear-deleting-organization-sessions/clear-deleting-organization-sessions.use-case.js';
 import { ClearScheduledOrganizationSessions } from './application/use-cases/commands/organization-deletion/clear-scheduled-organization-sessions/clear-scheduled-organization-sessions.use-case.js';
 import { EraseDeletedOrganization } from './application/use-cases/commands/organization-deletion/erase-deleted-organization/erase-deleted-organization.use-case.js';
 import { StartDeletionRecovery } from './application/use-cases/commands/organization-deletion/start-deletion-recovery/start-deletion-recovery.use-case.js';
@@ -53,6 +53,9 @@ const UNIT_OF_WORK: unique symbol = Symbol('OrganizationDeletionsUnitOfWork');
 
 /** Identifies the system unit of work of the recovery. */
 const RECOVERY_UNIT_OF_WORK: unique symbol = Symbol('DeletionRecoveryUnitOfWork');
+
+/** Identifies the sessions of an organization, bound to the sessions module. */
+const ORGANIZATION_SESSIONS: unique symbol = Symbol('OrganizationDeletionSessions');
 
 /** Identifies the organization contexts of the trusted entry points. */
 const CONTEXTS: unique symbol = Symbol('OrganizationDeletionContexts');
@@ -154,22 +157,24 @@ const providers: Provider[] = [
     },
   },
   {
-    provide: ClearDeletingOrganizationSessions,
-    inject: [ClearOrganizationSessions],
-    useFactory: (clear: ClearOrganizationSessions): ClearDeletingOrganizationSessions => {
-      const sessions: OrganizationSessions = {
-        clearBatch: (organizationId: string, limit: number): Promise<number> =>
-          clear.execute({ organizationId, limit }),
-      };
-      return new ClearDeletingOrganizationSessions(sessions);
-    },
+    provide: ORGANIZATION_SESSIONS,
+    inject: [ClearOrganizationSessions, EndOrganizationSessions],
+    useFactory: (
+      clear: ClearOrganizationSessions,
+      end: EndOrganizationSessions,
+    ): OrganizationSessions => ({
+      clearBatch: (organizationId: string, deletionId: string, limit: number): Promise<number> =>
+        clear.execute({ organizationId, deletionId, limit }),
+      endBatch: (organizationId: string, limit: number): Promise<number> =>
+        end.execute({ organizationId, limit }),
+    }),
   },
   {
     provide: ClearScheduledOrganizationSessions,
-    inject: [UNIT_OF_WORK, ClearDeletingOrganizationSessions, CLOCK, CONTEXTS],
+    inject: [UNIT_OF_WORK, ORGANIZATION_SESSIONS, CLOCK, CONTEXTS],
     useFactory: (
       unitOfWork: OrganizationDeletionsUnitOfWork,
-      sessions: ClearDeletingOrganizationSessions,
+      sessions: OrganizationSessions,
       clock: Clock,
       contexts: OrganizationContexts,
     ): ClearScheduledOrganizationSessions =>
@@ -179,7 +184,7 @@ const providers: Provider[] = [
     provide: EraseDeletedOrganization,
     inject: [
       UNIT_OF_WORK,
-      ClearDeletingOrganizationSessions,
+      ORGANIZATION_SESSIONS,
       EraseOrganizationApiTokens,
       EraseOrganizationSessionData,
       EraseOrganizationSamlData,
@@ -189,7 +194,7 @@ const providers: Provider[] = [
     ],
     useFactory: (
       unitOfWork: OrganizationDeletionsUnitOfWork,
-      sessions: ClearDeletingOrganizationSessions,
+      sessions: OrganizationSessions,
       apiTokens: EraseOrganizationApiTokens,
       sessionData: EraseOrganizationSessionData,
       samlData: EraseOrganizationSamlData,

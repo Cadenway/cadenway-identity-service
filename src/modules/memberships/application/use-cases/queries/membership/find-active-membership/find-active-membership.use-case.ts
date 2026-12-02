@@ -53,14 +53,19 @@ export class FindActiveMembership {
    *
    * @param {FindActiveMembershipInput} input - The organization and the account.
    * @returns {Promise<FindActiveMembershipOutput | null>} The membership, or `null` when the account
-   * is not a member, was removed, or its membership has not reached this service yet.
+   * is not a member, was removed, or its membership has not reached this service yet, or the
+   * organization is deleted for good: its tombstone is read under the shared lock of the
+   * organization, so the opening of a session in progress either commits before the final deletion
+   * records it, and the erasure then makes the session leave, or sees it and opens without it.
    */
   public async execute(
     input: FindActiveMembershipInput,
   ): Promise<FindActiveMembershipOutput | null> {
     const membership: Membership | null = await this.unitOfWork.run(
-      (memberships: MembershipRepository): Promise<Membership | null> =>
-        memberships.findActive(input.organizationId, input.userId),
+      async (memberships: MembershipRepository): Promise<Membership | null> =>
+        (await memberships.isOrganizationDeleted(input.organizationId))
+          ? null
+          : memberships.findActive(input.organizationId, input.userId),
     );
     if (membership === null) {
       return null;

@@ -211,6 +211,8 @@ async function runMigrator(): Promise<void> {
 }
 
 describe('identity-service deletion of an organization', () => {
+  /** A session of Atelier Nord idle beyond its one-hour policy, from the scheduling on. */
+  let idle: { readonly id: string; readonly token: string } = { id: '', token: '' };
   const apiGateway = keyPair('test-api-gateway');
   let app: NestExpressApplication;
   let gateway: InternalTokenSigner;
@@ -286,6 +288,37 @@ describe('identity-service deletion of an organization', () => {
       [organizationId],
     );
     return row;
+  }
+
+  /** Opens a session of a user, makes it act on an organization and returns its id and token. */
+  async function openIn(
+    userId: string,
+    organizationId: string,
+  ): Promise<{ readonly id: string; readonly token: string }> {
+    const opened = await app.get(OpenSession, { strict: false }).execute({
+      userId,
+      persistent: false,
+      client,
+      newDeviceNotice: null,
+      authentication: 'password',
+    });
+    const chosen = await call(
+      'put',
+      `/internal/v1/sessions/${opened.id}/organization`,
+      user(userId),
+      {
+        organizationId,
+      },
+    );
+    expect(chosen.status).toBe(200);
+    return { id: opened.id, token: opened.token };
+  }
+
+  /** Introspects a session token. */
+  async function introspectSession(token: string): Promise<{ active: boolean }> {
+    return (await call('post', '/internal/v1/tokens/introspect', system, { token })).body as {
+      active: boolean;
+    };
   }
 
   /** Opens a session of a user and makes it act on an organization. */
@@ -388,7 +421,11 @@ describe('identity-service deletion of an organization', () => {
       },
       undefined,
       (cursor) =>
-        cursor === 'stale-cursor' ? 'invalid-cursor' : { items: [...exported], nextCursor: null },
+        cursor === 'stale-cursor'
+          ? 'invalid-cursor'
+          : cursor === 'tail'
+            ? { items: [], nextCursor: null }
+            : { items: [...exported], nextCursor: 'tail' },
     );
     vi.stubEnv('ORGANIZATION_SERVICE_URL', authority.origin);
     vi.stubEnv('IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK', authority.privateJwk);
@@ -475,6 +512,18 @@ describe('identity-service deletion of an organization', () => {
     const camille = await sessionIn(people.camille, organizations.atelierNord);
     const ines = await sessionIn(people.ines, organizations.atelierNord);
     const token = await createToken(people.ines, organizations.atelierNord);
+    idle = await openIn(people.camille, organizations.atelierNord);
+    await systemQuery(
+      `insert into authentication_policies (organization_id, session_inactivity_timeout_minutes)
+         values ($1, 60)
+         on conflict (organization_id) do update set session_inactivity_timeout_minutes = 60`,
+      [organizations.atelierNord],
+    );
+    await systemQuery(
+      "update sessions set last_active_at = now() - interval '2 hours' where id = $1",
+      [idle.id],
+    );
+    expect(await introspectSession(idle.token)).toEqual({ active: false });
     refused.add(organizations.atelierNord);
     // The proof refuses the organization: a token is refused as such, not as a session expiry.
     const refusedToken = await call(
@@ -523,6 +572,12 @@ describe('identity-service deletion of an organization', () => {
     });
     // The proof refuses the organization: its tokens are inactive without any event.
     expect(await introspectToken(token)).toEqual({ active: false });
+    // A session already ended by the inactivity of the organization is not touched.
+    const [untouched] = await systemQuery<{ organization_id: string | null }>(
+      'select organization_id from sessions where id = $1',
+      [idle.id],
+    );
+    expect(untouched?.organization_id).toBe(organizations.atelierNord);
   });
 
   it('erases the data of an organization deleted for good and drops every later event of it', async () => {
@@ -532,10 +587,7 @@ describe('identity-service deletion of an organization', () => {
          on conflict (user_id) do update set organization_id = excluded.organization_id`,
       [people.ines, organizations.atelierNord],
     );
-    await systemQuery(
-      `insert into authentication_policies (organization_id) values ($1) on conflict do nothing`,
-      [organizations.atelierNord],
-    );
+    expect(await introspectSession(idle.token)).toEqual({ active: false });
 
     deleted(organizations.atelierNord, deletionId, 2);
     deleted(organizations.atelierNord, deletionId, 2);
@@ -558,6 +610,13 @@ describe('identity-service deletion of an organization', () => {
       expect(await count(table, organizations.atelierNord)).toBe(0);
     }
     expect(await count('organization_tombstones', organizations.atelierNord)).toBe(1);
+    // Losing the one-hour policy does not bring the idle session back: it was closed for good.
+    expect(await introspectSession(idle.token)).toEqual({ active: false });
+    const [closed] = await systemQuery<{ revoked: boolean }>(
+      'select revoked_at is not null as revoked from sessions where id = $1',
+      [idle.id],
+    );
+    expect(closed?.revoked).toBe(true);
 
     cancelled(organizations.atelierNord, deletionId, 9);
     joined(organizations.atelierNord, members.lateAtelierNord, people.lea, 'owner');
@@ -597,5 +656,35 @@ describe('identity-service deletion of an organization', () => {
     });
     expect(await count('memberships', organizations.studioPivot)).toBe(0);
     expect(await count('organization_tombstones', organizations.studioPivot)).toBe(1);
+  });
+
+  it('finds with its daily full scan a tombstone that appeared behind the saved cursor without an event', async () => {
+    exported.unshift({
+      organizationId: organizations.studioSud,
+      deletedAt: new Date().toISOString(),
+      ownerUserId: people.camille,
+      organization: { name: 'Studio Sud' },
+    });
+    const recover = app.get(RecoverDeletedOrganizations, { strict: false });
+
+    await expect(recover.execute(new AbortController().signal)).resolves.toMatchObject({
+      read: 0,
+      scanned: 0,
+    });
+    expect(await count('organization_tombstones', organizations.studioSud)).toBe(0);
+
+    await systemQuery(
+      "update organization_deletion_recoveries set last_full_scan_at = now() - interval '25 hours'",
+    );
+    await expect(recover.execute(new AbortController().signal)).resolves.toMatchObject({
+      scanned: 2,
+    });
+    await until(async () => {
+      expect(await deletionState(organizations.studioSud)).toMatchObject({
+        status: 'deleted',
+        erased: true,
+      });
+    });
+    expect(await count('memberships', organizations.studioSud)).toBe(0);
   });
 });

@@ -1,3 +1,4 @@
+import type { DeletionRecoveryState } from '../../../../models/organization-deletion/deletion-recovery-state.model.js';
 import type { DeletedOrganizationPage } from '../../../../models/organization-deletion/deleted-organization-page.model.js';
 import type { OrganizationDeletionStore } from '../../../../models/organization-deletion/organization-deletion-store.model.js';
 import type { OrganizationContexts } from '../../../../ports/outbound/context/organization-deletion/organization-contexts.port.js';
@@ -10,6 +11,9 @@ import type { RecoverDeletedOrganizationsOutput } from './recover-deleted-organi
 
 /** Tombstones read per page, the maximum of the export. */
 const PAGE_SIZE: number = 100;
+
+/** Delay between the starts of two full scans of the export, in milliseconds. */
+const FULL_SCAN_INTERVAL_MS: number = 24 * 60 * 60_000;
 
 /** Unfinished erasures enqueued again per run. */
 const RESUME_LIMIT: number = 100;
@@ -28,7 +32,12 @@ const RESUME_LIMIT: number = 100;
  * each page. At the end of the tombstones known at the read (`nextCursor: null`) it keeps the cursor
  * of that last page, read again by the next run. A stored cursor that organization-service refuses
  * is dropped and the export read again from its first page, once per run, which the output says.
- * The export is read outside any transaction. Stops between steps once `signal` aborts; the next
+ *
+ * The tail alone would never see a tombstone that appears behind its cursor without an event. So,
+ * once a day (`FULL_SCAN_INTERVAL_MS` after the start of the last full scan), it also reads the
+ * whole export from its first page, checkpointing its own cursor after each page, so an
+ * interrupted scan resumes where it stopped; the scan ends, and its start is recorded, once it
+ * reaches the end. The export is read outside any transaction. Stops between steps once `signal` aborts; the next
  * run resumes.
  */
 export class RecoverDeletedOrganizations {
@@ -48,17 +57,53 @@ export class RecoverDeletedOrganizations {
   /** Runs one recovery. */
   public async execute(signal: AbortSignal): Promise<RecoverDeletedOrganizationsOutput> {
     const resumed = await this.resumeErasures(signal);
-    const stored: string | null = await this.recovery.readCursor();
-    const read: number | 'cursor-rejected' = await this.readExport(stored, signal);
-    if (read !== 'cursor-rejected') {
-      return { resumed, read, restarted: false };
+    const state: DeletionRecoveryState = await this.recovery.readState();
+    const tail = await this.readFrom(state.cursor, signal, (cursor) =>
+      this.recovery.saveCursor(cursor),
+    );
+    const now: Date = this.clock.now();
+    let scanFrom: string | null = state.scanCursor;
+    if (state.scanStartedAt === null) {
+      if (
+        state.lastFullScanAt !== null &&
+        now.getTime() - state.lastFullScanAt.getTime() < FULL_SCAN_INTERVAL_MS
+      ) {
+        return { resumed, read: tail.read, scanned: 0, restarted: tail.restarted };
+      }
+      await this.recovery.startFullScan(now);
+      scanFrom = null;
     }
-    await this.recovery.saveCursor(null);
-    const again: number | 'cursor-rejected' = await this.readExport(null, signal);
+    const scan = await this.readFrom(scanFrom, signal, (cursor) =>
+      this.recovery.saveScanCursor(cursor),
+    );
+    await this.recovery.finishFullScan();
+    return {
+      resumed,
+      read: tail.read,
+      scanned: scan.read,
+      restarted: tail.restarted || scan.restarted,
+    };
+  }
+
+  /**
+   * Reads the export from `start` to its end, checkpointing each next cursor; when
+   * organization-service refuses the cursor, checkpoints the first page and reads from it.
+   */
+  private async readFrom(
+    start: string | null,
+    signal: AbortSignal,
+    checkpoint: (cursor: string | null) => Promise<void>,
+  ): Promise<{ readonly read: number; readonly restarted: boolean }> {
+    const read = await this.readExport(start, signal, checkpoint);
+    if (read !== 'cursor-rejected') {
+      return { read, restarted: false };
+    }
+    await checkpoint(null);
+    const again = await this.readExport(null, signal, checkpoint);
     if (again === 'cursor-rejected') {
       throw new Error('organization-service refused the first page of its export.');
     }
-    return { resumed, read: again, restarted: true };
+    return { read: again, restarted: true };
   }
 
   /** Enqueues again the erasures whose next attempt is due. */
@@ -91,6 +136,7 @@ export class RecoverDeletedOrganizations {
   private async readExport(
     start: string | null,
     signal: AbortSignal,
+    checkpoint: (cursor: string | null) => Promise<void>,
   ): Promise<number | 'cursor-rejected'> {
     let read: number = 0;
     let cursor: string | null = start;
@@ -117,7 +163,7 @@ export class RecoverDeletedOrganizations {
         return read;
       }
       cursor = page.nextCursor;
-      await this.recovery.saveCursor(cursor);
+      await checkpoint(cursor);
     }
   }
   // #endregion

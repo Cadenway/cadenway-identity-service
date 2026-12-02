@@ -6,6 +6,7 @@ import type { Membership } from '../../../../../domain/aggregates/membership/mem
 import { toMembership } from '../../mappers/membership/membership.mapper.js';
 import type { MembershipRow } from '../../mappers/membership/membership.mapper.js';
 import memberships from '../../schemas/membership/membership.schema.js';
+import tombstones from '../../schemas/membership/organization-tombstone.schema.js';
 
 /**
  * Class DrizzleMembershipRepository
@@ -229,6 +230,28 @@ export class DrizzleMembershipRepository implements MembershipRepository {
       .where(and(eq(memberships.organizationId, organizationId), isNull(memberships.removedAt)))
       .orderBy(memberships.userId, desc(memberships.createdAt), desc(memberships.id));
     return rows.map(toMembership);
+  }
+
+  /**
+   * The key of the transaction-scoped advisory lock that serializes the copy of an organization
+   * with its tombstone: shared by the readers of the copy, exclusive for the record of the
+   * tombstone.
+   */
+  public static tombstoneLockKey(organizationId: string): string {
+    return `identity-service:organization-tombstone:${organizationId}`;
+  }
+
+  /** Takes the shared lock of the organization, then reads its tombstone by its key. */
+  public async isOrganizationDeleted(organizationId: string): Promise<boolean> {
+    await this.db.execute(
+      sql`select pg_advisory_xact_lock_shared(hashtextextended(${DrizzleMembershipRepository.tombstoneLockKey(organizationId)}, 0))`,
+    );
+    const rows = await this.db
+      .select({ organizationId: tombstones.organizationId })
+      .from(tombstones)
+      .where(eq(tombstones.organizationId, organizationId))
+      .limit(1);
+    return rows.length > 0;
   }
   // #endregion
 }

@@ -28,7 +28,8 @@ either: the api-tokens module does, synchronously, by `apiTokenGeneration`.
 
 `OrganizationDeletionsModule` is imported by `src/app.module.ts` only and exports nothing. It binds
 its own ports to `RecordDeletedOrganization` and `EraseOrganizationMemberships` of the memberships
-module, `ClearOrganizationSessions` and `EraseOrganizationSessionData` of the sessions module,
+module, `ClearOrganizationSessions`, `EndOrganizationSessions` and `EraseOrganizationSessionData` of the
+sessions module,
 `EraseOrganizationApiTokens` of the api-tokens module and `EraseOrganizationSamlData` of the
 accounts module.
 
@@ -45,7 +46,10 @@ state row holds the last transition applied (`none`, `scheduled`, `cancelled`, `
 highest `deletion_sequence` applied, the tombstone (`deleted_at`, never removed) and the end of the
 erasure (`erased_at`); `erasure_attempts` and `next_erasure_at` pace the recovery of an erasure
 that did not finish, which reads through the partial index on `(next_erasure_at, organization_id)`.
-A clearance row records its end (`completed_at`).
+A clearance row records its end (`completed_at`); the sessions it cleared are recorded by the
+sessions module (`session_deletion_clearances`). The recovery row holds the cursor of the tail of
+the export and the state of its daily full scan (`scan_started_at`, `scan_cursor`,
+`last_full_scan_at`).
 
 ## API
 
@@ -100,19 +104,28 @@ None directly. `ClearOrganizationSessions` of the sessions module appends
 - `organization.session-clearance` (payload `deletionId`, occurrence key `deletionId`) is keyed by
   its clearance row: a completed or unknown clearance does nothing, so a job delivered again emits
   nothing; otherwise it clears the sessions open at the time of each batch in batches of 100, each
-  one system transaction of the sessions module with its events, then records the end. A retry
-  continues with the sessions still acting on the organization, never one already cleared. A
-  session already ended by the inactivity of the organization is left as it is.
+  one system transaction of the sessions module with its events and the record of each session it
+  cleared for that deletion, then records the end. A retry skips the sessions recorded for the
+  deletion, so none gets a second event and one that chose the organization again since keeps it.
+  A session already ended by the inactivity of the organization is left as it is.
 - `organization.erasure` (no payload, occurrence key `erasure`) runs in the organization context of
-  its job: the sessions still acting on it leave it, then each eraser deletes its rows in batches
-  of 500, each in its own tenant transaction, in this order: personal API tokens, session data
-  (choices, policy, tickets), SAML data, memberships; last, the state records the erasure. A retry
-  resumes with what is left.
+  its job. First `EndOrganizationSessions` settles, by system batches of 100, every session
+  neither revoked nor expired that still names it: one idle beyond the inactivity of its policy is
+  closed for good (no event), so that losing the policy cannot revive it under the 720 minutes of a
+  session without organization, and an open one leaves it with its event. Then each eraser deletes
+  its rows in batches of 500, each in its own tenant transaction, in this order: personal API
+  tokens, session data (choices, tickets, session clearances, and last the policy, only once no
+  unended session names the organization: otherwise the batch fails and the job retries), SAML
+  data, memberships; last, the state records the erasure. A retry resumes with what is left.
 - `organization.deletion-recovery` runs every 10 minutes in UTC, and once at start-up, while the
   flag is on. It reads the export outside any transaction, signed as the system actor
   `identity-service` without organization, applies each tombstone as the event does in the
   organization context of that organization, stores the cursor after each page in a system
-  transaction (keeping the cursor of the last page, read again next time). A stored cursor that
+  transaction (keeping the cursor of the last page, read again next time). The tail alone never
+  sees a tombstone that appears behind its cursor without an event, so once a day (24 hours after
+  the start of the last full scan) the recovery also reads the whole export from its first page,
+  checkpointing `scan_cursor` after each page; an interrupted scan resumes from its checkpoint, and
+  `last_full_scan_at` records its start once it reaches the end. A stored cursor that
   organization-service refuses (`400 request.invalid`) is dropped and the export read again from
   its first page, with a warning. Before the export, and whether or not it answers, the recovery
   enqueues again each unfinished erasure whose next attempt is due: an hour after the deletion,
@@ -125,6 +138,13 @@ None directly. `ClearOrganizationSessions` of the sessions module appends
   erasure again by itself.
 
 ## Decisions
+
+- **Rollback.** This release is the minimum rollback target of identity-service once
+  organization-service turns `ORGANIZATION_DELETION_ENABLED` on: the fence of the personal API tokens
+  by `apiTokenGeneration` lives here (stored at creation, compared at every introspection). A
+  previous release ignores the generation, so a token created before a cancellation would work
+  again. Before that flag is ever on, roll back freely; after it, roll forward only, or keep this
+  release as the floor.
 
 - A module of its own, at the top of the graph: it imports memberships, sessions, api-tokens and
   accounts and nobody imports it. The copy of the memberships keeps its own tombstone
@@ -140,9 +160,10 @@ None directly. `ClearOrganizationSessions` of the sessions module appends
 - The sessions themselves are not erased, only made to leave the organization: they belong to
   accounts. A SAML session of the organization keeps its source binding and fails its membership
   proof until it expires.
-- The tombstone of the copy of the memberships and the member events serialize on an advisory
-  lock of the organization (see the memberships module): no membership is written after the
-  tombstone commits, and one written before it is erased.
+- The tombstone of the copy of the memberships, the member events and the opening of a session
+  serialize on an advisory lock of the organization (see the memberships module): no membership is
+  written, and no session opens in the organization, after the tombstone commits; what came before
+  is erased or settled.
 - The indexes this release adds on the live tables `sessions` and `organization_choices` are
   built concurrently by `src/migrate.ts` after the migrations, not in migration 0014.
 - `tests/organization-deletion.int-spec.ts` proves on real PostgreSQL and NATS the fence of the

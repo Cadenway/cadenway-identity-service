@@ -1,6 +1,7 @@
 import type { SystemTransactionRunner } from '@cadenway/nest-common/database';
 import { and, asc, eq, isNotNull, isNull, lte, sql } from 'drizzle-orm';
 
+import type { DeletionRecoveryState } from '../../../../../application/models/organization-deletion/deletion-recovery-state.model.js';
 import type { DeletionRecoveryUnitOfWork } from '../../../../../application/ports/outbound/transactions/organization-deletion/deletion-recovery-unit-of-work.port.js';
 import recoveries from '../../schemas/organization-deletion/organization-deletion-recovery.schema.js';
 import states from '../../schemas/organization-deletion/organization-deletion-state.schema.js';
@@ -21,28 +22,57 @@ export class SystemDeletionRecoveryUnitOfWork implements DeletionRecoveryUnitOfW
   // #endregion
 
   // #region Methods
-  /** Reads the stored cursor. */
-  public readCursor(): Promise<string | null> {
-    return this.runner.run(async ({ db }): Promise<string | null> => {
+  /** Reads the row of the recovery by its key. */
+  public readState(): Promise<DeletionRecoveryState> {
+    return this.runner.run(async ({ db }): Promise<DeletionRecoveryState> => {
       const rows = await db
-        .select({ cursor: recoveries.cursor })
+        .select({
+          cursor: recoveries.cursor,
+          scanStartedAt: recoveries.scanStartedAt,
+          scanCursor: recoveries.scanCursor,
+          lastFullScanAt: recoveries.lastFullScanAt,
+        })
         .from(recoveries)
         .where(eq(recoveries.id, RECOVERY_ID))
         .limit(1);
-      return rows[0]?.cursor ?? null;
+      return (
+        rows[0] ?? { cursor: null, scanStartedAt: null, scanCursor: null, lastFullScanAt: null }
+      );
     });
   }
 
-  /** Stores the cursor. */
+  /** Stores the cursor of the tail. */
   public saveCursor(cursor: string | null): Promise<void> {
+    return this.upsert({ cursor });
+  }
+
+  /** Starts a full scan from the first page. */
+  public startFullScan(startedAt: Date): Promise<void> {
+    return this.upsert({ scanStartedAt: startedAt, scanCursor: null });
+  }
+
+  /** Stores the checkpoint of the full scan in progress, whose row the start inserted. */
+  public saveScanCursor(cursor: string | null): Promise<void> {
     return this.runner.run(async ({ db }): Promise<void> => {
       await db
-        .insert(recoveries)
-        .values({ id: RECOVERY_ID, cursor })
-        .onConflictDoUpdate({
-          target: recoveries.id,
-          set: { cursor, updatedAt: sql`now()` },
-        });
+        .update(recoveries)
+        .set({ scanCursor: cursor, updatedAt: sql`now()` })
+        .where(and(eq(recoveries.id, RECOVERY_ID), isNotNull(recoveries.scanStartedAt)));
+    });
+  }
+
+  /** Ends the full scan, recording its start as the last full scan. */
+  public finishFullScan(): Promise<void> {
+    return this.runner.run(async ({ db }): Promise<void> => {
+      await db
+        .update(recoveries)
+        .set({
+          lastFullScanAt: sql`${recoveries.scanStartedAt}`,
+          scanStartedAt: null,
+          scanCursor: null,
+          updatedAt: sql`now()`,
+        })
+        .where(and(eq(recoveries.id, RECOVERY_ID), isNotNull(recoveries.scanStartedAt)));
     });
   }
 
@@ -61,6 +91,20 @@ export class SystemDeletionRecoveryUnitOfWork implements DeletionRecoveryUnitOfW
         .orderBy(asc(states.nextErasureAt), asc(states.organizationId))
         .limit(limit);
       return rows.map((row) => row.organizationId);
+    });
+  }
+
+  /** Inserts the row of the recovery, or changes the given columns of it. */
+  private upsert(changes: {
+    readonly cursor?: string | null;
+    readonly scanStartedAt?: Date;
+    readonly scanCursor?: null;
+  }): Promise<void> {
+    return this.runner.run(async ({ db }): Promise<void> => {
+      await db
+        .insert(recoveries)
+        .values({ id: RECOVERY_ID, ...changes })
+        .onConflictDoUpdate({ target: recoveries.id, set: { ...changes, updatedAt: sql`now()` } });
     });
   }
   // #endregion

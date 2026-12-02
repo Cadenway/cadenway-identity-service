@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { ApplyOrganizationDeletionScheduled } from '../apply-organization-deletion-scheduled/apply-organization-deletion-scheduled.use-case.js';
-import { ClearDeletingOrganizationSessions } from '../clear-deleting-organization-sessions/clear-deleting-organization-sessions.use-case.js';
 import {
   FakeOrganizationContexts,
   InMemoryOrganizationDeletions,
@@ -26,8 +25,13 @@ describe('ClearScheduledOrganizationSessions', () => {
     failAfter = null;
     clear = new ClearScheduledOrganizationSessions(
       store,
-      new ClearDeletingOrganizationSessions({
-        clearBatch: (_organizationId: string, limit: number): Promise<number> => {
+      {
+        endBatch: (): Promise<number> => Promise.reject(new Error('not a final deletion')),
+        clearBatch: (
+          _organizationId: string,
+          _deletionId: string,
+          limit: number,
+        ): Promise<number> => {
           if (failAfter !== null && emitted.length >= failAfter) {
             failAfter = null;
             return Promise.reject(new Error('database unavailable'));
@@ -36,7 +40,7 @@ describe('ClearScheduledOrganizationSessions', () => {
           emitted.push(...batch);
           return Promise.resolve(batch.length);
         },
-      }),
+      },
       { now: () => new Date('2026-12-02T10:01:00Z') },
       new FakeOrganizationContexts(store),
     );

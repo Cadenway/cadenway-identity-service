@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
+import type { DeletedOrganizations } from '../../../../ports/outbound/organization/organization-deletion/deleted-organizations.port.js';
 import { ApplyOrganizationDeleted } from '../apply-organization-deleted/apply-organization-deleted.use-case.js';
 import {
   FakeDeletedOrganizations,
@@ -24,7 +25,7 @@ describe('RecoverDeletedOrganizations', () => {
   const signal = new AbortController().signal;
 
   /** Builds the recovery over an export. */
-  function recoveryOver(source: FakeDeletedOrganizations | { page: () => Promise<never> }) {
+  function recoveryOver(source: DeletedOrganizations): RecoverDeletedOrganizations {
     const clock = { now: (): Date => now };
     return new RecoverDeletedOrganizations(
       source,
@@ -76,6 +77,7 @@ describe('RecoverDeletedOrganizations', () => {
     await expect(recover.execute(signal)).resolves.toEqual({
       resumed: 0,
       read: 3,
+      scanned: 3,
       restarted: false,
     });
 
@@ -103,8 +105,61 @@ describe('RecoverDeletedOrganizations', () => {
     exported.rejected.add('from-another-release');
 
     await expect(recover.execute(signal)).resolves.toMatchObject({ read: 3, restarted: true });
-    expect(exported.reads).toEqual(['from-another-release', null, 'after-atelier-nord']);
+    expect(exported.reads).toEqual([
+      'from-another-release',
+      null,
+      'after-atelier-nord',
+      null,
+      'after-atelier-nord',
+    ]);
     expect(recovery.cursor).toBe('after-atelier-nord');
+  });
+
+  it('finds once a day, with a full scan, a tombstone that appeared behind the saved cursor', async () => {
+    await recover.execute(signal);
+    const late = { organizationId: '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b44', deletedAt: now };
+    exported.pages.set('start', {
+      items: [...(exported.pages.get('start')?.items ?? []), late],
+      nextCursor: 'after-atelier-nord',
+    });
+
+    now = new Date(now.getTime() + HOUR);
+    await expect(recover.execute(signal)).resolves.toMatchObject({ read: 1, scanned: 0 });
+    expect(tombstones).not.toContain(late.organizationId);
+
+    now = new Date(now.getTime() + 24 * HOUR);
+    await expect(recover.execute(signal)).resolves.toMatchObject({ scanned: 4 });
+    expect(tombstones).toContain(late.organizationId);
+    expect(recovery.lastFullScanAt).toEqual(now);
+  });
+
+  it('resumes an interrupted full scan from its checkpoint', async () => {
+    let failSecondPage = true;
+    const flaky = new FakeDeletedOrganizations();
+    flaky.pages.set('start', exported.pages.get('start') ?? { items: [], nextCursor: null });
+    flaky.pages.set('after-atelier-nord', { items: [], nextCursor: null });
+    const page = flaky.page.bind(flaky);
+    recovery.cursor = 'after-atelier-nord';
+    recovery.lastFullScanAt = new Date(now.getTime() - 25 * HOUR);
+    const interrupted = recoveryOver({
+      page: (cursor: string | null) => {
+        if (cursor === 'after-atelier-nord' && recovery.scanStartedAt !== null && failSecondPage) {
+          failSecondPage = false;
+          return Promise.reject(new Error('unavailable'));
+        }
+        return page(cursor);
+      },
+    });
+
+    await expect(interrupted.execute(signal)).rejects.toThrow('unavailable');
+    expect(recovery.scanStartedAt).toEqual(now);
+    expect(recovery.scanCursor).toBe('after-atelier-nord');
+    flaky.reads.length = 0;
+
+    await expect(interrupted.execute(signal)).resolves.toMatchObject({ scanned: 0 });
+    expect(flaky.reads).toEqual(['after-atelier-nord', 'after-atelier-nord']);
+    expect(recovery.scanStartedAt).toBeNull();
+    expect(recovery.lastFullScanAt).toEqual(now);
   });
 
   it('enqueues the unfinished erasures again even while the export is unavailable', async () => {

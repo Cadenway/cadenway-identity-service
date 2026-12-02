@@ -1,5 +1,18 @@
 import type { TransactionDatabase } from '@cadenway/nest-common/database';
-import { and, count, desc, eq, getTableColumns, gt, isNull, lt, max, or, sql } from 'drizzle-orm';
+import {
+  and,
+  count,
+  desc,
+  eq,
+  getTableColumns,
+  gt,
+  isNull,
+  lt,
+  max,
+  notExists,
+  or,
+  sql,
+} from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 
 import type { SessionOrigin } from '../../../../../application/models/session/session-origin.model.js';
@@ -11,6 +24,7 @@ import type { SessionStart } from '../../../../../domain/value-objects/session/s
 import { toSession } from '../../mappers/session/session.mapper.js';
 import type { SessionRow } from '../../mappers/session/session.mapper.js';
 import policies from '../../schemas/authentication-policy/authentication-policy.schema.js';
+import clearances from '../../schemas/session/session-deletion-clearance.schema.js';
 import sessions from '../../schemas/session/session.schema.js';
 
 /**
@@ -335,8 +349,53 @@ export class DrizzleSessionRepository implements SessionRepository {
     return rows.map(toSession);
   }
 
-  /** Locks a bounded batch of the open sessions acting on an organization, by its index. */
+  /**
+   * Locks a bounded batch of the open sessions acting on an organization that did not leave it
+   * yet for the deletion, by the index on `organization_id` and the key of the clearances.
+   */
   public async lockOpenActingOn(
+    organizationId: string,
+    deletionId: string,
+    now: Date,
+    limit: number,
+  ): Promise<Session[]> {
+    const rows: SessionRow[] = await this.db
+      .select(SESSION_COLUMNS)
+      .from(sessions)
+      .where(
+        and(
+          eq(sessions.organizationId, organizationId),
+          openAt(now),
+          notExists(
+            this.db
+              .select({ sessionId: clearances.sessionId })
+              .from(clearances)
+              .where(
+                and(eq(clearances.deletionId, deletionId), eq(clearances.sessionId, sessions.id)),
+              ),
+          ),
+        ),
+      )
+      .orderBy(sessions.id)
+      .limit(limit)
+      .for('update', { of: sessions });
+    return rows.map(toSession);
+  }
+
+  /** Inserts the clearance of a session for a deletion unless it exists. */
+  public async recordDeletionClearance(
+    session: Session,
+    organizationId: string,
+    deletionId: string,
+  ): Promise<void> {
+    await this.db
+      .insert(clearances)
+      .values({ deletionId, sessionId: session.id, organizationId })
+      .onConflictDoNothing();
+  }
+
+  /** Locks a bounded batch of the unended sessions acting on an organization, by its index. */
+  public async lockUnendedActingOn(
     organizationId: string,
     now: Date,
     limit: number,
@@ -344,7 +403,13 @@ export class DrizzleSessionRepository implements SessionRepository {
     const rows: SessionRow[] = await this.db
       .select(SESSION_COLUMNS)
       .from(sessions)
-      .where(and(eq(sessions.organizationId, organizationId), openAt(now)))
+      .where(
+        and(
+          eq(sessions.organizationId, organizationId),
+          isNull(sessions.revokedAt),
+          gt(sessions.expiresAt, now),
+        ),
+      )
       .orderBy(sessions.id)
       .limit(limit)
       .for('update');

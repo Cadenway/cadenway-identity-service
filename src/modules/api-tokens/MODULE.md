@@ -137,6 +137,12 @@ answers `active: false` for a token whose user is no longer a member of its orga
 
 ## Decisions
 
+- **Rollback.** This release is the minimum rollback target of identity-service once
+  organization-service turns `ORGANIZATION_DELETION_ENABLED` on: the generation fence lives here. A
+  previous release neither stores `apiTokenGeneration` at creation nor compares it at
+  introspection, so a token created before the cancellation of a deletion would act again. Roll
+  back freely before that flag is ever on; after it, keep this release as the floor.
+
 - The system runner serves the introspection, a bounded exception like the one of the sessions
   module: the gateway calls it as itself without an organization, and the organization of a token
   is known once it is found. The exception is bounded to reading one token by its hash and writing

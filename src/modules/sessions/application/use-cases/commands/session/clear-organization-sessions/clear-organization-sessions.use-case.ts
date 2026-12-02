@@ -12,7 +12,9 @@ import type { ClearOrganizationSessionsInput } from './clear-organization-sessio
  * `session.organization-changed.v1`, so that realtime-gateway evicts its sockets. A session that
  * already ended for inactivity is left as it is: leaving the organization would give it the longer
  * inactivity of a session without one and bring it back. Its last activity and expiry are never
- * touched. The access was
+ * touched. Each cleared session is recorded for the deletion (`session_deletion_clearances`) in
+ * the transaction of its event, and a batch never takes a session already cleared for that
+ * deletion: a retry leaves alone a session that chose the organization again since. The access was
  * already cut by organization-service's membership proof; nothing is ever restored, and the last
  * choice of each account stays as it is. Runs in one system transaction: the sessions belong to
  * accounts and only name the organization, and their events carry no organization. Idempotent: a
@@ -33,10 +35,20 @@ export class ClearOrganizationSessions {
   public execute(input: ClearOrganizationSessionsInput): Promise<number> {
     const now: Date = this.clock.now();
     return this.unitOfWork.run(async (store: SessionsStore): Promise<number> => {
-      const acting = await store.sessions.lockOpenActingOn(input.organizationId, now, input.limit);
+      const acting = await store.sessions.lockOpenActingOn(
+        input.organizationId,
+        input.deletionId,
+        now,
+        input.limit,
+      );
       for (const session of acting) {
         const cleared = session.leaveOrganization();
         await store.sessions.chooseOrganization(cleared);
+        await store.sessions.recordDeletionClearance(
+          cleared,
+          input.organizationId,
+          input.deletionId,
+        );
         await store.events.sessionOrganizationChanged(cleared);
       }
       return acting.length;

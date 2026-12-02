@@ -43,6 +43,23 @@ describe('FindActiveMembership', () => {
     });
   });
 
+  it('answers null in an organization deleted for good, before its memberships are erased', async () => {
+    await apply.execute({
+      kind: 'joined',
+      memberId: FIRST,
+      organizationId: ATELIER_NORD,
+      userId: CAMILLE,
+      role: 'owner',
+      version: 1,
+      occurredAt: AT,
+    });
+    await new InMemoryDeletedOrganizations(store).record(ATELIER_NORD);
+
+    await expect(
+      find.execute({ organizationId: ATELIER_NORD, userId: CAMILLE }),
+    ).resolves.toBeNull();
+  });
+
   it('answers null for an account that is not a member, or no longer one', async () => {
     await expect(
       find.execute({ organizationId: ATELIER_NORD, userId: CAMILLE }),

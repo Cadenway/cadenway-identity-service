@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { ApplyOrganizationDeleted } from '../apply-organization-deleted/apply-organization-deleted.use-case.js';
-import { ClearDeletingOrganizationSessions } from '../clear-deleting-organization-sessions/clear-deleting-organization-sessions.use-case.js';
 import {
   FakeOrganizationContexts,
   InMemoryOrganizationDeletions,
@@ -56,13 +55,14 @@ describe('EraseDeletedOrganization', () => {
     memberships = new FakeRows(40);
     erase = new EraseDeletedOrganization(
       store,
-      new ClearDeletingOrganizationSessions({
-        clearBatch: (_organizationId: string, limit: number): Promise<number> => {
-          const cleared = Math.min(limit, sessions);
-          sessions -= cleared;
-          return Promise.resolve(cleared);
+      {
+        clearBatch: (): Promise<number> => Promise.reject(new Error('not a scheduling')),
+        endBatch: (_organizationId: string, limit: number): Promise<number> => {
+          const settled = Math.min(limit, sessions);
+          sessions -= settled;
+          return Promise.resolve(settled);
         },
-      }),
+      },
       [tokens, memberships],
       { now: () => ERASED_AT },
       new FakeOrganizationContexts(store),

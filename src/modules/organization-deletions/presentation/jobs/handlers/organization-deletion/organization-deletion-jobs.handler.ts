@@ -89,15 +89,15 @@ export class OrganizationDeletionJobsHandler implements OnApplicationBootstrap {
     if (job.organizationId !== null || job.payload !== null) {
       throw new Error('The recovery requires a system job without a payload.');
     }
-    const { read, resumed, restarted } = await this.recover.execute(job.signal);
+    const { read, scanned, resumed, restarted } = await this.recover.execute(job.signal);
     if (restarted) {
       this.logger.warn(
         { read },
         'the export of deleted organizations refused the stored cursor: read again from the start',
       );
     }
-    if (read > 0 || resumed > 0) {
-      this.logger.log({ read, resumed }, 'deleted organizations recovered');
+    if (read > 0 || scanned > 0 || resumed > 0) {
+      this.logger.log({ read, scanned, resumed }, 'deleted organizations recovered');
     }
   }
   // #endregion
