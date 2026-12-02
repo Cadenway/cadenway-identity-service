@@ -173,6 +173,14 @@ fixed user endpoint. Both adapters use S256 and the exact configured callback, a
 provider identity required to look up an existing link. The callback orchestration owns claiming
 state and calls the provider outside the database transaction.
 
+`SOCIAL_SIGN_IN_CONFIG` enables the providers. A social sign-in only reaches an account already
+linked in `federated_account_links`, and this service has no path that creates a social link yet
+(gap B8, Cadenway/cadenway-api-contracts#166). Hosted environments keep the variable empty until
+account linking is deployed. A staging sign-in with an account linked through that path is the
+prerequisite to set it. Rotate a state key in two rollouts: add the new key to `stateKeys` on every
+replica while `activeKeyVersion` still names the old one, then make the new key active. Keep both
+keys through the longest flow lifetime and any rollback window.
+
 The deletion, avatar expiry, federation expiry and authentication counter queues live in the
 `pgboss` schema of `@cadenway/nest-jobs`, provisioned by `src/migrate.ts`. The avatar, federation
 and authentication counter sweeps have no payload.
