@@ -55,9 +55,9 @@ export class CompleteSamlSignIn {
     if (this.membershipAuthority === null) {
       throw new Error('Organization membership authority is required for SAML sign-in.');
     }
-    const selectedLink = await this.work.run((store) =>
-      store.findLink({ ...claimed.connection, subject: proof.subject }),
-    );
+    const identity = { ...claimed.connection, subject: proof.subject };
+    // Read without a lock: the account is locked before its link below.
+    const selectedLink = await this.work.run((store) => store.readLink(identity));
     if (selectedLink?.status !== 'active') return { kind: 'refused' };
     const membership = await this.membershipAuthority.find(
       claimed.connection.organizationId,
@@ -71,12 +71,16 @@ export class CompleteSamlSignIn {
     return this.work.run(async (store) => {
       const record = await store.findByStateHash(stateHash);
       if (record === null) return { kind: 'refused' };
-      const link = await store.findLink({ ...claimed.connection, subject: proof.subject });
+      // Lock order: the account (and its membership), then its link, as the federated finish takes
+      // them, so two flows of the same identity never wait on each other's locks.
+      if (!(await store.isEligible(selectedLink.userId, claimed.connection, membership.memberId))) {
+        return { kind: 'refused' };
+      }
+      const link = await store.findLink(identity);
       if (
         link?.status !== 'active' ||
         link.id !== selectedLink.id ||
-        link.userId !== selectedLink.userId ||
-        !(await store.isEligible(link.userId, claimed.connection, membership.memberId))
+        link.userId !== selectedLink.userId
       ) {
         return { kind: 'refused' };
       }

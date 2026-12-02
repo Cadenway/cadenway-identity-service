@@ -9,6 +9,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { FederatedSignInFlow } from '../../../../../domain/aggregates/federated-sign-in/federated-sign-in-flow.aggregate.js';
+import { RequestDeadlineExceeded } from '../../../../../domain/errors/federated-sign-in/request-deadline-exceeded.error.js';
 import { SignInChallenge } from '../../../../../domain/aggregates/two-step/sign-in-challenge.aggregate.js';
 import { federatedSignInFlows } from '../../schemas/federated-sign-in/federated-sign-in-flow.schema.js';
 import { samlAccountLinks } from '../../schemas/federated-sign-in/saml-account-link.schema.js';
@@ -68,6 +69,8 @@ function compose(...args: string[]): string {
 
 describe('federated sign-in persistence', () => {
   let pool: pg.Pool | undefined;
+  /** The application role's connection string of the run. */
+  let appUrl = '';
   let runner: SystemTransactionRunner;
   let tenantRunner: TenantTransactionRunner;
 
@@ -88,9 +91,8 @@ describe('federated sign-in persistence', () => {
       log.mockRestore();
       vi.unstubAllEnvs();
     }
-    pool = new pg.Pool({
-      connectionString: `postgres://identity_app:identity_app@127.0.0.1:${port}/identity`,
-    });
+    appUrl = `postgres://identity_app:identity_app@127.0.0.1:${port}/identity`;
+    pool = new pg.Pool({ connectionString: appUrl });
     runner = new SystemTransactionRunner(pool);
     tenantRunner = new TenantTransactionRunner(pool);
     await runner.run(({ client }) =>
@@ -122,13 +124,20 @@ describe('federated sign-in persistence', () => {
       expect(await repository.findByIdentity(identity)).toEqual(first);
       expect(await repository.findByIdentity({ ...identity, subject: 'SUBJECT-1' })).toBeNull();
       expect(await repository.findById(userId, first.id, connection)).toEqual(first);
-      expect(await repository.insertSocial(anotherUserId, identity, null)).toBeNull();
+      expect(await repository.insertSocial(anotherUserId, identity, 'app-1', null)).toBeNull();
       expect(await repository.revoke(userId, first.id, connection)).toBe(true);
     });
 
     // The same account links the identity again: its row is reactivated under a new link id.
-    const again = await runner.run((scope) => links(scope).insertSocial(userId, identity, '@cm'));
-    expect(again).toMatchObject({ identity, accountLabel: '@cm', lastUsedAt: null });
+    const again = await runner.run((scope) =>
+      links(scope).insertSocial(userId, identity, 'app-1', '@cm'),
+    );
+    expect(again).toMatchObject({
+      identity,
+      clientId: 'app-1',
+      accountLabel: '@cm',
+      lastUsedAt: null,
+    });
     expect(again?.id).not.toBe(first.id);
     await runner.run(async (scope) => {
       expect(await links(scope).findById(userId, first.id, connection)).toBeNull();
@@ -137,16 +146,18 @@ describe('federated sign-in persistence', () => {
 
     // Another account links it: the same row moves to that account.
     const relinked = await runner.run((scope) =>
-      links(scope).insertSocial(anotherUserId, identity, null),
+      links(scope).insertSocial(anotherUserId, identity, 'app-2', null),
     );
     if (relinked === null) throw new Error('Expected the identity to be linked again.');
     await runner.run(async (scope) => {
       const repository = links(scope);
+      // The reactivated row records the application of its new link.
       expect(await repository.findByIdentity(identity)).toEqual({
         id: relinked.id,
         userId: anotherUserId,
         identity,
         status: 'active',
+        clientId: 'app-2',
       });
       expect(await repository.activeOwner(identity)).toBe(anotherUserId);
       expect(await repository.listActiveSocial(userId)).toEqual([]);
@@ -182,7 +193,7 @@ describe('federated sign-in persistence', () => {
     // One active link per account and provider, whatever the identity.
     await expect(
       runner.run((scope) =>
-        links(scope).insertSocial(anotherUserId, { ...identity, subject: 'subject-2' }, null),
+        links(scope).insertSocial(anotherUserId, { ...identity, subject: 'subject-2' }, null, null),
       ),
     ).rejects.toThrow();
     await runner.run(async (scope) => {
@@ -367,6 +378,7 @@ describe('federated sign-in persistence', () => {
       if (stored === null) throw new Error('Missing receipt.');
       // Written by a callback of the previous release: no label captured.
       expect(stored.accountLabel).toBeUndefined();
+      expect(stored.clientId).toBeNull();
       const result = stored.flow.redeem(
         receiptHash,
         {
@@ -381,6 +393,56 @@ describe('federated sign-in persistence', () => {
       expect(result.decision).toEqual({ kind: 'refused' });
       expect(await flows.save(result.flow, stored.version)).toBe(true);
       expect(await flows.save(result.flow, stored.version)).toBe(false);
+    });
+  });
+
+  it('keeps the application that verified a link callback beside the state', async () => {
+    const linkStateHash = '1'.repeat(64);
+    const linkReceiptHash = '2'.repeat(64);
+    const microsoft = {
+      provider: 'microsoft',
+      issuer: 'https://login.microsoftonline.com/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d/v2.0',
+    } as const;
+    await runner.run(async (scope) => {
+      const flows = new DrizzleFederatedSignInFlowRepository(scope);
+      await flows.insert(
+        FederatedSignInFlow.issue(
+          {
+            id: '01938f6e-0000-7000-8000-000000000081',
+            connection: microsoft,
+            stateHash: linkStateHash,
+            browserBindingHash,
+            persistent: false,
+            link: { userId, sessionId: '01938f6e-0000-7000-8000-000000000082' },
+          },
+          issuedAt,
+        ),
+      );
+    });
+    await runner.run(async (scope) => {
+      const flows = new DrizzleFederatedSignInFlowRepository(scope);
+      const stored = await flows.findByStateHash(linkStateHash);
+      if (stored === null) throw new Error('Missing flow.');
+      const claimed = stored.flow.claim(
+        { provider: 'microsoft', stateHash: linkStateHash, browserBindingHash },
+        checkedAt,
+      );
+      expect(await flows.save(claimed, stored.version)).toBe(true);
+      const completed = claimed.completeLink(
+        { kind: 'verified', proof: { connection: microsoft, subject: 'ms-1' } },
+        linkReceiptHash,
+        checkedAt,
+      );
+      expect(await flows.save(completed, stored.version + 1, undefined, 'atelier-nord-app')).toBe(
+        true,
+      );
+    });
+    await runner.run(async (scope) => {
+      const stored = await new DrizzleFederatedSignInFlowRepository(scope).findLinkByReceiptHash(
+        linkReceiptHash,
+      );
+      expect(stored?.clientId).toBe('atelier-nord-app');
+      expect(JSON.stringify(stored?.flow.snapshot)).not.toContain('atelier-nord-app');
     });
   });
 
@@ -436,6 +498,32 @@ describe('federated sign-in persistence', () => {
     expect(
       await social.run((store) => store.findLink({ ...socialIdentity, subject: 'different' })),
     ).toBeNull();
+
+    // A callback reads the link without its lock (to lock the account first), then locks it.
+    const holder = await pool?.connect();
+    if (holder === undefined) throw new Error('Missing pool.');
+    try {
+      await holder.query('begin');
+      await holder.query('select 1 from federated_account_links where id = $1 for update', [
+        link?.id,
+      ]);
+      expect(await social.run((store) => store.readLink(socialIdentity))).toEqual(link);
+      const locked = social.run((store) => store.findLink(socialIdentity));
+      await vi.waitFor(async () => {
+        const rows = await runner.run(
+          async ({ client }) =>
+            (await client.query('select count(*)::int as waiting from pg_locks where not granted'))
+              .rows as { waiting: number }[],
+        );
+        expect(rows[0]?.waiting).toBeGreaterThan(0);
+      });
+      await holder.query('commit');
+      expect(await locked).toEqual(link);
+    } finally {
+      await holder.query('rollback').catch(() => undefined);
+      holder.release();
+    }
+
     await social.run(async (store) => {
       const allocatedId = await store.nextFlowId();
       expect(allocatedId).toMatch(
@@ -492,6 +580,91 @@ describe('federated sign-in persistence', () => {
       );
       expect(record).toBeNull();
     });
+  });
+
+  it('rolls back a claim whose last statement ends past the request deadline', async () => {
+    let leftMs = 5_000;
+    const social = new SystemSocialFlowUnitOfWork(
+      runner,
+      () => Promise.resolve(true),
+      () => leftMs,
+    );
+    const deadlineStateHash = '3'.repeat(64);
+    await social.run(async (store) => {
+      await store.insert(
+        FederatedSignInFlow.issue(
+          {
+            id: await store.nextFlowId(),
+            connection,
+            stateHash: deadlineStateHash,
+            browserBindingHash,
+            persistent: false,
+          },
+          issuedAt,
+        ),
+      );
+    });
+    const claim = () =>
+      social.run(async (store) => {
+        const stored = await store.findByStateHash(deadlineStateHash);
+        if (stored === null) throw new Error('Missing flow.');
+        const saved = await store.save(
+          stored.flow.claim(
+            { provider: 'google', stateHash: deadlineStateHash, browserBindingHash },
+            checkedAt,
+          ),
+          stored.version,
+        );
+        // The deadline ends while the last statement runs.
+        leftMs = 0;
+        return saved;
+      });
+    await expect(claim()).rejects.toBeInstanceOf(RequestDeadlineExceeded);
+    const phase = async (): Promise<string | undefined> =>
+      runner.run(
+        async (scope) =>
+          (await new DrizzleFederatedSignInFlowRepository(scope).findByStateHash(deadlineStateHash))
+            ?.flow.snapshot.phase.kind,
+      );
+    // Rolled back: the flow is still open, and a retry within its deadline claims it.
+    expect(await phase()).toBe('open');
+    leftMs = 5_000;
+    const retried = social.run(async (store) => {
+      const stored = await store.findByStateHash(deadlineStateHash);
+      if (stored === null) throw new Error('Missing flow.');
+      return store.save(
+        stored.flow.claim(
+          { provider: 'google', stateHash: deadlineStateHash, browserBindingHash },
+          checkedAt,
+        ),
+        stored.version,
+      );
+    });
+    expect(await retried).toBe(true);
+    expect(await phase()).toBe('claimed');
+  });
+
+  it('releases a connection that arrives after the deadline without running the stage', async () => {
+    const single = new pg.Pool({ connectionString: appUrl, max: 1 });
+    const held = await single.connect();
+    try {
+      const work = vi.fn(() => Promise.resolve('ran'));
+      const social = new SystemSocialFlowUnitOfWork(
+        new SystemTransactionRunner(single),
+        () => Promise.resolve(true),
+        () => 150,
+      );
+      const staged = social.run(work);
+      await expect(staged).rejects.toBeInstanceOf(RequestDeadlineExceeded);
+      held.release();
+      // The connection the stage waited for arrives late and is released unused.
+      await vi.waitFor(() => {
+        expect(single.idleCount).toBe(1);
+      });
+      expect(work).not.toHaveBeenCalled();
+    } finally {
+      await single.end();
+    }
   });
 
   it('requires a verified locked account and an approving transaction-bound policy', async () => {

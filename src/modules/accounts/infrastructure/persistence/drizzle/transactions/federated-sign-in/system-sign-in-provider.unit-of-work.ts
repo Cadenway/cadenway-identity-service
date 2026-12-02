@@ -68,8 +68,8 @@ export class SystemSignInProviderUnitOfWork implements SignInProviderUnitOfWork 
                 identity.provider === 'saml'
                   ? Promise.reject(new Error('A sign-in provider link is always social.'))
                   : links.activeOwner(identity),
-              insertSocialLink: (userId, identity, accountLabel) =>
-                links.insertSocial(userId, identity, accountLabel),
+              insertSocialLink: (userId, identity, clientId, accountLabel) =>
+                links.insertSocial(userId, identity, clientId, accountLabel),
               revokeSocialLink: (userId, link) => links.revoke(userId, link.id, link.identity),
             });
           },

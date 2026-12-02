@@ -2,6 +2,7 @@ import { assertNoActiveTransaction } from '@cadenway/nest-common/database';
 import type { SystemTransactionRunner, TransactionScope } from '@cadenway/nest-common/database';
 import { sql } from 'drizzle-orm';
 
+import { RequestDeadlineExceeded } from '../../../../../domain/errors/federated-sign-in/request-deadline-exceeded.error.js';
 import type { SocialFlowStore } from '../../../../../application/ports/outbound/transactions/federation/social-flow-store.port.js';
 import type { SocialFlowUnitOfWork } from '../../../../../application/ports/outbound/transactions/federation/social-flow-unit-of-work.port.js';
 import type { FederatedConnection } from '../../../../../domain/value-objects/federated-sign-in/federated-connection.value-object.js';
@@ -42,11 +43,14 @@ export class SystemSocialFlowUnitOfWork implements SocialFlowUnitOfWork {
    *
    * @param {SystemTransactionRunner} runner - The system transaction runner.
    * @param {CheckSocialAuthority} checkAuthority - The transaction-bound policy check.
+   * @param {() => number | undefined} remainingMs - The time left to the current request (the
+   * deadline the API gateway forwards); `undefined` outside a request, where nothing is bounded.
    * @constructor
    */
   public constructor(
     private readonly runner: SystemTransactionRunner,
     private readonly checkAuthority: CheckSocialAuthority,
+    private readonly remainingMs: () => number | undefined = () => undefined,
   ) {
     if (typeof checkAuthority !== 'function') {
       throw new Error('A transaction-bound social authority check is required.');
@@ -61,6 +65,12 @@ export class SystemSocialFlowUnitOfWork implements SocialFlowUnitOfWork {
    * @description
    * Commits this stage before returning, so external provider calls occur after the claim commits.
    * An enclosing transaction is rejected because the system runner would otherwise join it.
+   * Within a request, the stage is bounded by the time left, and only ever fails after its
+   * transaction rolled back: a connection that arrives after the deadline is released without
+   * running the stage; inside the transaction the lock and statement timeouts are lowered to the
+   * time left, and the deadline is checked again just before the commit, so a stage whose last
+   * statement ends past it rolls back (`RequestDeadlineExceeded`) instead of committing a receipt
+   * nobody waits for.
    *
    * @template TResult
    * @param {(store: SocialFlowStore) => Promise<TResult>} work - The stage to commit.
@@ -68,28 +78,95 @@ export class SystemSocialFlowUnitOfWork implements SocialFlowUnitOfWork {
    */
   public async run<TResult>(work: (store: SocialFlowStore) => Promise<TResult>): Promise<TResult> {
     assertNoActiveTransaction();
+    const remainingMs = this.remainingMs();
+    if (remainingMs === undefined) return this.stage(work, false, () => false);
+    if (remainingMs < 1) throw new RequestDeadlineExceeded();
+    // Bounds the wait for a pooled connection only: once the stage holds one, its transaction
+    // decides, and its failure is reported after its rollback.
+    let started = false;
+    let abandoned = false;
+    const staged = this.stage(work, true, () => {
+      if (abandoned) return true;
+      started = true;
+      return false;
+    });
+    return new Promise<TResult>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (started) return;
+        abandoned = true;
+        reject(new RequestDeadlineExceeded());
+      }, remainingMs);
+      staged.then(
+        (result) => {
+          clearTimeout(timer);
+          if (!abandoned) resolve(result);
+        },
+        (error: unknown) => {
+          clearTimeout(timer);
+          if (!abandoned) reject(error instanceof Error ? error : new Error(String(error)));
+        },
+      );
+    });
+  }
+
+  /**
+   * Runs one stage in its system transaction, unless `abandon` says the caller gave up before a
+   * connection arrived. When `bounded`, the transaction first checks the time left and lowers its
+   * lock and statement timeouts to it, never raising them, then checks it again after the stage,
+   * so that the runner rolls it back rather than commits it late.
+   */
+  private stage<TResult>(
+    work: (store: SocialFlowStore) => Promise<TResult>,
+    bounded: boolean,
+    abandon: () => boolean,
+  ): Promise<TResult> {
     return this.runner.run(async (scope: TransactionScope): Promise<TResult> => {
+      if (abandon()) throw new RequestDeadlineExceeded();
+      if (bounded) {
+        const limit = `${String(this.leftMs())}ms`;
+        await scope.db.execute(
+          sql`select
+            set_config('lock_timeout', case when current_setting('lock_timeout') = '0'
+              or current_setting('lock_timeout')::interval > ${limit}::interval
+              then ${limit} else current_setting('lock_timeout') end, true),
+            set_config('statement_timeout', case when current_setting('statement_timeout') = '0'
+              or current_setting('statement_timeout')::interval > ${limit}::interval
+              then ${limit} else current_setting('statement_timeout') end, true)`,
+        );
+      }
       const flows = new DrizzleFederatedSignInFlowRepository(scope);
       const links = new DrizzleFederatedAccountLinkRepository(scope);
       const users = new DrizzleUserRepository(scope.db);
-      return work({
+      const result = await work({
         nextFlowId: async () => {
-          const result = await scope.db.execute<{ id: string }>(sql`select uuidv7() as id`);
-          const id = result.rows[0]?.id;
+          const allocated = await scope.db.execute<{ id: string }>(sql`select uuidv7() as id`);
+          const id = allocated.rows[0]?.id;
           if (id === undefined) throw new Error('The database did not allocate a social flow ID.');
           return id;
         },
         insert: (flow) => flows.insert(flow),
         findByStateHash: (hash) => flows.findByStateHash(hash),
-        save: (flow, version, accountLabel) => flows.save(flow, version, accountLabel),
+        save: (flow, version, accountLabel, clientId) =>
+          flows.save(flow, version, accountLabel, clientId),
         findLink: (identity) => links.findByIdentity(identity),
+        readLink: (identity) => links.readByIdentity(identity),
         isEligible: async (userId, connection, expectedMemberId) => {
           const user = await users.lock(userId);
           if (!user?.isVerified) return false;
           return this.checkAuthority(scope, userId, connection, expectedMemberId);
         },
       });
+      // Past the deadline the runner rolls the stage back instead of committing it.
+      if (bounded) this.leftMs();
+      return result;
     });
+  }
+
+  /** The whole milliseconds left to the request, at least one; otherwise the deadline is past. */
+  private leftMs(): number {
+    const left = Math.floor(this.remainingMs() ?? 0);
+    if (left < 1) throw new RequestDeadlineExceeded();
+    return left;
   }
   // #endregion
 }

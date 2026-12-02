@@ -26,6 +26,14 @@ export interface FederatedFinishStore extends AccountsStore {
   /** Checks the current policy for this account and connection in the same transaction. */
   isAllowed(userId: string, connection: FederatedConnection): Promise<boolean>;
 
+  /**
+   * Whether the locked link can still sign in through the configured authority: always for SAML
+   * (its connection is checked by `isAllowed`); for a social link, its provider configured with
+   * the same issuer and, for Microsoft, the same application (`isConfiguredSocialLink`), so a
+   * receipt or challenge issued under a replaced application opens no session.
+   */
+  isLinkConfigured(link: LinkedFederatedAccount): boolean;
+
   /** Checks the current organization membership in the same transaction. */
   activeMembershipId(userId: string, organizationId: string): Promise<string | null>;
 

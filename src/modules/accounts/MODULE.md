@@ -173,7 +173,18 @@ fixed user endpoint. Both adapters use S256 and the exact configured callback, a
 provider identity required to look up an existing link and its display label: the GitHub `login`
 (scope `read:user`), the `email` claim of Google and Microsoft (scope `openid email`) and the
 `preferred_username` claim of GitLab (scope `openid profile`). The callback orchestration owns claiming
-state and calls the provider outside the database transaction.
+state and calls the provider outside the database transaction. The API gateway waits 2 seconds at
+most for the callback and forwards what is left in `X-Request-Timeout-Ms`; the provider gets that
+time less 500 ms, kept to commit the receipt and answer, then its requests are aborted and it
+counts as unavailable (a failure recorded on a link receipt, `503 auth.federated-unavailable` for a
+sign-in), so a link flow whose state was claimed still gets its receipt of intent `link`. Each
+flow transaction (`SystemSocialFlowUnitOfWork`) is bounded by the time left and fails only once
+nothing of it can commit (`503 auth.federated-unavailable`): a connection that arrives after the
+deadline is released without running the stage; in the transaction the lock and statement
+timeouts are lowered to the time left, and the deadline is checked again just before the commit,
+so a stage whose last statement ends past it rolls back. Known limit: a claimed flow whose receipt
+could not be written in time stays claimed and must be started again; a replayed callback answers
+`422`, as before.
 
 Migration 0016 (`@cadenway/contracts` 0.60.0, sign-in providers) adds `account_label` (the display
 label of the provider account) and `last_used_at` to `federated_account_links`, and
@@ -196,6 +207,22 @@ the previous copy). A flow of intent `link` carries its binding and outcome in `
 previous release refuses it at the claim (the binding makes the state differ) and has no link
 finish route. Rolling back to the previous image leaves the new columns unread and unwritten; that
 image never inserts a link.
+
+Migration 0017 adds `client_id` to `federated_account_links` and to `federated_sign_in_flows`,
+expand only, their checks added `NOT VALID`. A link callback records on its flow, beside the state
+(as `account_label`, since the previous release compares the state whole), the application (OAuth
+client id) that verified the identity; the link finish refuses a Microsoft receipt that names none
+or another than the configured one (`auth.provider-link-failed`, the receipt consumed), and each
+link made since records the application of its receipt, a reactivated row included (a receipt of
+the previous release, for another provider, the configured one). Microsoft issues a different
+`sub` to each application of a tenant, so
+a Microsoft link counts (`enabled`, a remaining method, the callback) only while that application
+is the configured one; Google, GitHub and GitLab give one subject per account and are not compared.
+Earlier rows keep `null` and are not backfilled: production configures GitHub only, and a
+Microsoft link without an application counts as not configured (removable, never a remaining
+method, refused at the callback) until it is linked again. Rolling back leaves the columns unread;
+the previous image writes `null` on a new link, which then counts as not configured for Microsoft,
+and a Microsoft receipt it issued is refused by this release's finish.
 
 `SOCIAL_SIGN_IN_CONFIG` enables the providers. A social sign-in only reaches an account linked in
 `federated_account_links`, and a link is created only by the link finish of an account signed in by
@@ -240,10 +267,12 @@ The sign-in providers (tag `sign-in-providers`, `@cadenway/contracts` 0.60.0): a
 `/internal/v1/users/{userId}/sign-in-providers`, for the actor `user`, `GET` lists the active
 social links with `enabled` and `hasPassword`, `POST /linking` starts a flow of intent `link`
 bound to the actor and the session, `POST /linking/finish` redeems its receipt, and
-`POST /{provider}/unlink` removes a link. The OAuth callback is shared: a receipt of intent `link`
-carries `intent: link` whatever the provider answered (a denial or a failed verification is
-recorded on it), a sign-in receipt carries no `intent`, and each finish refuses the receipt of the
-other intent.
+`POST /{provider}/unlink` removes a link. These four routes are account-level: they ignore an
+organization the token may carry, as the contract states for gateway routes that require none, and
+still require the actor `user`, the account of the path and an open session of it. The OAuth
+callback is shared: a receipt of intent `link` carries `intent: link` whatever the provider
+answered (a denial or a failed verification is recorded on it), a sign-in receipt carries no
+`intent`, and each finish refuses the receipt of the other intent.
 
 | Route                                                           | Actor       | Success                      | Refusals                                                                                                                                                                                                            |
 | --------------------------------------------------------------- | ----------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -602,7 +631,11 @@ None.
   leaves `session.not-found` and nothing written, a later one waits for the commit. The finish
   selects link receipts only, so it never locks a sign-in receipt a sign-in finish could hold;
   the sign-in finish locks a receipt alone in its first transaction and refuses a link receipt
-  there, before it locks any account.
+  there, before it locks any account. The social and SAML sign-in callbacks follow the same order:
+  each reads the link without a lock to learn its account, locks the account (and, for SAML, its
+  membership), then locks the link and refuses it unless it is still the same active link of that
+  account, so a removal or a federated finish that holds the account and waits for the link never
+  deadlocks with a callback.
 - A flow of intent `link` claimed before its ten-minute deadline can issue its receipt for at least
   two minutes after the claim: the claim keeps the original deadline, while the receipt issuance,
   the restore and the retention of the expiry cleanup (`expires_at`) use that window. A sign-in
@@ -619,15 +652,21 @@ None.
 - A flow of intent `link` started before `SOCIAL_SIGN_IN_CONFIG` was emptied still gets its receipt
   of intent `link` at the callback, recording the unavailable provider as a failure, so the gateway
   routes it to the link finish (`auth.provider-link-failed`); a sign-in callback then answers
-  `503 auth.federated-unavailable`.
+  `503 auth.federated-unavailable`. A provider that does not answer within the gateway's deadline
+  less 500 ms is recorded the same way.
+- A social link counts (`enabled`, a remaining method, the callback, the federated finish and the
+  answer of its two-step challenge, both under the lock of the link) only while its provider is
+  configured with the same issuer and, for Microsoft, the same application (`client_id`), since
+  Microsoft gives each application its own subject; a Microsoft link that records none never counts,
+  so a receipt or challenge issued under a replaced application opens no session.
 - A link is removed only while another sign-in method remains, under the lock of the account: a
-  password, another active link whose provider is configured, or an active SAML link whose
+  password, another active link that counts, or an active SAML link whose
   connection is configured and whose membership organization-service confirms live, outside the
   transaction, before every check runs again; under the lock the local active membership of that
   organization must be the confirmed member id, the match a SAML sign-in requires, so a member who
   left in between does not count. When the membership cannot be read, the removal fails closed with
-  `503 organization.unavailable` and keeps the link. A link whose provider is not configured never
-  counts and its removal is never refused.
+  `503 organization.unavailable` and keeps the link. A link that does not count is never refused
+  its removal.
 - Never logged, never stored in clear by this module: a password, a code, a token, a reset link, the
   pepper, the secret of an app, a backup code, a WebAuthn answer or the token of a challenge or of a
   trusted device.
@@ -696,7 +735,12 @@ the sessions, api-tokens and memberships modules join the transaction of the use
   locks the challenge, then the two-step verification); and the open
   sessions of an account all at once in the order of their ids (sessions module). The reset
   confirmation and the completion of the deletion read the account first to learn its address, lock
-  the rows of the address, then lock the account and check it again.
+  the rows of the address, then lock the account and check it again. The account comes before its
+  social and SAML links: the link finish, the removal and the federated finish lock the account,
+  then the links, and a social or SAML sign-in callback reads its link unlocked to learn the
+  account, locks the account, then the link, and checks it again (`tests/sign-in-providers.int-spec.ts`
+  overlaps a social callback with a removal, `tests/auth-flows.int-spec.ts` a SAML callback with
+  the finish of another flow of the same identity).
 - Reset request: the throttle row of the address is locked and written, then the account of the
   address is locked, the previous link replaced, the new one stored and its restricted event
   appended, in one transaction; the token is drawn and the device read before it, whatever the

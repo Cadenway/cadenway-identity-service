@@ -77,7 +77,11 @@ export class FinishFederatedSignIn {
       }
       const user = await store.users.lock(userId);
       const link = await store.findLink(identity);
-      const maySignIn = user !== null && (await store.isAllowed(userId, connection));
+      // The locked link is checked again against the configured application (Microsoft).
+      const maySignIn =
+        user !== null &&
+        (link === null || store.isLinkConfigured(link)) &&
+        (await store.isAllowed(userId, connection));
       const activeMembership =
         connection.provider === 'saml' &&
         samlMembership !== null &&

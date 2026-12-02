@@ -19,12 +19,25 @@ export interface SocialFlowStore {
 
   /**
    * Advances the locked phase only when its prior version still matches, writing beside the state
-   * the display label a verified social sign-in callback captured, when given.
+   * the display label a verified social sign-in callback captured and the application (OAuth client
+   * id) that verified the identity of a link callback, when given.
    */
-  save(flow: FederatedSignInFlow, version: number, accountLabel?: string | null): Promise<boolean>;
+  save(
+    flow: FederatedSignInFlow,
+    version: number,
+    accountLabel?: string | null,
+    clientId?: string,
+  ): Promise<boolean>;
 
   /** Locks the exact existing social identity without email-based account matching. */
   findLink(identity: FederatedIdentity): Promise<LinkedFederatedAccount | null>;
+
+  /**
+   * Reads the exact existing identity without locking it, to learn the account to lock first: a
+   * callback locks the account (`isEligible`), then the link (`findLink`), and checks that the link
+   * is still the one it read, the order a link removal and a federated finish follow.
+   */
+  readLink(identity: FederatedIdentity): Promise<LinkedFederatedAccount | null>;
 
   /** Locks and checks the account and current authority policy without bypassing MFA. */
   isEligible(

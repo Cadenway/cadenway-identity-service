@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 
 import { FederatedSignInFlow } from '../../../../../domain/aggregates/federated-sign-in/federated-sign-in-flow.aggregate.js';
+import type { LinkedFederatedAccount } from '../../../../../domain/value-objects/federated-sign-in/linked-federated-account.value-object.js';
 import {
   FakeDeviceReader,
   FakeSessionOpener,
@@ -70,6 +71,7 @@ function fixture(saml = false, intent: 'sign-in' | 'link' = 'sign-in') {
       : claimed.complete(proof, link, digest('receipt'), clock.now(), saml ? 'member' : undefined);
   const findLink = vi.fn(() => Promise.resolve<typeof link | null>(link));
   const isAllowed = vi.fn(() => Promise.resolve(true));
+  const isLinkConfigured = vi.fn<(link: LinkedFederatedAccount) => boolean>(() => true);
   const recordLinkUse = vi.fn(() => Promise.resolve());
   const findMembership = vi.fn(() =>
     Promise.resolve<{ organizationId: string; memberId: string } | null>(
@@ -93,6 +95,7 @@ function fixture(saml = false, intent: 'sign-in' | 'link' = 'sign-in') {
           },
           findLink,
           isAllowed,
+          isLinkConfigured,
           activeMembershipId: () => Promise.resolve('member'),
           recordLinkUse,
         }),
@@ -115,6 +118,7 @@ function fixture(saml = false, intent: 'sign-in' | 'link' = 'sign-in') {
     sessions,
     findLink,
     isAllowed,
+    isLinkConfigured,
     findMembership,
     recordLinkUse,
     clock,
@@ -162,6 +166,18 @@ describe('FinishFederatedSignIn', () => {
     await expect(f.finish.execute(f.input)).rejects.toBeInstanceOf(FederatedFinishRefusal);
     await expect(f.finish.execute(f.input)).rejects.toBeInstanceOf(FederatedFinishRefusal);
     expect(f.sessions.opened).toHaveLength(0);
+  });
+
+  it('consumes a receipt whose locked link no longer counts, as through a replaced application', async () => {
+    const f = fixture();
+    f.isLinkConfigured.mockReturnValueOnce(false);
+    await expect(f.finish.execute(f.input)).rejects.toBeInstanceOf(FederatedFinishRefusal);
+    expect(f.isLinkConfigured).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'link', status: 'active' }),
+    );
+    await expect(f.finish.execute(f.input)).rejects.toBeInstanceOf(FederatedFinishRefusal);
+    expect(f.sessions.opened).toHaveLength(0);
+    expect(f.recordLinkUse).not.toHaveBeenCalled();
   });
 
   it('issues a challenge when the account has a second factor', async () => {

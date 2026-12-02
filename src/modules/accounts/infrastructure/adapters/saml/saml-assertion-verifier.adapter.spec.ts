@@ -232,10 +232,30 @@ describe('configured SAML sign-in', () => {
     const clock = { now: () => new Date() };
     const records = new Map<string, Awaited<ReturnType<SocialFlowStore['findByStateHash']>>>();
     let flowCount = 0;
-    const findLink = vi.fn<SocialFlowStore['findLink']>((identity) =>
-      Promise.resolve({ identity, status: 'active', id: 'linked-account', userId: 'linked-user' }),
-    );
-    const isEligible = vi.fn<SocialFlowStore['isEligible']>(() => Promise.resolve(true));
+    /** The rows the callback transactions read or locked, in order. */
+    const locks: string[] = [];
+    const findLink = vi.fn<SocialFlowStore['findLink']>((identity) => {
+      locks.push('link');
+      return Promise.resolve({
+        identity,
+        status: 'active',
+        id: 'linked-account',
+        userId: 'linked-user',
+      });
+    });
+    const readLink = vi.fn<SocialFlowStore['readLink']>((identity) => {
+      locks.push('read link');
+      return Promise.resolve({
+        identity,
+        status: 'active',
+        id: 'linked-account',
+        userId: 'linked-user',
+      });
+    });
+    const isEligible = vi.fn<SocialFlowStore['isEligible']>(() => {
+      locks.push('account');
+      return Promise.resolve(true);
+    });
     const samlMembership = {
       organizationId: samlConnection.organizationId,
       memberId: '01938f6e-0000-7000-8000-000000000078',
@@ -254,6 +274,7 @@ describe('configured SAML sign-in', () => {
         return Promise.resolve(true);
       },
       findLink,
+      readLink,
       isEligible,
     };
     const work: SocialFlowUnitOfWork = { run: (stage) => stage(store) };
@@ -264,6 +285,8 @@ describe('configured SAML sign-in', () => {
       credentials,
       store,
       findLink,
+      readLink,
+      locks,
       isEligible,
       start: new StartSamlSignIn(catalog, credentials, clock, work),
       samlMembership,
@@ -282,6 +305,8 @@ describe('configured SAML sign-in', () => {
       credentials,
       samlConnection,
       findLink,
+      readLink,
+      locks,
       isEligible,
       samlMembership,
     } = setup();
@@ -313,8 +338,11 @@ describe('configured SAML sign-in', () => {
     expect(claim).not.toHaveBeenCalled();
     const issued = await complete.execute(callback);
     if (issued.kind !== 'issued') throw new Error('The linked account did not receive a receipt.');
+    expect(readLink).toHaveBeenCalledWith({ ...samlConnection, subject });
     expect(findLink).toHaveBeenCalledWith({ ...samlConnection, subject });
     expect(isEligible).toHaveBeenCalledWith('linked-user', samlConnection, samlMembership.memberId);
+    // The link is read unlocked, then the account is locked before the link, as the finish does.
+    expect(locks.slice(-3)).toEqual(['read link', 'account', 'link']);
     expect(claim).toHaveBeenCalledWith(
       samlConnection,
       expect.stringContaining(assertionId),

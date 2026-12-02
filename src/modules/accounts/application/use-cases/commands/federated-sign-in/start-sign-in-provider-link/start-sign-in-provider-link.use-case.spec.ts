@@ -30,6 +30,7 @@ function fixture(options: { readonly credentials?: boolean } = {}) {
   };
   const provider = {
     connection: github,
+    clientId: 'atelier-nord-github-app',
     authorizationUrl: () => new URL('https://github.com/login/oauth/authorize?state=opaque-state'),
     verify: () => Promise.reject(new Error('Not called at the start.')),
   };

@@ -45,6 +45,7 @@ function toSocialLink(
     userId: row.userId,
     identity: { provider: row.provider, issuer: row.issuer, subject: row.subject },
     status: row.status,
+    clientId: row.clientId,
   };
 }
 
@@ -53,6 +54,7 @@ function toSocialRecord(row: typeof federatedAccountLinks.$inferSelect): SocialL
   return {
     id: row.id,
     identity: { provider: row.provider, issuer: row.issuer, subject: row.subject },
+    clientId: row.clientId,
     accountLabel: row.accountLabel,
     linkedAt: row.createdAt,
     lastUsedAt: row.lastUsedAt,
@@ -129,25 +131,41 @@ export class DrizzleFederatedAccountLinkRepository {
 
   /** Locks the exact provider identity, preserving issuer and subject case. */
   public async findByIdentity(identity: FederatedIdentity): Promise<LinkedFederatedAccount | null> {
+    return this.selectIdentity(identity, true);
+  }
+
+  /**
+   * Reads the exact identity without locking its row, so a caller can learn its account and lock
+   * that account before the link (the account, then its links).
+   */
+  public async readByIdentity(identity: FederatedIdentity): Promise<LinkedFederatedAccount | null> {
+    return this.selectIdentity(identity, false);
+  }
+
+  /** Selects the link of an exact identity in its authority scope, locked when asked. */
+  private async selectIdentity(
+    identity: FederatedIdentity,
+    lock: boolean,
+  ): Promise<LinkedFederatedAccount | null> {
     const digest = identityHash(identity);
     if (identity.provider === 'saml') {
-      const [row] = await this.scope.db
+      const query = this.scope.db
         .select()
         .from(samlAccountLinks)
         .where(and(samlScope(identity), eq(samlAccountLinks.identityHash, digest)))
-        .limit(1)
-        .for('update');
+        .limit(1);
+      const [row] = lock ? await query.for('update') : await query;
       if (row !== undefined && row.subject !== identity.subject) {
         throw new Error('Federated identity digest collision.');
       }
       return toSamlLink(row);
     }
-    const [row] = await this.scope.db
+    const query = this.scope.db
       .select()
       .from(federatedAccountLinks)
       .where(and(socialScope(identity), eq(federatedAccountLinks.identityHash, digest)))
-      .limit(1)
-      .for('update');
+      .limit(1);
+    const [row] = lock ? await query.for('update') : await query;
     if (row !== undefined && row.subject !== identity.subject) {
       throw new Error('Federated identity digest collision.');
     }
@@ -250,11 +268,13 @@ export class DrizzleFederatedAccountLinkRepository {
    * account with a new link id, so a challenge or receipt bound to the removed link never applies
    * to the new one, and `linkedAt` restarts. `null` when an active link already holds the identity.
    * The caller holds the account lock and has checked that the account has no active link of the
-   * provider, which the partial unique index enforces.
+   * provider, which the partial unique index enforces. The link records the application
+   * `clientId` it was made through, a reactivated row included.
    */
   public async insertSocial(
     userId: string,
     identity: SocialLinkRecord['identity'],
+    clientId: string | null,
     accountLabel: string | null,
   ): Promise<SocialLinkRecord | null> {
     const { provider, issuer, subject } = identity;
@@ -268,6 +288,7 @@ export class DrizzleFederatedAccountLinkRepository {
         identityHash: identityHash(identity),
         status: 'active',
         accountLabel,
+        clientId,
       })
       .onConflictDoUpdate({
         target: federatedAccountLinks.identityHash,
@@ -276,6 +297,7 @@ export class DrizzleFederatedAccountLinkRepository {
           userId,
           status: 'active',
           accountLabel,
+          clientId,
           lastUsedAt: null,
           createdAt: sql`now()`,
           updatedAt: sql`now()`,

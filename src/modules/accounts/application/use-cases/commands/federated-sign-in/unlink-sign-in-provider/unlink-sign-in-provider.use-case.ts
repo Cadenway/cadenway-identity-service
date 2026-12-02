@@ -26,9 +26,10 @@ type Attempt =
  * account and the session of the request, the checks run in the contract's order: an active link
  * of the provider (`sign-in-provider.not-found`), the recent authentication of the session, then,
  * under the lock of the account, a sign-in method left without it (`auth.last-sign-in-method`): a
- * password, another active link whose provider is configured, or an active SAML link whose
- * connection is configured and whose membership organization-service confirms now. A link whose
- * provider is not configured never counts and its removal is never refused. When only SAML links
+ * password, another active link whose provider is configured (for Microsoft, through the
+ * application the link was made with: `isConfiguredSocialLink`), or an active SAML link whose
+ * connection is configured and whose membership organization-service confirms now. A link that is
+ * not configured that way never counts and its removal is never refused. When only SAML links
  * could remain, the membership is read from organization-service outside the transaction, never
  * from the local copy alone, and every check runs again under the lock before the removal; when it
  * cannot be read, the removal fails closed and keeps the link. The revocation, the next version and
@@ -96,7 +97,7 @@ export class UnlinkSignInProvider {
     const link = links.find(({ identity }) => identity.provider === input.provider);
     if (link === undefined) throw new AccountRefusal({ reason: 'sign-in-provider-not-found' });
     if (!located.recent) throw new AccountRefusal(await reauthenticationRequired(store, userId));
-    if (isConfiguredSocialLink(this.providers, link.identity)) {
+    if (isConfiguredSocialLink(this.providers, link)) {
       const samlLinks = (await store.samlLinks(userId)).filter(
         ({ connection }) => (this.saml?.findByConnection(connection) ?? null) !== null,
       );
@@ -106,7 +107,7 @@ export class UnlinkSignInProvider {
       const remaining = {
         password: (await store.credentials.findHash(userId)) !== null,
         enabledSocialLinks: links.filter(
-          (other) => other.id !== link.id && isConfiguredSocialLink(this.providers, other.identity),
+          (other) => other.id !== link.id && isConfiguredSocialLink(this.providers, other),
         ).length,
         confirmedSamlLinks:
           confirmed !== null &&

@@ -43,6 +43,9 @@ export interface PostOptions {
   /** Issuer on the response and assertion. */
   readonly issuer?: string;
 
+  /** Name ID of the asserted subject, the fixture subject by default. */
+  readonly subject?: string;
+
   /** Service-provider audience of the assertion. */
   readonly audience?: string;
 
@@ -142,7 +145,7 @@ export function signedPost(idp: TestIdp, options: PostOptions = {}): string {
   const assertion = `<saml:Assertion xmlns:saml="${saml2}:assertion" ID="${options.assertion ?? assertionId}" Version="2.0" IssueInstant="${issueTime}">
     <saml:Issuer>${issuer}</saml:Issuer>
     <saml:Subject>
-      <saml:NameID>${subject}</saml:NameID>
+      <saml:NameID>${options.subject ?? subject}</saml:NameID>
       <saml:SubjectConfirmation Method="${saml2}:cm:bearer">
         <saml:SubjectConfirmationData Recipient="${options.recipient ?? callbackUrl}" InResponseTo="${options.confirmationRequest ?? request}" NotOnOrAfter="${options.confirmationExpiry ?? expiry}"/>
       </saml:SubjectConfirmation>

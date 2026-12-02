@@ -23,7 +23,7 @@ import type {
 } from '@cadenway/nest-common';
 import { SystemTransactionRunner } from '@cadenway/nest-common/database';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { http, HttpResponse, passthrough } from 'msw';
+import { delay, http, HttpResponse, passthrough } from 'msw';
 import { setupServer } from 'msw/node';
 import pg from 'pg';
 import request from 'supertest';
@@ -151,11 +151,17 @@ describe('identity-service sign-in providers', () => {
   const samlIdp = createTestIdp();
   /** The GitHub account the next callback proves. */
   let githubUser: { id: number; login: string } = { id: 734000, login: 'cmartin' };
+  /** Whether GitHub's token endpoint never answers. */
+  let githubStalls = false;
+  /** Runs before GitHub answers a code exchange, once the callback has claimed its flow. */
+  let beforeGithubToken: (() => Promise<void>) | undefined;
   const github = setupServer(
     http.all(/^http:\/\/127\.0\.0\.1:\d+\//u, () => passthrough()),
-    http.post('https://github.com/login/oauth/access_token', () =>
-      HttpResponse.json({ access_token: 'synthetic-github-token', token_type: 'bearer' }),
-    ),
+    http.post('https://github.com/login/oauth/access_token', async () => {
+      if (githubStalls) await delay('infinite');
+      await beforeGithubToken?.();
+      return HttpResponse.json({ access_token: 'synthetic-github-token', token_type: 'bearer' });
+    }),
     http.get('https://api.github.com/user', () => HttpResponse.json(githubUser)),
   );
   /** How organization-service answers the next membership reads. */
@@ -540,6 +546,12 @@ describe('identity-service sign-in providers', () => {
       hasPassword: true,
     });
     expect(await version(camille.userId)).toBe((before ?? 0) + 1);
+    // The link records the application it was made through (migration 0017).
+    expect(
+      await systemQuery('select client_id from federated_account_links where user_id = $1', [
+        camille.userId,
+      ]),
+    ).toEqual([{ client_id: 'atelier-nord-github-app' }]);
     const [linked] = await events('user.sign-in-provider-linked.v1', camille.userId);
     expect(userSignInProviderLinkedV1Schema.parse(linked)).toMatchObject({
       organizationId: null,
@@ -811,6 +823,212 @@ describe('identity-service sign-in providers', () => {
     } finally {
       membership = 'member';
     }
+  });
+
+  it('ignores an organization the token carries on the account routes and keeps their checks', async () => {
+    const camille = await signedIn('Camille');
+    const ines = await signedIn('Ines');
+    const inOrganization: InternalTokenClaims = {
+      actor: { type: 'user', id: camille.userId },
+      organizationId: samlConnection.organizationId,
+      role: 'member',
+    };
+    const base = `/internal/v1/users/${camille.userId}/sign-in-providers`;
+
+    const listed = await call('get', base, inOrganization);
+    expect(listed.status).toBe(200);
+    expect(ListLinkedSignInProvidersInternalResponse.parse(listed.body)).toEqual({
+      items: [],
+      hasPassword: true,
+    });
+    const started = await call('post', `${base}/linking`, inOrganization, {
+      sessionId: camille.sessionId,
+      provider: 'github',
+    });
+    expect(started.status).toBe(200);
+    secrets.push(StartSignInProviderLinkInternalResponse.parse(started.body).browserBinding);
+    const expired = await call('post', `${base}/linking/finish`, inOrganization, {
+      sessionId: camille.sessionId,
+      receipt: randomBytes(32).toString('base64url'),
+      client,
+    });
+    expect(expired.status).toBe(422);
+    expect(expired.body).toMatchObject({ code: 'auth.provider-link-expired' });
+    const missing = await call('post', `${base}/github/unlink`, inOrganization, {
+      sessionId: camille.sessionId,
+      client,
+    });
+    expect(missing.status).toBe(404);
+    expect(missing.body).toMatchObject({ code: 'sign-in-provider.not-found' });
+
+    // The actor, its account and its session are still checked.
+    const otherSession = await call('post', `${base}/linking`, inOrganization, {
+      sessionId: ines.sessionId,
+      provider: 'github',
+    });
+    expect(otherSession.status).toBe(404);
+    expect(otherSession.body).toMatchObject({ code: 'session.not-found' });
+    const otherAccount = await call(
+      'get',
+      `/internal/v1/users/${ines.userId}/sign-in-providers`,
+      inOrganization,
+    );
+    expect(otherAccount.status).toBe(404);
+    expect(otherAccount.body).toMatchObject({ code: 'user.not-found' });
+  });
+
+  it('records a stalled provider on the link receipt before the gateway deadline ends', async () => {
+    const lina = await signedIn('Lina');
+    const start = await call(
+      'post',
+      `/internal/v1/users/${lina.userId}/sign-in-providers/linking`,
+      user(lina.userId),
+      { sessionId: lina.sessionId, provider: 'github' },
+    );
+    expect(start.status).toBe(200);
+    const started = StartSignInProviderLinkInternalResponse.parse(start.body);
+    const state = new URL(started.authorizationUrl).searchParams.get('state') ?? '';
+    secrets.push(state, started.browserBinding);
+    githubStalls = true;
+    try {
+      // The gateway forwards what is left of its 2-second call deadline. The answer must come
+      // within it, well before the adapter's own 5-second timeout would have ended the exchange:
+      // a deadline that stopped reaching the provider would make this answer late.
+      const sentAt = performance.now();
+      const completed = await request(app.getHttpServer())
+        .post('/internal/v1/auth/sign-in/federated/oauth/callback')
+        .set('Authorization', `Bearer ${await gateway.sign('identity-service', anonymous)}`)
+        .set('X-Request-Timeout-Ms', '1500')
+        .send({
+          provider: 'github',
+          state,
+          browserBinding: started.browserBinding,
+          response: { outcome: 'authorized', code: randomBytes(16).toString('base64url') },
+        });
+      const elapsedMs = performance.now() - sentAt;
+      expect(completed.status).toBe(200);
+      // 1 000 ms for the provider, then the receipt: 3 500 ms leaves CI headroom below 5 000 ms.
+      expect(elapsedMs).toBeLessThan(3_500);
+      const receipt = CompleteOAuthSignInInternalResponse.parse(completed.body);
+      expect(receipt.intent).toBe('link');
+      secrets.push(receipt.receipt);
+      const failed = await finishLink(lina, receipt.receipt);
+      expect(failed.status).toBe(422);
+      expect(failed.body).toMatchObject({
+        code: 'auth.provider-link-failed',
+        details: { provider: 'github' },
+      });
+    } finally {
+      githubStalls = false;
+    }
+  });
+
+  it('bounds the wait of a receipt for its flow by the gateway deadline and writes nothing', async () => {
+    const mia = await signedIn('Mia');
+    const start = await call(
+      'post',
+      `/internal/v1/users/${mia.userId}/sign-in-providers/linking`,
+      user(mia.userId),
+      { sessionId: mia.sessionId, provider: 'github' },
+    );
+    expect(start.status).toBe(200);
+    const started = StartSignInProviderLinkInternalResponse.parse(start.body);
+    const state = new URL(started.authorizationUrl).searchParams.get('state') ?? '';
+    secrets.push(state, started.browserBinding);
+    const holder = await migrator.connect();
+    beforeGithubToken = async () => {
+      await holder.query('begin');
+      await holder.query(
+        `select 1 from federated_sign_in_flows where state->'link'->>'userId' = $1 for update`,
+        [mia.userId],
+      );
+    };
+    try {
+      const sentAt = performance.now();
+      const answer = await request(app.getHttpServer())
+        .post('/internal/v1/auth/sign-in/federated/oauth/callback')
+        .set('Authorization', `Bearer ${await gateway.sign('identity-service', anonymous)}`)
+        .set('X-Request-Timeout-Ms', '1500')
+        .send({
+          provider: 'github',
+          state,
+          browserBinding: started.browserBinding,
+          response: { outcome: 'authorized', code: randomBytes(16).toString('base64url') },
+        });
+      expect(answer.status).toBe(503);
+      expect(answer.body).toMatchObject({ code: 'auth.federated-unavailable' });
+      expect(performance.now() - sentAt).toBeLessThan(3_500);
+    } finally {
+      beforeGithubToken = undefined;
+      await holder.query('rollback').catch(() => undefined);
+      holder.release();
+    }
+    // The receipt was never written: the flow stays claimed, and nothing redeems.
+    expect(
+      await systemQuery(
+        `select receipt_hash, state->'phase'->>'kind' as phase from federated_sign_in_flows
+          where state->'link'->>'userId' = $1`,
+        [mia.userId],
+      ),
+    ).toEqual([{ receipt_hash: null, phase: 'claimed' }]);
+  });
+
+  it('serializes a sign-in callback and a removal of its link on the account, without a deadlock', async () => {
+    githubUser = { id: 734007, login: 'zoe' };
+    const zoe = await signedIn('Zoe');
+    expect((await finishLink(zoe, await linkReceipt(zoe))).status).toBe(201);
+    const [linked] = await systemQuery<{ id: string }>(
+      `select id from federated_account_links where subject = '734007'`,
+    );
+    const start = await call('post', '/internal/v1/auth/sign-in/federated/start', anonymous, {
+      provider: 'github',
+    });
+    expect(start.status).toBe(200);
+
+    /** Waits until this many statements wait for a lock. */
+    const waiters = async (count: number): Promise<void> => {
+      await vi.waitFor(
+        async () => {
+          const [row] = await systemQuery<{ waiting: number }>(
+            'select count(*)::int as waiting from pg_locks where not granted',
+          );
+          expect(row?.waiting).toBeGreaterThanOrEqual(count);
+        },
+        { timeout: 10_000, interval: 25 },
+      );
+    };
+
+    // The account is held, so the removal queues on it first and the callback behind it.
+    const holder = await migrator.connect();
+    let removing: Promise<Response> | undefined;
+    let signingIn: Promise<Response> | undefined;
+    try {
+      await holder.query('begin');
+      await holder.query('select 1 from users where id = $1 for update', [zoe.userId]);
+      removing = unlink(zoe);
+      await waiters(1);
+      signingIn = callback(start.body as { authorizationUrl: string; browserBinding: string });
+      await waiters(2);
+      // The waiting callback holds no lock on the link: it locks the account first.
+      const probe = await holder.query(
+        'select 1 from federated_account_links where id = $1 for update nowait',
+        [linked?.id],
+      );
+      expect(probe.rowCount).toBe(1);
+      await holder.query('commit');
+    } finally {
+      await holder.query('rollback').catch(() => undefined);
+      holder.release();
+    }
+    const removed = await removing;
+    const signedInAfter = await signingIn;
+    expect(removed.status).toBe(204);
+    // The removal committed first: the callback finds the link removed and opens nothing.
+    expect(signedInAfter.status).toBe(422);
+    expect(signedInAfter.body).toMatchObject({ code: 'auth.federated-sign-in-refused' });
+    expect(
+      await systemQuery(`select status from federated_account_links where subject = '734007'`),
+    ).toEqual([{ status: 'revoked' }]);
   });
 
   it('writes no secret to the logs', () => {

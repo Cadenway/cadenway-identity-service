@@ -64,6 +64,11 @@ export class GitHubSocialProvider implements SocialSignInProvider {
   /** Client identifier included in the browser authorization request. */
   readonly #clientId: string;
 
+  /** The registered OAuth application; GitHub gives one user id whatever the application. */
+  public get clientId(): string {
+    return this.#clientId;
+  }
+
   /** Server-only credential for the GitHub token endpoint. */
   readonly #clientSecret: string;
 
@@ -118,7 +123,7 @@ export class GitHubSocialProvider implements SocialSignInProvider {
     ) {
       throw new SocialSignInProviderError('refused');
     }
-    const signal = AbortSignal.timeout(providerTimeoutMs);
+    const signal = AbortSignal.any([AbortSignal.timeout(providerTimeoutMs), input.signal]);
     try {
       const token = await this.requestJson(tokenEndpoint, {
         method: 'POST',

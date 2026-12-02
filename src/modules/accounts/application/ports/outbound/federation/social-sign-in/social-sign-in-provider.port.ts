@@ -8,6 +8,13 @@ export interface SocialSignInProvider {
   readonly connection: FederatedConnection & {
     readonly provider: Exclude<FederatedConnection['provider'], 'saml'>;
   };
+
+  /**
+   * The registered application (OAuth client id) the provider answers. Microsoft issues a
+   * different subject to each application, so a Microsoft link only signs in through the
+   * application it was made with.
+   */
+  readonly clientId: string;
   // #endregion
 
   // #region Methods
@@ -20,13 +27,16 @@ export interface SocialSignInProvider {
 
   /**
    * Exchanges the code outside a transaction, after the caller has atomically claimed its state
-   * and browser binding. The verifier and nonce belong to that claimed flow.
+   * and browser binding. The verifier and nonce belong to that claimed flow. Every provider request
+   * stops when `signal` aborts, as when the adapter's own timeout ends, with an `unavailable`
+   * `SocialSignInProviderError`.
    */
   verify(input: {
     readonly code: string;
     readonly state: string;
     readonly pkceVerifier: string;
     readonly nonce: string;
+    readonly signal: AbortSignal;
   }): Promise<VerifiedFederatedIdentity>;
   // #endregion
 }

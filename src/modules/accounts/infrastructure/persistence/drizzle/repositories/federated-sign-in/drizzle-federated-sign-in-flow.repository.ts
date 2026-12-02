@@ -18,6 +18,12 @@ interface StoredFlow {
    * or `undefined` when none was captured, as on a receipt of the previous release.
    */
   readonly accountLabel: string | null | undefined;
+
+  /**
+   * The application (OAuth client id) that verified the identity a link callback recorded, or
+   * `null`: another outcome, a sign-in flow, or a receipt of the previous release.
+   */
+  readonly clientId: string | null;
   // #endregion
 }
 
@@ -89,13 +95,14 @@ export class DrizzleFederatedSignInFlowRepository {
 
   /**
    * Advances one phase with compare-and-swap, leaving competing attempts unable to overwrite it.
-   * A given `accountLabel` is written beside the state, never in it: the previous release restores
-   * and compares the state whole.
+   * A given `accountLabel` or `clientId` is written beside the state, never in it: the previous
+   * release restores and compares the state whole.
    */
   public async save(
     flow: FederatedSignInFlow,
     version: number,
     accountLabel?: string | null,
+    clientId?: string,
   ): Promise<boolean> {
     const state = flow.snapshot;
     const phase = state.phase;
@@ -110,6 +117,7 @@ export class DrizzleFederatedSignInFlowRepository {
         receiptHash,
         expiresAt: new Date(flow.retainUntilMs),
         ...(accountLabel === undefined ? {} : { accountLabel, accountLabelCaptured: true }),
+        ...(clientId === undefined ? {} : { clientId }),
         version: sql`${federatedSignInFlows.version} + 1`,
         updatedAt: sql`now()`,
       })
@@ -153,6 +161,7 @@ export class DrizzleFederatedSignInFlowRepository {
       flow,
       version: row.version,
       accountLabel: row.accountLabelCaptured ? row.accountLabel : undefined,
+      clientId: row.clientId,
     };
   }
   // #endregion

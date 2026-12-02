@@ -32,6 +32,12 @@ export const federatedSignInFlows = pgTable(
     accountLabel: text('account_label'),
     /** Whether a callback of this release captured the label; `false` on a previous receipt. */
     accountLabelCaptured: boolean('account_label_captured').notNull().default(false),
+    /**
+     * Application (OAuth client id) that verified the identity a link callback recorded, which the
+     * link finish compares with the configured one and writes on the link; `null` for any other
+     * outcome or flow and on a previous receipt. Kept out of `state` for the same reason.
+     */
+    clientId: text('client_id'),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     version: integer('version').notNull().default(1),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -54,6 +60,10 @@ export const federatedSignInFlows = pgTable(
     check(
       'federated_sign_in_flows_account_label_captured_check',
       sql`${table.accountLabel} is null or ${table.accountLabelCaptured}`,
+    ),
+    check(
+      'federated_sign_in_flows_client_id_check',
+      sql`${table.clientId} is null or char_length(${table.clientId}) between 1 and 512`,
     ),
   ],
 );

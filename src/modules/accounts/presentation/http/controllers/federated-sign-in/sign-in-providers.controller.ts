@@ -23,7 +23,11 @@ import {
   toLinkedSignInProviders,
 } from '../../mappers/federated-sign-in/linked-sign-in-provider.mapper.js';
 
-/** The user the verified internal token acts for; the guard has refused any other actor. */
+/**
+ * The user the verified internal token acts for; the guard has refused any other actor. An
+ * organization the token carries is ignored: "Gateway routes that require no organization ignore
+ * the one the token may carry" (`openapi/internal/identity-service.yaml`, internal tokens).
+ */
 function actorUserId(): string {
   const context = getOrganizationContext();
   if (context?.actor.type !== 'user' || context.actor.id === null) {
@@ -36,9 +40,9 @@ function actorUserId(): string {
  * The sign-in providers of an account (`openapi/internal/identity-service.yaml`, tag
  * `sign-in-providers`; Compte › Sécurité, card "Fournisseurs de connexion"): the list, the start
  * and the finish of a link, and its removal. Issuer `api-gateway` only, actor `user`, no
- * organization (one the token may carry is ignored); the account of the path must be the actor and
- * the session of the body an open session of the actor. The browser binding and the receipt are
- * secrets: nothing here logs them.
+ * organization (one the token may carry is ignored, as the contract states for gateway routes that
+ * require none); the account of the path must be the actor and the session of the body an open
+ * session of the actor. The browser binding and the receipt are secrets: nothing here logs them.
  */
 @Controller('internal/v1/users')
 @InternalAccess({ issuers: ['api-gateway'], actors: ['user'], organization: 'optional' })

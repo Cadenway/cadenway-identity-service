@@ -13,7 +13,10 @@ export class SystemFederatedFinishUnitOfWork implements FederatedFinishUnitOfWor
   public constructor(
     private readonly runner: SystemTransactionRunner,
     private readonly accounts: AccountsUnitOfWork,
-    private readonly authority: Pick<FederatedFinishStore, 'isAllowed' | 'activeMembershipId'>,
+    private readonly authority: Pick<
+      FederatedFinishStore,
+      'isAllowed' | 'isLinkConfigured' | 'activeMembershipId'
+    >,
   ) {}
   // #endregion
 
@@ -30,6 +33,7 @@ export class SystemFederatedFinishUnitOfWork implements FederatedFinishUnitOfWor
           save: (flow, version) => flows.save(flow, version),
           findLink: (identity) => links.findByIdentity(identity),
           isAllowed: (userId, connection) => this.authority.isAllowed(userId, connection),
+          isLinkConfigured: (link) => this.authority.isLinkConfigured(link),
           activeMembershipId: (userId, organizationId) =>
             this.authority.activeMembershipId(userId, organizationId),
           recordLinkUse: (linkId, accountLabel, now) => links.recordUse(linkId, accountLabel, now),

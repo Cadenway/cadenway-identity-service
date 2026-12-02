@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 
-import { CONFIG } from '@cadenway/nest-common';
+import { CONFIG, remainingBudgetMs } from '@cadenway/nest-common';
 import { SystemTransactionRunner } from '@cadenway/nest-common/database';
 import { OutboxRelay, OutboxWriter } from '@cadenway/nest-messaging/outbox';
 import type { FactoryProvider } from '@nestjs/common';
@@ -25,7 +25,9 @@ import { CompleteSamlSignIn } from '../../../../application/use-cases/commands/f
 import { CompleteSocialSignIn } from '../../../../application/use-cases/commands/federated-sign-in/complete-social-sign-in/complete-social-sign-in.use-case.js';
 import { StartSamlSignIn } from '../../../../application/use-cases/commands/federated-sign-in/start-saml-sign-in/start-saml-sign-in.use-case.js';
 import { StartSocialSignIn } from '../../../../application/use-cases/commands/federated-sign-in/start-social-sign-in/start-social-sign-in.use-case.js';
+import { isConfiguredSocialLink } from '../../../../application/services/federated-sign-in/configured-provider.service.js';
 import type { FederatedConnection } from '../../../../domain/value-objects/federated-sign-in/federated-connection.value-object.js';
+import type { LinkedFederatedAccount } from '../../../../domain/value-objects/federated-sign-in/linked-federated-account.value-object.js';
 import { digestFederatedCredential } from '../../../../infrastructure/adapters/federated-sign-in/versioned-social-flow-credentials.adapter.js';
 import { ConfiguredSamlSignInCatalog } from '../../../../infrastructure/adapters/saml/configured-saml-sign-in-catalog.adapter.js';
 import { DrizzleSamlAssertionReplayGuard } from '../../../../infrastructure/persistence/drizzle/repositories/federated-sign-in/drizzle-saml-assertion-replay-guard.repository.js';
@@ -60,6 +62,9 @@ interface FederationAuthority {
   // #region Properties
   /** Rechecks that the flow's exact configured connection can still authenticate. */
   readonly isAllowed: (userId: string, connection: FederatedConnection) => Promise<boolean>;
+
+  /** Rechecks a locked social link against its configured issuer and, for Microsoft, application. */
+  readonly isLinkConfigured: (link: LinkedFederatedAccount) => boolean;
 
   /** Locks and checks an active membership in the caller's transaction. */
   readonly activeMembershipId: (userId: string, organizationId: string) => Promise<string | null>;
@@ -131,6 +136,12 @@ export const federatedSignInProviders: readonly FactoryProvider[] = [
             : runtime.social?.providers.find(connection.provider)?.connection.issuer ===
                 connection.issuer,
         ),
+      isLinkConfigured: ({ identity, clientId }) =>
+        identity.provider === 'saml' ||
+        isConfiguredSocialLink(runtime.social?.providers ?? noSocialProviders, {
+          identity,
+          clientId,
+        }),
       activeMembershipId: async (userId, organizationId) =>
         (await memberships.execute({ organizationId, userId }))?.memberId ?? null,
     }),
@@ -150,6 +161,8 @@ export const federatedSignInProviders: readonly FactoryProvider[] = [
                 expectedMemberId)
           );
         },
+        // Each flow transaction waits no longer than the deadline the API gateway forwards.
+        remainingBudgetMs,
       ),
   },
   {
@@ -171,6 +184,8 @@ export const federatedSignInProviders: readonly FactoryProvider[] = [
         social?.credentials ?? unconfiguredSocialCredentials,
         clock,
         work,
+        // The deadline the API gateway forwards in `X-Request-Timeout-Ms` (nest-common middleware).
+        { remainingMs: remainingBudgetMs },
       ),
   },
   {

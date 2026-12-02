@@ -26,9 +26,12 @@ export interface SignInProviderStore extends AccountsStore {
    * Locks the flow of intent `link` selected by its receipt digest; a sign-in receipt is not found,
    * and is never locked, here.
    */
-  findFlowByReceiptHash(
-    hash: string,
-  ): Promise<{ readonly flow: FederatedSignInFlow; readonly version: number } | null>;
+  findFlowByReceiptHash(hash: string): Promise<{
+    readonly flow: FederatedSignInFlow;
+    readonly version: number;
+    /** The application that verified the recorded identity, or `null` (see `save`). */
+    readonly clientId: string | null;
+  } | null>;
 
   /** Advances the locked flow only when its prior version still matches. */
   saveFlow(flow: FederatedSignInFlow, version: number): Promise<boolean>;
@@ -49,12 +52,14 @@ export interface SignInProviderStore extends AccountsStore {
   activeLinkOwner(identity: FederatedIdentity): Promise<string | null>;
 
   /**
-   * Inserts an active link, or answers `null` when an active link already holds this identity or
-   * this provider for the account (the unique indexes on active links decide under concurrency).
+   * Inserts an active link made through the application `clientId`, or answers `null` when an
+   * active link already holds this identity or this provider for the account (the unique indexes
+   * on active links decide under concurrency).
    */
   insertSocialLink(
     userId: string,
     identity: SocialLinkRecord['identity'],
+    clientId: string | null,
     accountLabel: string | null,
   ): Promise<SocialLinkRecord | null>;
 

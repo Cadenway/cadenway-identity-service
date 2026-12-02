@@ -125,7 +125,7 @@ const businessTables = [
 const allTables = [...platformTables, ...businessTables].sort();
 
 /** Migrations of `migrations/meta/_journal.json`. */
-const migrationCount = 17;
+const migrationCount = 18;
 
 /**
  * Runs `docker compose` on the throwaway project.
