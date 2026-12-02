@@ -34,8 +34,8 @@ export class InMemoryOrganizationDeletions implements OrganizationDeletionsUnitO
     OrganizationDeletionState
   >();
 
-  /** Committed clearances, `<organizationId>/<deletionId>`. */
-  public clearances: Set<string> = new Set<string>();
+  /** Committed clearances by `<organizationId>/<deletionId>`, with their completion. */
+  public clearances: Map<string, Date | null> = new Map<string, Date | null>();
 
   /** Committed jobs. */
   public jobs: EnqueuedJob[] = [];
@@ -54,7 +54,7 @@ export class InMemoryOrganizationDeletions implements OrganizationDeletionsUnitO
       throw new Error('A tenant transaction needs an organization context.');
     }
     const states = new Map(this.states);
-    const clearances = new Set(this.clearances);
+    const clearances = new Map(this.clearances);
     const jobs = [...this.jobs];
     const enqueue = (kind: EnqueuedJob['kind'], occurrence: string): Promise<void> => {
       if (
@@ -86,8 +86,27 @@ export class InMemoryOrganizationDeletions implements OrganizationDeletionsUnitO
         recordClearance: (id: string, deletionId: string): Promise<boolean> => {
           const key = `${id}/${deletionId}`;
           const inserted = !clearances.has(key);
-          clearances.add(key);
+          if (inserted) {
+            clearances.set(key, null);
+          }
           return Promise.resolve(inserted);
+        },
+        lockClearance: (
+          id: string,
+          deletionId: string,
+        ): Promise<'pending' | 'completed' | 'missing'> => {
+          const completedAt = clearances.get(`${id}/${deletionId}`);
+          if (completedAt === undefined) {
+            return Promise.resolve('missing');
+          }
+          return Promise.resolve(completedAt === null ? 'pending' : 'completed');
+        },
+        completeClearance: (id: string, deletionId: string, now: Date): Promise<void> => {
+          const key = `${id}/${deletionId}`;
+          if (clearances.get(key) === null) {
+            clearances.set(key, now);
+          }
+          return Promise.resolve();
         },
       },
       jobs: {
@@ -139,12 +158,18 @@ export class FakeDeletedOrganizations implements DeletedOrganizations {
 
   /** The cursors read, in order. */
   public readonly reads: (string | null)[] = [];
+
+  /** The cursors organization-service refuses (`400 request.invalid`). */
+  public readonly rejected: Set<string> = new Set<string>();
   // #endregion
 
   // #region Methods
-  /** Answers the page of the cursor, an empty last page when unknown. */
-  public page(cursor: string | null): Promise<DeletedOrganizationPage> {
+  /** Answers the page of the cursor, an empty last page when unknown, or refuses the cursor. */
+  public page(cursor: string | null): Promise<DeletedOrganizationPage | 'cursor-rejected'> {
     this.reads.push(cursor);
+    if (cursor !== null && this.rejected.has(cursor)) {
+      return Promise.resolve('cursor-rejected');
+    }
     return Promise.resolve(this.pages.get(cursor ?? 'start') ?? { items: [], nextCursor: null });
   }
   // #endregion
@@ -174,17 +199,21 @@ export class InMemoryDeletionRecovery implements DeletionRecoveryUnitOfWork {
     return Promise.resolve();
   }
 
-  /** Lists the unfinished erasures deleted before the instant, the oldest first. */
-  public findUnerased(deletedBefore: Date, limit: number): Promise<string[]> {
+  /** Lists the unfinished erasures due at the instant, the earliest due first. */
+  public findErasuresDue(now: Date, limit: number): Promise<string[]> {
     return Promise.resolve(
       [...this.deletions.states.values()]
         .filter(
           (state) =>
             state.deletedAt !== null &&
             state.erasedAt === null &&
-            state.deletedAt.getTime() < deletedBefore.getTime(),
+            state.nextErasureAt !== null &&
+            state.nextErasureAt.getTime() <= now.getTime(),
         )
-        .sort((left, right) => (left.deletedAt?.getTime() ?? 0) - (right.deletedAt?.getTime() ?? 0))
+        .sort(
+          (left, right) =>
+            (left.nextErasureAt?.getTime() ?? 0) - (right.nextErasureAt?.getTime() ?? 0),
+        )
         .slice(0, limit)
         .map((state) => state.organizationId),
     );

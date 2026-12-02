@@ -120,12 +120,12 @@ export interface SessionRepository {
   lockUnendedOfUser(userId: string, now: Date): Promise<Session[]>;
 
   /**
-   * Reads and locks at most `limit` sessions neither revoked nor expired at an instant, idle ones
-   * included, whose current organization is `organizationId`, in the order of their ids, through
-   * the index on `organization_id`. Called in a system transaction: the sessions belong to
-   * accounts and only name the organization.
+   * Reads and locks at most `limit` sessions open at an instant (neither revoked, expired nor idle
+   * beyond the inactivity of their organization) whose current organization is `organizationId`,
+   * in the order of their ids, through the index on `organization_id`. Called in a system
+   * transaction: the sessions belong to accounts and only name the organization.
    */
-  lockUnendedActingOn(organizationId: string, now: Date, limit: number): Promise<Session[]>;
+  lockOpenActingOn(organizationId: string, now: Date, limit: number): Promise<Session[]>;
 
   /**
    * Method countOpen

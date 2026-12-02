@@ -1,5 +1,5 @@
 import type { SystemTransactionRunner } from '@cadenway/nest-common/database';
-import { and, asc, eq, isNotNull, isNull, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, isNull, lte, sql } from 'drizzle-orm';
 
 import type { DeletionRecoveryUnitOfWork } from '../../../../../application/ports/outbound/transactions/organization-deletion/deletion-recovery-unit-of-work.port.js';
 import recoveries from '../../schemas/organization-deletion/organization-deletion-recovery.schema.js';
@@ -11,7 +11,7 @@ const RECOVERY_ID: string = 'deleted-organizations';
 /**
  * `DeletionRecoveryUnitOfWork` on the system runner, a reviewed exception bounded to the row of
  * the recovery, named by its key, and to the ids of the deleted organizations whose erasure did
- * not finish, read across organizations through the partial index on `deleted_at`. Each call is
+ * not finish, read across organizations through the partial index on `next_erasure_at`. Each call is
  * one short system transaction of its own.
  */
 export class SystemDeletionRecoveryUnitOfWork implements DeletionRecoveryUnitOfWork {
@@ -46,20 +46,19 @@ export class SystemDeletionRecoveryUnitOfWork implements DeletionRecoveryUnitOfW
     });
   }
 
-  /** Lists the unfinished erasures, the oldest deletion first. */
-  public findUnerased(deletedBefore: Date, limit: number): Promise<string[]> {
+  /**
+   * Lists the unfinished erasures whose next attempt is due, the earliest first, so an erasure
+   * that keeps failing, pushed back further at each attempt, never holds back the others.
+   */
+  public findErasuresDue(now: Date, limit: number): Promise<string[]> {
     return this.runner.run(async ({ db }): Promise<string[]> => {
       const rows = await db
         .select({ organizationId: states.organizationId })
         .from(states)
         .where(
-          and(
-            isNotNull(states.deletedAt),
-            isNull(states.erasedAt),
-            lt(states.deletedAt, deletedBefore),
-          ),
+          and(isNotNull(states.deletedAt), isNull(states.erasedAt), lte(states.nextErasureAt, now)),
         )
-        .orderBy(asc(states.deletedAt), asc(states.organizationId))
+        .orderBy(asc(states.nextErasureAt), asc(states.organizationId))
         .limit(limit);
       return rows.map((row) => row.organizationId);
     });

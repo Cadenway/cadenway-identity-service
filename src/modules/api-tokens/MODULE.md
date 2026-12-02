@@ -49,12 +49,12 @@ one. `api_token_generation` (migration 0014, default `0`, so the tokens created 
 From `openapi/internal/identity-service.yaml` of the installed `@cadenway/contracts`; issuer
 `api-gateway` only.
 
-| Route                                         | Actor    | Organization | Success                     | Refusals                                                           |
-| --------------------------------------------- | -------- | ------------ | --------------------------- | ------------------------------------------------------------------ |
-| `POST /internal/v1/api-tokens`                | `user`   | Required     | 201, `Location`, secret     | 400, 403 `auth.reauthentication-required`, 404 `session.not-found` |
-| `GET /internal/v1/api-tokens`                 | `user`   | Required     | 200, one page               | 400                                                                |
-| `DELETE /internal/v1/api-tokens/{apiTokenId}` | `user`   | Required     | 204                         | 400, 404 `api-token.not-found`                                     |
-| `POST /internal/v1/api-tokens/introspect`     | `system` | None         | 200, `active` true or false | 400, 503 if the configured membership authority is unavailable     |
+| Route                                         | Actor    | Organization | Success                     | Refusals                                                                                                                         |
+| --------------------------------------------- | -------- | ------------ | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /internal/v1/api-tokens`                | `user`   | Required     | 201, `Location`, secret     | 400, 403 `auth.reauthentication-required`, 404 `session.not-found`, 404 `organization.not-found`, 503 `organization.unavailable` |
+| `GET /internal/v1/api-tokens`                 | `user`   | Required     | 200, one page               | 400                                                                                                                              |
+| `DELETE /internal/v1/api-tokens/{apiTokenId}` | `user`   | Required     | 204                         | 400, 404 `api-token.not-found`                                                                                                   |
+| `POST /internal/v1/api-tokens/introspect`     | `system` | None         | 200, `active` true or false | 400, 503 if the configured membership authority is unavailable                                                                   |
 
 Every route also answers the 401 and 403 of the internal token guard, `403
 auth.organization-required` included for the routes of a session. The gateway answers `403
@@ -87,7 +87,7 @@ answers `active: false` for a token whose user is no longer a member of its orga
   organization answers `session.not-found`.
 - The creation also requires a current membership proof of organization-service for the actor in
   the organization, read before the transaction; the token stores its `apiTokenGeneration`. A
-  proof that confirms no membership answers `session.not-found` and creates nothing; an
+  proof that confirms no membership answers `404 organization.not-found` and creates nothing; an
   unavailable proof answers `503 organization.unavailable`.
 - A token whose stored generation is lower than the `apiTokenGeneration` of the current proof is
   inactive for good: a cancellation of the deletion of its organization committed after its
@@ -145,9 +145,11 @@ answers `active: false` for a token whose user is no longer a member of its orga
   no route with an organization, name their rows by `user_id`, and join the system transaction of
   the accounts module.
 - The contract lists no `503` and no proof refusal for `POST /internal/v1/api-tokens`; the
-  creation answers the `503 organization.unavailable` of every proof-dependent route and maps a
-  confirmed absence to its declared `404 session.not-found`, which the gateway answers as
-  `401 auth.session-expired`. An open point for cadenway-api-contracts.
+  creation answers the refusals of every proof-dependent route of this service: a confirmed absence
+  is `404 organization.not-found` (`OrganizationNotFound` of the same document; "A scheduled
+  organization leaves every context"), not `404 session.not-found`, which the gateway would answer
+  as a session expiry, and an unavailable proof `503 organization.unavailable`. An open point for
+  cadenway-api-contracts, which should list both.
 - The internal creation body carries `sessionId` as optional (`@cadenway/contracts` 0.7.0); the
   gateway always sends it, and its absence answers `403 auth.reauthentication-required`, as the
   contract states.

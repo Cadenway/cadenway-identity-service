@@ -17,5 +17,14 @@ export interface OrganizationDeletionState {
 
   /** When this service finished erasing its data of the organization; `null` before. */
   readonly erasedAt: Date | null;
+
+  /** How many times the recovery enqueued the unfinished erasure again. */
+  readonly erasureAttempts: number;
+
+  /**
+   * When the recovery may enqueue the erasure again if it has not finished by then; `null` before
+   * the final deletion and once erased.
+   */
+  readonly nextErasureAt: Date | null;
   // #endregion
 }

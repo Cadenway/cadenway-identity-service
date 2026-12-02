@@ -84,7 +84,9 @@ personal API token. `AuthenticateSession` takes the method of the recent authent
 has two-step verification.
 
 For the deletion of an organization, `SessionsModule` exports `ClearOrganizationSessions`, which
-makes at most a batch of the unended sessions acting on the organization leave it, each with
+makes at most a batch of the sessions open at that instant and acting on the organization leave it
+(a session already ended by the inactivity of the organization is left as it is, since leaving
+would give it the longer inactivity of a session without organization), each with
 `session.organization-changed.v1`, in one system transaction of its own, and
 `EraseOrganizationSessionData`, which deletes a batch of the last choices that name an organization
 deleted for good, its authentication policy and its realtime tickets in the tenant transaction of
@@ -142,9 +144,11 @@ pre-migration records cannot be classified reliably. Disable SAML before rolling
 that ignores the source membership. A fresh sign-in also replaces any SAML MFA challenge the old
 binary cannot read.
 
-Migration 0014 adds the partial index on `sessions.organization_id` (rows with one), which finds the
+Release 0014 adds the partial index on `sessions.organization_id` (rows with one), which finds the
 sessions acting on an organization whose deletion was scheduled, and the index on
-`organization_choices.organization_id`, which the erasure of an organization reads.
+`organization_choices.organization_id`, which the erasure of an organization reads. Both are
+declared in the schemas but built with `CREATE INDEX CONCURRENTLY` by `src/migrate.ts` after the
+migrations, so no write of these live tables waits for the build.
 
 ## API
 

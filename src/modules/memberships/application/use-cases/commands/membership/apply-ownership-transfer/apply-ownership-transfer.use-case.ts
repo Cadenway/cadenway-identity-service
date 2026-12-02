@@ -18,7 +18,7 @@ import type { ApplyOwnershipTransferInput } from './apply-ownership-transfer.inp
  * for the organization of the event and records its id in, so they commit together with it. The
  * two rows are locked in the order of their ids, so that two events locking the same memberships
  * cannot deadlock. A transfer of an organization deleted for good is dropped, as every later
- * event of it.
+ * event of it, read in the transaction of the event under the lock of its tombstone.
  */
 export class ApplyOwnershipTransfer {
   // #region Properties
@@ -72,9 +72,6 @@ export class ApplyOwnershipTransfer {
    * letter.
    */
   public async execute(input: ApplyOwnershipTransferInput): Promise<void> {
-    if (await this.deletedOrganizations.isDeleted(input.organizationId)) {
-      return;
-    }
     const changes: MembershipChange[] = [
       {
         kind: 'role-changed',
@@ -99,6 +96,9 @@ export class ApplyOwnershipTransfer {
       left.memberId < right.memberId ? -1 : left.memberId > right.memberId ? 1 : 0,
     );
     await this.unitOfWork.run(async (memberships: MembershipRepository): Promise<void> => {
+      if (await this.deletedOrganizations.isDeleted(input.organizationId)) {
+        return;
+      }
       for (const change of changes) {
         await applyMembershipChangeTo(memberships, change);
       }

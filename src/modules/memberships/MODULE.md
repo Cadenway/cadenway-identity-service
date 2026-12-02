@@ -184,7 +184,9 @@ then, within 7 days of its outbox retention, organization-service publishes the 
   gives or takes the role `owner` after a membership begins.
 - A membership of an organization deleted for good is never written again: its tombstone drops
   every later member event and transfer of ownership of the organization (`ApplyMembershipChange`
-  and `ApplyOwnershipTransfer` check it in the transaction of the event), and
+  and `ApplyOwnershipTransfer` check it in the transaction of the event, under a shared advisory
+  lock of the organization that `RecordDeletedOrganization` takes exclusively, so no membership
+  is written after the tombstone commits and one written before it is erased), and
   `EraseOrganizationMemberships` deletes its memberships, removed ones included, by batches. Its
   owner then no longer counts as an owner for the deletion of the account; until then a pending
   deletion still counts.

@@ -36,6 +36,7 @@ import { ApplyOrganizationDeleted } from './application/use-cases/commands/organ
 import { ApplyOrganizationDeletionCancelled } from './application/use-cases/commands/organization-deletion/apply-organization-deletion-cancelled/apply-organization-deletion-cancelled.use-case.js';
 import { ApplyOrganizationDeletionScheduled } from './application/use-cases/commands/organization-deletion/apply-organization-deletion-scheduled/apply-organization-deletion-scheduled.use-case.js';
 import { ClearDeletingOrganizationSessions } from './application/use-cases/commands/organization-deletion/clear-deleting-organization-sessions/clear-deleting-organization-sessions.use-case.js';
+import { ClearScheduledOrganizationSessions } from './application/use-cases/commands/organization-deletion/clear-scheduled-organization-sessions/clear-scheduled-organization-sessions.use-case.js';
 import { EraseDeletedOrganization } from './application/use-cases/commands/organization-deletion/erase-deleted-organization/erase-deleted-organization.use-case.js';
 import { StartDeletionRecovery } from './application/use-cases/commands/organization-deletion/start-deletion-recovery/start-deletion-recovery.use-case.js';
 import { RecoverDeletedOrganizations } from './application/use-cases/commands/organization-deletion/recover-deleted-organizations/recover-deleted-organizations.use-case.js';
@@ -139,16 +140,17 @@ const providers: Provider[] = [
   },
   {
     provide: ApplyOrganizationDeleted,
-    inject: [UNIT_OF_WORK, RecordDeletedOrganization],
+    inject: [UNIT_OF_WORK, RecordDeletedOrganization, CLOCK],
     useFactory: (
       unitOfWork: OrganizationDeletionsUnitOfWork,
       record: RecordDeletedOrganization,
+      clock: Clock,
     ): ApplyOrganizationDeleted => {
       const tombstones: MembershipTombstones = {
         record: (organizationId: string, deletedAt: Date): Promise<void> =>
           record.execute({ organizationId, deletedAt }),
       };
-      return new ApplyOrganizationDeleted(unitOfWork, tombstones);
+      return new ApplyOrganizationDeleted(unitOfWork, tombstones, clock);
     },
   },
   {
@@ -161,6 +163,17 @@ const providers: Provider[] = [
       };
       return new ClearDeletingOrganizationSessions(sessions);
     },
+  },
+  {
+    provide: ClearScheduledOrganizationSessions,
+    inject: [UNIT_OF_WORK, ClearDeletingOrganizationSessions, CLOCK, CONTEXTS],
+    useFactory: (
+      unitOfWork: OrganizationDeletionsUnitOfWork,
+      sessions: ClearDeletingOrganizationSessions,
+      clock: Clock,
+      contexts: OrganizationContexts,
+    ): ClearScheduledOrganizationSessions =>
+      new ClearScheduledOrganizationSessions(unitOfWork, sessions, clock, contexts),
   },
   {
     provide: EraseDeletedOrganization,
@@ -256,7 +269,7 @@ const providers: Provider[] = [
       JobScheduler,
       JobWorkerRegistry,
       StartDeletionRecovery,
-      ClearDeletingOrganizationSessions,
+      ClearScheduledOrganizationSessions,
       EraseDeletedOrganization,
       RecoverDeletedOrganizations,
       CONFIG,
@@ -265,7 +278,7 @@ const providers: Provider[] = [
       scheduler: JobScheduler,
       workers: JobWorkerRegistry,
       startRecovery: StartDeletionRecovery,
-      clearSessions: ClearDeletingOrganizationSessions,
+      clearSessions: ClearScheduledOrganizationSessions,
       erase: EraseDeletedOrganization,
       recover: RecoverDeletedOrganizations,
       config: AppConfig,

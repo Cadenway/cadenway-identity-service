@@ -81,6 +81,21 @@ describe('ClearOrganizationSessions', () => {
     });
   });
 
+  it('leaves a session already ended by the inactivity of the organization untouched', async () => {
+    const idleSince = new Date(NOW.getTime() - 13 * 60 * 60_000);
+    const idle = put(store, 1, CAMILLE_ID, ATELIER_NORD, { lastActiveAt: idleSince });
+
+    await expect(clear.execute({ organizationId: ATELIER_NORD, limit: 100 })).resolves.toBe(0);
+
+    expect(store.sessions.get(idle)?.state).toMatchObject({
+      organizationId: ATELIER_NORD,
+      inactivityTimeoutMinutes: 60,
+      lastActiveAt: idleSince,
+      version: 2,
+    });
+    expect(store.organizationChanges).toHaveLength(0);
+  });
+
   it('clears by bounded batches and changes nothing once none is left', async () => {
     put(store, 1, CAMILLE_ID, ATELIER_NORD);
     put(store, 2, LEA_ID, ATELIER_NORD);

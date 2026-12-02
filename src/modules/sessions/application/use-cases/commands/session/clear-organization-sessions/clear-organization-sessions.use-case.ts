@@ -7,8 +7,12 @@ import type { ClearOrganizationSessionsInput } from './clear-organization-sessio
  * Clears one batch of the sessions whose current organization is one whose deletion was
  * scheduled, the housekeeping identity-service owes `organization.deletion-scheduled.v1`
  * ("Session contexts (housekeeping)" of `openapi/internal/identity-service.yaml`): each session
- * neither revoked nor expired leaves the organization with its next version and appends
- * `session.organization-changed.v1`, so that realtime-gateway evicts its sockets. The access was
+ * open at the instant of the batch (neither revoked, expired nor idle beyond the inactivity of
+ * the organization) leaves the organization with its next version and appends
+ * `session.organization-changed.v1`, so that realtime-gateway evicts its sockets. A session that
+ * already ended for inactivity is left as it is: leaving the organization would give it the longer
+ * inactivity of a session without one and bring it back. Its last activity and expiry are never
+ * touched. The access was
  * already cut by organization-service's membership proof; nothing is ever restored, and the last
  * choice of each account stays as it is. Runs in one system transaction: the sessions belong to
  * accounts and only name the organization, and their events carry no organization. Idempotent: a
@@ -29,11 +33,7 @@ export class ClearOrganizationSessions {
   public execute(input: ClearOrganizationSessionsInput): Promise<number> {
     const now: Date = this.clock.now();
     return this.unitOfWork.run(async (store: SessionsStore): Promise<number> => {
-      const acting = await store.sessions.lockUnendedActingOn(
-        input.organizationId,
-        now,
-        input.limit,
-      );
+      const acting = await store.sessions.lockOpenActingOn(input.organizationId, now, input.limit);
       for (const session of acting) {
         const cleared = session.leaveOrganization();
         await store.sessions.chooseOrganization(cleared);

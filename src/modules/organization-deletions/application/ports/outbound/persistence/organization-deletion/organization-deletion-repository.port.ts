@@ -17,5 +17,17 @@ export interface OrganizationDeletionRepository {
    * `false` when it was already recorded.
    */
   recordClearance(organizationId: string, deletionId: string): Promise<boolean>;
+
+  /**
+   * Locks the clearance of a deletion and tells whether it is still to run: `pending`, or
+   * `completed` once finished, or `missing` when it was never recorded.
+   */
+  lockClearance(
+    organizationId: string,
+    deletionId: string,
+  ): Promise<'pending' | 'completed' | 'missing'>;
+
+  /** Records the end of the clearance of a deletion; a second record changes nothing. */
+  completeClearance(organizationId: string, deletionId: string, now: Date): Promise<void>;
   // #endregion
 }

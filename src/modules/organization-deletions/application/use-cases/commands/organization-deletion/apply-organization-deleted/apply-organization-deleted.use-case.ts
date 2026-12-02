@@ -1,5 +1,6 @@
 import type { OrganizationDeletionStore } from '../../../../models/organization-deletion/organization-deletion-store.model.js';
 import type { MembershipTombstones } from '../../../../ports/outbound/memberships/organization-deletion/membership-tombstones.port.js';
+import type { Clock } from '../../../../ports/outbound/time/organization-deletion/clock.port.js';
 import type { OrganizationDeletionsUnitOfWork } from '../../../../ports/outbound/transactions/organization-deletion/organization-deletions-unit-of-work.port.js';
 import type { ApplyOrganizationDeletedInput } from './apply-organization-deleted.input.js';
 
@@ -14,10 +15,11 @@ import type { ApplyOrganizationDeletedInput } from './apply-organization-deleted
  */
 export class ApplyOrganizationDeleted {
   // #region Constructor
-  /** Binds the tenant transaction and the tombstones of the copy of the memberships. */
+  /** Binds the tenant transaction, the tombstones of the copy of the memberships and the clock. */
   public constructor(
     private readonly unitOfWork: OrganizationDeletionsUnitOfWork,
     private readonly membershipTombstones: MembershipTombstones,
+    private readonly clock: Clock,
   ) {}
   // #endregion
 
@@ -29,7 +31,9 @@ export class ApplyOrganizationDeleted {
       if (current.isDeleted) {
         return;
       }
-      await store.deletions.save(current.applyDeleted(input.deletionSequence, input.deletedAt));
+      await store.deletions.save(
+        current.applyDeleted(input.deletionSequence, input.deletedAt, this.clock.now()),
+      );
       await this.membershipTombstones.record(input.organizationId, input.deletedAt);
       await store.jobs.enqueueErasure('erasure');
     });

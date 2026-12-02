@@ -1,5 +1,5 @@
 import type { TransactionDatabase } from '@cadenway/nest-common/database';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 
 import type { OrganizationDeletionRepository } from '../../../../../application/ports/outbound/persistence/organization-deletion/organization-deletion-repository.port.js';
 import { OrganizationDeletion } from '../../../../../domain/aggregates/organization-deletion/organization-deletion.aggregate.js';
@@ -47,10 +47,26 @@ export class DrizzleOrganizationDeletionRepository implements OrganizationDeleti
 
   /** Writes the state of a locked deletion. */
   public async save(deletion: OrganizationDeletion): Promise<void> {
-    const { organizationId, status, deletionSequence, deletedAt, erasedAt } = deletion.snapshot;
+    const {
+      organizationId,
+      status,
+      deletionSequence,
+      deletedAt,
+      erasedAt,
+      erasureAttempts,
+      nextErasureAt,
+    } = deletion.snapshot;
     await this.db
       .update(states)
-      .set({ status, deletionSequence, deletedAt, erasedAt, updatedAt: sql`now()` })
+      .set({
+        status,
+        deletionSequence,
+        deletedAt,
+        erasedAt,
+        erasureAttempts,
+        nextErasureAt,
+        updatedAt: sql`now()`,
+      })
       .where(eq(states.organizationId, organizationId));
   }
 
@@ -62,6 +78,43 @@ export class DrizzleOrganizationDeletionRepository implements OrganizationDeleti
       .onConflictDoNothing()
       .returning({ deletionId: clearances.deletionId });
     return inserted.length === 1;
+  }
+
+  /** Locks the clearance row of a deletion by its key. */
+  public async lockClearance(
+    organizationId: string,
+    deletionId: string,
+  ): Promise<'pending' | 'completed' | 'missing'> {
+    const rows = await this.db
+      .select({ completedAt: clearances.completedAt })
+      .from(clearances)
+      .where(
+        and(eq(clearances.organizationId, organizationId), eq(clearances.deletionId, deletionId)),
+      )
+      .for('update');
+    const row = rows[0];
+    if (row === undefined) {
+      return 'missing';
+    }
+    return row.completedAt === null ? 'pending' : 'completed';
+  }
+
+  /** Marks the clearance of a deletion completed unless it already is. */
+  public async completeClearance(
+    organizationId: string,
+    deletionId: string,
+    now: Date,
+  ): Promise<void> {
+    await this.db
+      .update(clearances)
+      .set({ completedAt: now })
+      .where(
+        and(
+          eq(clearances.organizationId, organizationId),
+          eq(clearances.deletionId, deletionId),
+          isNull(clearances.completedAt),
+        ),
+      );
   }
   // #endregion
 }

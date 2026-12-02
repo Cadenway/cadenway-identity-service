@@ -7,6 +7,7 @@ import {
   FixedClock,
   InMemoryApiTokens,
 } from '../api-tokens.fixture.js';
+import { MembershipNotProven } from '../../../../models/api-token/membership-not-proven.model.js';
 import { ReauthenticationRequired } from '../../../../models/api-token/reauthentication-required.model.js';
 import { SessionNotFound } from '../../../../models/api-token/session-not-found.model.js';
 import type { CreateApiTokenInput } from './create-api-token.input.js';
@@ -139,7 +140,7 @@ describe('CreateApiToken recent authentication', () => {
     expect(store.rows.get(created.apiToken.id)?.state.apiTokenGeneration).toBe(2);
   });
 
-  it('refuses a creation whose proof confirms no membership, and creates nothing', async () => {
+  it('refuses a creation whose proof confirms no membership as such, and creates nothing', async () => {
     const store: InMemoryApiTokens = new InMemoryApiTokens();
     const proofs: FakeMembershipProofs = new FakeMembershipProofs();
     proofs.absentFrom.add(ATELIER_NORD);
@@ -153,7 +154,7 @@ describe('CreateApiToken recent authentication', () => {
         new FixedClock('2026-11-08T14:02:00Z'),
         proofs,
       ).execute(input),
-    ).rejects.toThrow(SessionNotFound);
+    ).rejects.toThrow(MembershipNotProven);
     expect(store.rows.size).toBe(0);
     expect(sessions.checks).toBe(0);
   });

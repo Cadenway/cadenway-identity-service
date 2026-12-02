@@ -75,7 +75,11 @@ describe('ApplyOrganizationDeletionScheduled', () => {
   });
 
   it('drops a scheduling of an organization deleted for good', async () => {
-    await new ApplyOrganizationDeleted(store, { record: () => Promise.resolve() }).execute({
+    await new ApplyOrganizationDeleted(
+      store,
+      { record: () => Promise.resolve() },
+      { now: (): Date => new Date('2027-01-01T10:00:00Z') },
+    ).execute({
       organizationId: ATELIER_NORD,
       deletionSequence: 3,
       deletedAt: new Date('2027-01-01T10:00:00Z'),

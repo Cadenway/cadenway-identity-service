@@ -12,5 +12,7 @@ export function toOrganizationDeletion(row: OrganizationDeletionRow): Organizati
     deletionSequence: row.deletionSequence,
     deletedAt: row.deletedAt,
     erasedAt: row.erasedAt,
+    erasureAttempts: row.erasureAttempts,
+    nextErasureAt: row.nextErasureAt,
   });
 }

@@ -9,6 +9,7 @@ import type { Response } from 'express';
 
 import { ApiTokenNotFound } from '../../../../application/models/api-token/api-token-not-found.model.js';
 import { ReauthenticationRequired } from '../../../../application/models/api-token/reauthentication-required.model.js';
+import { MembershipNotProven } from '../../../../application/models/api-token/membership-not-proven.model.js';
 import { SessionNotFound } from '../../../../application/models/api-token/session-not-found.model.js';
 import type { CreateApiTokenOutput } from '../../../../application/use-cases/commands/api-token/create-api-token/create-api-token.output.js';
 import { CreateApiToken } from '../../../../application/use-cases/commands/api-token/create-api-token/create-api-token.use-case.js';
@@ -154,12 +155,14 @@ export class ApiTokensController {
    * `POST /internal/v1/api-tokens`: `201` with the token and its secret, once, and `Location`. The
    * session of the request needs a recent authentication: without one, or without `sessionId`,
    * `403 auth.reauthentication-required` with `details.methods`; a session that is not an open
-   * session of the actor, `404 session.not-found`.
+   * session of the actor, `404 session.not-found`; an actor whose membership organization-service's
+   * current proof does not confirm, `404 organization.not-found`.
    *
    * @param {CreateApiTokenBody} body - The session, the name, the scopes and the lifetime.
    * @param {Response} response - The response, for `Location`.
    * @returns {Promise<ApiTokenCreated>} The token and its secret.
-   * @throws {ProblemException} `403 auth.reauthentication-required` or `404 session.not-found`.
+   * @throws {ProblemException} `403 auth.reauthentication-required`, `404 session.not-found` or
+   * `404 organization.not-found`.
    */
   @Post()
   @HttpCode(201)
@@ -190,6 +193,9 @@ export class ApiTokensController {
       }
       if (error instanceof SessionNotFound) {
         throw new ProblemException({ status: 404, code: 'session.not-found' });
+      }
+      if (error instanceof MembershipNotProven) {
+        throw new ProblemException({ status: 404, code: 'organization.not-found' });
       }
       throw error;
     }

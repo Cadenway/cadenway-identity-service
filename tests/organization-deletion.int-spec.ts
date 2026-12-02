@@ -387,7 +387,8 @@ describe('identity-service deletion of an organization', () => {
           : { ...membership, apiTokenGeneration: generations.get(organizationId) ?? 0 };
       },
       undefined,
-      () => ({ items: [...exported], nextCursor: null }),
+      (cursor) =>
+        cursor === 'stale-cursor' ? 'invalid-cursor' : { items: [...exported], nextCursor: null },
     );
     vi.stubEnv('ORGANIZATION_SERVICE_URL', authority.origin);
     vi.stubEnv('IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK', authority.privateJwk);
@@ -475,6 +476,15 @@ describe('identity-service deletion of an organization', () => {
     const ines = await sessionIn(people.ines, organizations.atelierNord);
     const token = await createToken(people.ines, organizations.atelierNord);
     refused.add(organizations.atelierNord);
+    // The proof refuses the organization: a token is refused as such, not as a session expiry.
+    const refusedToken = await call(
+      'post',
+      '/internal/v1/api-tokens',
+      user(people.ines, organizations.atelierNord),
+      { name: 'Synchronisation GitLab', scopes: ['tasks:read'], sessionId: ines },
+    );
+    expect(refusedToken.status).toBe(404);
+    expect(refusedToken.body).toMatchObject({ code: 'organization.not-found' });
     const deletionId = randomUUID();
 
     scheduled(organizations.atelierNord, deletionId, 1);
@@ -499,6 +509,14 @@ describe('identity-service deletion of an organization', () => {
       ['organization.session-clearance', 'organizationId', organizations.atelierNord],
     );
     expect(Number(clearances?.count)).toBe(1);
+    await until(async () => {
+      const [clearance] = await systemQuery<{ completed: boolean }>(
+        `select completed_at is not null as completed from organization_session_clearances
+          where organization_id = $1 and deletion_id = $2`,
+        [organizations.atelierNord, deletionId],
+      );
+      expect(clearance?.completed).toBe(true);
+    });
     expect(await deletionState(organizations.atelierNord)).toMatchObject({
       status: 'scheduled',
       deletion_sequence: 1,
@@ -554,7 +572,11 @@ describe('identity-service deletion of an organization', () => {
     expect(await count('organization_session_clearances', organizations.atelierNord)).toBe(1);
   });
 
-  it('recovers a deletion it missed from the export of organization-service', async () => {
+  it('recovers a deletion it missed from the export of organization-service, from the start after a refused cursor', async () => {
+    await systemQuery(
+      `insert into organization_deletion_recoveries (id, cursor) values ('deleted-organizations', 'stale-cursor')
+         on conflict (id) do update set cursor = excluded.cursor`,
+    );
     exported.push({
       organizationId: organizations.studioPivot,
       deletedAt: new Date().toISOString(),
@@ -564,7 +586,7 @@ describe('identity-service deletion of an organization', () => {
 
     await expect(
       app.get(RecoverDeletedOrganizations, { strict: false }).execute(new AbortController().signal),
-    ).resolves.toMatchObject({ read: 1 });
+    ).resolves.toMatchObject({ read: 1, restarted: true });
 
     await until(async () => {
       expect(await deletionState(organizations.studioPivot)).toMatchObject({

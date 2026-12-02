@@ -7,10 +7,11 @@ import type { DeletedOrganizationPage } from '../../../../models/organization-de
 export interface DeletedOrganizations {
   // #region Methods
   /**
-   * Reads the page after `cursor`, the first page for `null`.
+   * Reads the page after `cursor`, the first page for `null`; `cursor-rejected` when
+   * organization-service refuses that cursor (`400 request.invalid`).
    *
    * @throws {Error} When organization-service does not answer with a valid page.
    */
-  page(cursor: string | null, limit: number): Promise<DeletedOrganizationPage>;
+  page(cursor: string | null, limit: number): Promise<DeletedOrganizationPage | 'cursor-rejected'>;
   // #endregion
 }

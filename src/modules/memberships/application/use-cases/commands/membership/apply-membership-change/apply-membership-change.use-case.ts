@@ -16,7 +16,8 @@ import type { ApplyMembershipChangeInput } from './apply-membership-change.input
  * together. Two events of a new membership handled at once both try to insert it; the second waits
  * for the first, then applies itself on the stored copy. An event of an organization deleted for
  * good (its tombstone, `organization.deleted.v1`) is dropped: the deletion is the last event of an
- * organization and wins over any later one.
+ * organization and wins over any later one. The tombstone is read in the transaction of the event,
+ * under a lock the tombstone write waits for, so no membership is written after it commits.
  */
 export class ApplyMembershipChange {
   // #region Properties
@@ -70,12 +71,12 @@ export class ApplyMembershipChange {
    * it, then keeps it as a dead letter.
    */
   public async execute(input: ApplyMembershipChangeInput): Promise<void> {
-    if (await this.deletedOrganizations.isDeleted(input.organizationId)) {
-      return;
-    }
-    await this.unitOfWork.run((memberships: MembershipRepository): Promise<void> =>
-      applyMembershipChangeTo(memberships, input),
-    );
+    await this.unitOfWork.run(async (memberships: MembershipRepository): Promise<void> => {
+      if (await this.deletedOrganizations.isDeleted(input.organizationId)) {
+        return;
+      }
+      await applyMembershipChangeTo(memberships, input);
+    });
   }
   // #endregion
 }

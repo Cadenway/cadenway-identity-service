@@ -16,12 +16,16 @@ describe('ApplyOrganizationDeleted', () => {
     store = new InMemoryOrganizationDeletions();
     store.organizationId = ATELIER_NORD;
     tombstones = [];
-    apply = new ApplyOrganizationDeleted(store, {
-      record: (organizationId: string, deletedAt: Date): Promise<void> => {
-        tombstones.push({ organizationId, deletedAt });
-        return Promise.resolve();
+    apply = new ApplyOrganizationDeleted(
+      store,
+      {
+        record: (organizationId: string, deletedAt: Date): Promise<void> => {
+          tombstones.push({ organizationId, deletedAt });
+          return Promise.resolve();
+        },
       },
-    });
+      { now: (): Date => new Date('2027-01-01T10:00:00Z') },
+    );
   });
 
   it('keeps the tombstones and enqueues the erasure once, whatever the deliveries', async () => {
@@ -58,9 +62,13 @@ describe('ApplyOrganizationDeleted', () => {
   });
 
   it('commits nothing when the tombstone of the copy fails', async () => {
-    const failing = new ApplyOrganizationDeleted(store, {
-      record: () => Promise.reject(new Error('database unavailable')),
-    });
+    const failing = new ApplyOrganizationDeleted(
+      store,
+      {
+        record: () => Promise.reject(new Error('database unavailable')),
+      },
+      { now: (): Date => new Date('2027-01-01T10:00:00Z') },
+    );
 
     await expect(
       failing.execute({ organizationId: ATELIER_NORD, deletionSequence: 3, deletedAt: DELETED_AT }),

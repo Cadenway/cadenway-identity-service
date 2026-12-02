@@ -11,9 +11,9 @@ export interface DeletionRecoveryUnitOfWork {
   saveCursor(cursor: string | null): Promise<void>;
 
   /**
-   * At most `limit` organizations deleted for good before `deletedBefore` whose erasure did not
-   * finish, the oldest deletion first.
+   * At most `limit` organizations deleted for good whose erasure did not finish and whose next
+   * attempt is due at `now`, the earliest due first.
    */
-  findUnerased(deletedBefore: Date, limit: number): Promise<string[]>;
+  findErasuresDue(now: Date, limit: number): Promise<string[]>;
   // #endregion
 }

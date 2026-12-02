@@ -2,6 +2,7 @@ import { ApiToken } from '../../../../../domain/aggregates/api-token/api-token.a
 import type { ApiTokenDraft } from '../../../../../domain/value-objects/api-token/api-token-draft.value-object.js';
 import { toApiTokenView } from '../../../../mappers/api-token/api-token-view.mapper.js';
 import type { ActiveMembership } from '../../../../models/api-token/active-membership.model.js';
+import { MembershipNotProven } from '../../../../models/api-token/membership-not-proven.model.js';
 import type { IssuedApiToken } from '../../../../models/api-token/issued-api-token.model.js';
 import { ReauthenticationRequired } from '../../../../models/api-token/reauthentication-required.model.js';
 import { SessionNotFound } from '../../../../models/api-token/session-not-found.model.js';
@@ -35,8 +36,9 @@ import type { CreateApiTokenOutput } from './create-api-token.output.js';
  * that proof, so that a cancellation of a deletion of the organization committed after this
  * proof makes it inactive ("Personal API tokens of an organization whose deletion was
  * cancelled", `openapi/internal/identity-service.yaml`). A proof that confirms no membership
- * answers `session.not-found`, as for a session no longer acting on the organization; an
- * unavailable proof fails with `503 organization.unavailable` and creates nothing.
+ * answers `organization.not-found`, the refusal of every proof-dependent route (a scheduled
+ * organization leaves every context); an unavailable proof fails with
+ * `503 organization.unavailable`. Neither creates anything.
  */
 export class CreateApiToken {
   // #region Properties
@@ -129,8 +131,9 @@ export class CreateApiToken {
    * scopes and the lifetime.
    * @returns {Promise<CreateApiTokenOutput>} The token and its secret.
    * @throws {ReauthenticationRequired} Without a recent authentication of the session.
-   * @throws {SessionNotFound} When the session is not an open session of the actor, or the proof
-   * confirms the actor is not a member of the organization.
+   * @throws {MembershipNotProven} When the proof confirms the actor is not a member of the
+   * organization.
+   * @throws {SessionNotFound} When the session is not an open session of the actor.
    * @throws {InvalidApiTokenError} When the name or the scopes break a rule the schema of the
    * route already checks.
    */
@@ -144,7 +147,7 @@ export class CreateApiToken {
       input.actorUserId,
     );
     if (proof?.organizationId !== input.organizationId) {
-      throw new SessionNotFound();
+      throw new MembershipNotProven();
     }
     const issued: IssuedApiToken = this.secrets.issue();
     const draft: ApiTokenDraft = ApiToken.create(

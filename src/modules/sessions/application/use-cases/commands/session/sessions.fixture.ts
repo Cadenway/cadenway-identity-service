@@ -270,14 +270,12 @@ export class InMemorySessions implements SessionsUnitOfWork {
             )
             .map((stored: StoredSession) => restore(stored.state)),
         ),
-      lockUnendedActingOn: (organizationId: string, now: Date, limit: number): Promise<Session[]> =>
+      lockOpenActingOn: (organizationId: string, now: Date, limit: number): Promise<Session[]> =>
         Promise.resolve(
           [...sessions.values()]
             .filter(
               (stored: StoredSession) =>
-                stored.state.organizationId === organizationId &&
-                stored.state.revokedAt === null &&
-                now.getTime() < stored.state.expiresAt.getTime(),
+                stored.state.organizationId === organizationId && openAt(stored.state, now),
             )
             .sort((left: StoredSession, right: StoredSession) =>
               left.state.id.localeCompare(right.state.id),

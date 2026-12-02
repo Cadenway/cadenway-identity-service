@@ -2,7 +2,7 @@ import type { Job, JobScheduler, JobWorkerRegistry } from '@cadenway/nest-jobs/r
 import { Logger, type OnApplicationBootstrap } from '@nestjs/common';
 import { z } from 'zod';
 
-import type { ClearDeletingOrganizationSessions } from '../../../../application/use-cases/commands/organization-deletion/clear-deleting-organization-sessions/clear-deleting-organization-sessions.use-case.js';
+import type { ClearScheduledOrganizationSessions } from '../../../../application/use-cases/commands/organization-deletion/clear-scheduled-organization-sessions/clear-scheduled-organization-sessions.use-case.js';
 import type { EraseDeletedOrganization } from '../../../../application/use-cases/commands/organization-deletion/erase-deleted-organization/erase-deleted-organization.use-case.js';
 import type { StartDeletionRecovery } from '../../../../application/use-cases/commands/organization-deletion/start-deletion-recovery/start-deletion-recovery.use-case.js';
 import type { RecoverDeletedOrganizations } from '../../../../application/use-cases/commands/organization-deletion/recover-deleted-organizations/recover-deleted-organizations.use-case.js';
@@ -29,7 +29,7 @@ export class OrganizationDeletionJobsHandler implements OnApplicationBootstrap {
     private readonly scheduler: JobScheduler,
     private readonly workers: JobWorkerRegistry,
     private readonly startRecovery: StartDeletionRecovery,
-    private readonly clearSessions: ClearDeletingOrganizationSessions,
+    private readonly clearSessions: ClearScheduledOrganizationSessions,
     private readonly erase: EraseDeletedOrganization,
     private readonly recover: RecoverDeletedOrganizations,
     private readonly sessionClearanceQueue: string,
@@ -56,13 +56,17 @@ export class OrganizationDeletionJobsHandler implements OnApplicationBootstrap {
     await this.startRecovery.execute();
   }
 
-  /** Clears the sessions of the organization of the job. */
+  /** Carries out the clearance of the deletion of the job, keyed by its `deletionId`. */
   private async handleClearance(job: Job): Promise<void> {
     const organizationId = job.organizationId;
-    if (organizationId === null || !clearancePayload.safeParse(job.payload).success) {
+    const payload = clearancePayload.safeParse(job.payload);
+    if (organizationId === null || !payload.success) {
       throw new Error('A session clearance requires an organization job with its deletion.');
     }
-    const cleared = await this.clearSessions.execute({ organizationId }, job.signal);
+    const cleared = await this.clearSessions.execute(
+      { organizationId, deletionId: payload.data.deletionId },
+      job.signal,
+    );
     if (cleared > 0) {
       this.logger.log({ cleared }, 'session contexts of a deleting organization cleared');
     }
@@ -85,7 +89,13 @@ export class OrganizationDeletionJobsHandler implements OnApplicationBootstrap {
     if (job.organizationId !== null || job.payload !== null) {
       throw new Error('The recovery requires a system job without a payload.');
     }
-    const { read, resumed } = await this.recover.execute(job.signal);
+    const { read, resumed, restarted } = await this.recover.execute(job.signal);
+    if (restarted) {
+      this.logger.warn(
+        { read },
+        'the export of deleted organizations refused the stored cursor: read again from the start',
+      );
+    }
     if (read > 0 || resumed > 0) {
       this.logger.log({ read, resumed }, 'deleted organizations recovered');
     }

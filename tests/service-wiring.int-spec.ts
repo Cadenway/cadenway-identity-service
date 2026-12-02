@@ -412,6 +412,30 @@ describe('identity-service wiring', () => {
     expect(journal.rows).toEqual([{ applied: migrationCount }]);
   });
 
+  it('builds the indexes of the live tables concurrently after the migrations, and again when one is missing', async () => {
+    const indexes = async (): Promise<{ relname: string; indisvalid: boolean }[]> =>
+      (
+        await migrator.query<{ relname: string; indisvalid: boolean }>(
+          `select c.relname, i.indisvalid
+             from pg_index i join pg_class c on c.oid = i.indexrelid
+            where c.relnamespace = 'public'::regnamespace
+              and c.relname in ('sessions_organization_id_index',
+                                'organization_choices_organization_id_index')
+            order by c.relname`,
+        )
+      ).rows;
+    const valid = [
+      { relname: 'organization_choices_organization_id_index', indisvalid: true },
+      { relname: 'sessions_organization_id_index', indisvalid: true },
+    ];
+    expect(await indexes()).toEqual(valid);
+
+    await migrator.query('drop index concurrently public.sessions_organization_id_index');
+    await runMigrator();
+
+    expect(await indexes()).toEqual(valid);
+  });
+
   it('forces row-level security on the tables that carry an organization, and only on them', async () => {
     const tables = await migrator.query<{
       relname: string;

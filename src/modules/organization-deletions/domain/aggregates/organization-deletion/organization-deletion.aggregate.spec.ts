@@ -31,7 +31,7 @@ describe('OrganizationDeletion', () => {
   it('lets the final deletion win whatever was applied, and drops every later transition', () => {
     const deleted = OrganizationDeletion.start(ATELIER_NORD)
       .applyCancelled(4)
-      .applyDeleted(3, DELETED_AT);
+      .applyDeleted(3, DELETED_AT, DELETED_AT);
 
     expect(deleted.isDeleted).toBe(true);
     expect(deleted.snapshot).toMatchObject({
@@ -41,17 +41,25 @@ describe('OrganizationDeletion', () => {
     });
     expect(deleted.applyScheduled(9)).toBe(deleted);
     expect(deleted.applyCancelled(10)).toBe(deleted);
-    expect(deleted.applyDeleted(11, new Date('2027-02-01T00:00:00Z'))).toBe(deleted);
+    expect(deleted.applyDeleted(11, new Date('2027-02-01T00:00:00Z'), DELETED_AT)).toBe(deleted);
   });
 
   it('accepts a final deletion from the export, which carries no sequence', () => {
-    const deleted = OrganizationDeletion.start(ATELIER_NORD).applyDeleted(null, DELETED_AT);
+    const deleted = OrganizationDeletion.start(ATELIER_NORD).applyDeleted(
+      null,
+      DELETED_AT,
+      DELETED_AT,
+    );
 
     expect(deleted.snapshot).toMatchObject({ status: 'deleted', deletionSequence: 0 });
   });
 
   it('records the erasure of a deleted organization once', () => {
-    const deleted = OrganizationDeletion.start(ATELIER_NORD).applyDeleted(3, DELETED_AT);
+    const deleted = OrganizationDeletion.start(ATELIER_NORD).applyDeleted(
+      3,
+      DELETED_AT,
+      DELETED_AT,
+    );
     const erased = deleted.markErased(new Date('2027-01-01T10:05:00Z'));
 
     expect(erased.snapshot.erasedAt).toEqual(new Date('2027-01-01T10:05:00Z'));
@@ -59,6 +67,25 @@ describe('OrganizationDeletion', () => {
     expect(() => OrganizationDeletion.start(ATELIER_NORD).markErased(DELETED_AT)).toThrow(
       InvalidOrganizationDeletionError,
     );
+  });
+
+  it('checks an unfinished erasure an hour after the deletion, then backs off up to a day', () => {
+    let deleted = OrganizationDeletion.start(ATELIER_NORD).applyDeleted(3, DELETED_AT, DELETED_AT);
+    const hour = 60 * 60_000;
+
+    expect(deleted.isErasureDueAt(new Date(DELETED_AT.getTime() + hour - 1))).toBe(false);
+    expect(deleted.isErasureDueAt(new Date(DELETED_AT.getTime() + hour))).toBe(true);
+    const delays: number[] = [];
+    let now = new Date(DELETED_AT.getTime() + hour);
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      deleted = deleted.retryErasure(now);
+      const next = deleted.snapshot.nextErasureAt ?? now;
+      delays.push((next.getTime() - now.getTime()) / hour);
+      now = next;
+    }
+    expect(delays).toEqual([2, 4, 8, 16, 24, 24]);
+    expect(deleted.snapshot.erasureAttempts).toBe(6);
+    expect(deleted.markErased(now).isErasureDueAt(new Date(now.getTime() + 10 * hour))).toBe(false);
   });
 
   it('refuses a sequence that is not a positive integer', () => {
@@ -76,6 +103,8 @@ describe('OrganizationDeletion', () => {
         deletionSequence: 1,
         deletedAt: DELETED_AT,
         erasedAt: null,
+        erasureAttempts: 0,
+        nextErasureAt: null,
       }),
     ).toThrow(InvalidOrganizationDeletionError);
   });

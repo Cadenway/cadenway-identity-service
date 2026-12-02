@@ -14,19 +14,22 @@ const PAGE_SIZE: number = 100;
 /** Unfinished erasures enqueued again per run. */
 const RESUME_LIMIT: number = 100;
 
-/** How long an erasure may stay unfinished before the recovery enqueues it again. */
-const RESUME_AFTER_MS: number = 60 * 60_000;
-
 /**
- * Recovers the final deletions this service missed and the erasures left unfinished. It reads the
- * export of organization-service (`GET /internal/v1/deleted-organizations`) page by page from the
- * stored cursor and applies each tombstone as `organization.deleted.v1` in the organization
- * context of that organization (a known one changes nothing), storing the cursor after each page.
- * At the end of the tombstones known at the read (`nextCursor: null`) it keeps the cursor of that
- * last page, read again by the next run, so a deletion committed after the read is not skipped.
- * Then it enqueues again, once per hour and organization, the erasure of each organization deleted
- * more than an hour ago whose erasure did not finish (a dead letter, a crash). The export is read
- * outside any transaction. Stops between pages once `signal` aborts; the next run resumes.
+ * Recovers the erasures left unfinished and the final deletions this service missed.
+ *
+ * First, without the export, it enqueues again each erasure whose next attempt is due
+ * (`OrganizationDeletion.retryErasure`: an hour after the deletion, then after a delay that
+ * doubles up to a day), so an unavailable organization-service never holds the erasures back and
+ * an erasure that keeps failing never holds back the others.
+ *
+ * Then it reads the export of organization-service (`GET /internal/v1/deleted-organizations`) page
+ * by page from the stored cursor and applies each tombstone as `organization.deleted.v1` in the
+ * organization context of that organization (a known one changes nothing), storing the cursor after
+ * each page. At the end of the tombstones known at the read (`nextCursor: null`) it keeps the cursor
+ * of that last page, read again by the next run. A stored cursor that organization-service refuses
+ * is dropped and the export read again from its first page, once per run, which the output says.
+ * The export is read outside any transaction. Stops between steps once `signal` aborts; the next
+ * run resumes.
  */
 export class RecoverDeletedOrganizations {
   // #region Constructor
@@ -44,11 +47,62 @@ export class RecoverDeletedOrganizations {
   // #region Methods
   /** Runs one recovery. */
   public async execute(signal: AbortSignal): Promise<RecoverDeletedOrganizationsOutput> {
+    const resumed = await this.resumeErasures(signal);
+    const stored: string | null = await this.recovery.readCursor();
+    const read: number | 'cursor-rejected' = await this.readExport(stored, signal);
+    if (read !== 'cursor-rejected') {
+      return { resumed, read, restarted: false };
+    }
+    await this.recovery.saveCursor(null);
+    const again: number | 'cursor-rejected' = await this.readExport(null, signal);
+    if (again === 'cursor-rejected') {
+      throw new Error('organization-service refused the first page of its export.');
+    }
+    return { resumed, read: again, restarted: true };
+  }
+
+  /** Enqueues again the erasures whose next attempt is due. */
+  private async resumeErasures(signal: AbortSignal): Promise<number> {
+    const now: Date = this.clock.now();
+    let resumed: number = 0;
+    for (const organizationId of await this.recovery.findErasuresDue(now, RESUME_LIMIT)) {
+      signal.throwIfAborted();
+      const enqueued = await this.contexts.runIn(organizationId, () =>
+        this.unitOfWork.run(async (store: OrganizationDeletionStore): Promise<boolean> => {
+          const deletion = await store.deletions.lock(organizationId);
+          if (!deletion.isErasureDueAt(now)) {
+            return false;
+          }
+          const retried = deletion.retryErasure(now);
+          await store.deletions.save(retried);
+          await store.jobs.enqueueErasure(`retry:${String(retried.snapshot.erasureAttempts)}`);
+          return true;
+        }),
+      );
+      resumed += enqueued ? 1 : 0;
+    }
+    return resumed;
+  }
+
+  /**
+   * Reads the export from `cursor` to its end and applies each tombstone; `cursor-rejected` when
+   * organization-service refuses a cursor on the way.
+   */
+  private async readExport(
+    start: string | null,
+    signal: AbortSignal,
+  ): Promise<number | 'cursor-rejected'> {
     let read: number = 0;
-    let cursor: string | null = await this.recovery.readCursor();
+    let cursor: string | null = start;
     for (;;) {
       signal.throwIfAborted();
-      const page: DeletedOrganizationPage = await this.exported.page(cursor, PAGE_SIZE);
+      const page: DeletedOrganizationPage | 'cursor-rejected' = await this.exported.page(
+        cursor,
+        PAGE_SIZE,
+      );
+      if (page === 'cursor-rejected') {
+        return page;
+      }
       for (const item of page.items) {
         await this.contexts.runIn(item.organizationId, () =>
           this.applyDeleted.execute({
@@ -60,26 +114,11 @@ export class RecoverDeletedOrganizations {
       }
       read += page.items.length;
       if (page.nextCursor === null) {
-        break;
+        return read;
       }
       cursor = page.nextCursor;
       await this.recovery.saveCursor(cursor);
     }
-    const now: Date = this.clock.now();
-    const unerased = await this.recovery.findUnerased(
-      new Date(now.getTime() - RESUME_AFTER_MS),
-      RESUME_LIMIT,
-    );
-    const occurrence: string = `resume:${now.toISOString().slice(0, 13)}`;
-    for (const organizationId of unerased) {
-      signal.throwIfAborted();
-      await this.contexts.runIn(organizationId, () =>
-        this.unitOfWork.run((store: OrganizationDeletionStore) =>
-          store.jobs.enqueueErasure(occurrence),
-        ),
-      );
-    }
-    return { read, resumed: unerased.length };
   }
   // #endregion
 }
