@@ -10,8 +10,14 @@ import { ListLinkedSignInProviders } from './list-linked-sign-in-providers.use-c
 const github = { provider: 'github', issuer: 'https://github.com' } as const;
 const gitlab = { provider: 'gitlab', issuer: 'https://gitlab.com' } as const;
 const google = { provider: 'google', issuer: 'https://accounts.google.com' } as const;
+const microsoft = {
+  provider: 'microsoft',
+  issuer: 'https://login.microsoftonline.com/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d/v2.0',
+} as const;
 
-function catalog(...configured: readonly (typeof github | typeof gitlab | typeof google)[]) {
+function catalog(
+  ...configured: readonly (typeof github | typeof gitlab | typeof google | typeof microsoft)[]
+) {
   const providers: SocialProviderCatalog = {
     find: (name) => {
       const connection = configured.find(({ provider }) => provider === name);
@@ -19,6 +25,7 @@ function catalog(...configured: readonly (typeof github | typeof gitlab | typeof
         ? null
         : {
             connection,
+            clientId: 'atelier-nord-app',
             authorizationUrl: () => new URL('https://provider.example/authorize'),
             verify: () => Promise.reject(new Error('Not called.')),
           };
@@ -62,6 +69,26 @@ describe('ListLinkedSignInProviders', () => {
     await expect(
       list.execute({ actorUserId: camille.id, userId: camille.id }),
     ).resolves.toMatchObject({ hasPassword: false });
+  });
+
+  it('enables a Microsoft link only through the application registration it was made with', async () => {
+    const clock = new FixedClock('2026-11-21T12:00:00Z');
+    const accounts = new InMemoryAccounts();
+    const camille = accounts.seedUser('camille.martin@ateliernord.fr', true, 'hashed:x');
+    const ines = accounts.seedUser('ines.roux@ateliernord.fr', true, 'hashed:y');
+    const theo = accounts.seedUser('theo.bernard@ateliernord.fr', true, 'hashed:z');
+    const links = new InMemorySignInProviders(accounts, () => clock.now());
+    links.seedLink(camille.id, { ...microsoft, subject: 'ms-1' }, null, 'atelier-nord-app');
+    links.seedLink(ines.id, { ...microsoft, subject: 'ms-2' }, null, 'replaced-app');
+    links.seedLink(theo.id, { ...microsoft, subject: 'ms-3' });
+    const list = new ListLinkedSignInProviders(links, catalog(microsoft));
+    const enabled = async (userId: string): Promise<boolean | undefined> =>
+      (await list.execute({ actorUserId: userId, userId })).items[0]?.enabled;
+
+    await expect(enabled(camille.id)).resolves.toBe(true);
+    await expect(enabled(ines.id)).resolves.toBe(false);
+    // Made before the application was recorded: whether it still signs in cannot be told.
+    await expect(enabled(theo.id)).resolves.toBe(false);
   });
 
   it('answers another account as not found', async () => {

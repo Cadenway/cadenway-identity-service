@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 
-import { CONFIG } from '@cadenway/nest-common';
+import { CONFIG, remainingBudgetMs } from '@cadenway/nest-common';
 import { SystemTransactionRunner } from '@cadenway/nest-common/database';
 import { OutboxRelay, OutboxWriter } from '@cadenway/nest-messaging/outbox';
 import type { FactoryProvider } from '@nestjs/common';
@@ -171,6 +171,8 @@ export const federatedSignInProviders: readonly FactoryProvider[] = [
         social?.credentials ?? unconfiguredSocialCredentials,
         clock,
         work,
+        // The deadline the API gateway forwards in `X-Request-Timeout-Ms` (nest-common middleware).
+        { remainingMs: remainingBudgetMs },
       ),
   },
   {

@@ -83,12 +83,14 @@ export class InMemorySignInProviders implements SignInProviderUnitOfWork {
     userId: string,
     identity: SocialLinkRecord['identity'],
     accountLabel: string | null = null,
+    clientId: string | null = null,
   ): StoredLink {
     this.ids += 1;
     const link: StoredLink = {
       id: `link-${String(this.ids)}`,
       userId,
       identity,
+      clientId,
       accountLabel,
       linkedAt: this.now(),
       lastUsedAt: null,
@@ -181,7 +183,7 @@ export class InMemorySignInProviders implements SignInProviderUnitOfWork {
               link.identity.subject === identity.subject,
           )?.userId ?? null,
         ),
-      insertSocialLink: (userId, identity, accountLabel) => {
+      insertSocialLink: (userId, identity, clientId, accountLabel) => {
         const taken = draft.links.some(
           (link) =>
             active(link) &&
@@ -196,6 +198,7 @@ export class InMemorySignInProviders implements SignInProviderUnitOfWork {
           id: `link-${String(this.ids)}`,
           userId,
           identity,
+          clientId,
           accountLabel,
           linkedAt: this.now(),
           lastUsedAt: null,

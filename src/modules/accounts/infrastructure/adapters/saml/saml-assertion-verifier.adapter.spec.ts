@@ -254,6 +254,7 @@ describe('configured SAML sign-in', () => {
         return Promise.resolve(true);
       },
       findLink,
+      readLink: () => Promise.reject(new Error('A SAML callback reads no social link.')),
       isEligible,
     };
     const work: SocialFlowUnitOfWork = { run: (stage) => stage(store) };

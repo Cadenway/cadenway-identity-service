@@ -11,6 +11,12 @@ export interface SocialLinkRecord {
     readonly provider: 'google' | 'github' | 'microsoft' | 'gitlab';
   };
 
+  /**
+   * The application (OAuth client id) the link was made through, `null` for a link made before it
+   * was recorded; a Microsoft link counts only through that application.
+   */
+  readonly clientId: string | null;
+
   /** How the provider account is shown, or `null` when the provider gave none. */
   readonly accountLabel: string | null;
 

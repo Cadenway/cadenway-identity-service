@@ -16,6 +16,12 @@ import { UnlinkSignInProvider } from './unlink-sign-in-provider.use-case.js';
 
 const github = { provider: 'github', issuer: 'https://github.com' } as const;
 const google = { provider: 'google', issuer: 'https://accounts.google.com' } as const;
+const microsoft = {
+  provider: 'microsoft',
+  issuer: 'https://login.microsoftonline.com/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d/v2.0',
+} as const;
+/** The Microsoft application registration Atelier Nord configures now. */
+const microsoftApp = 'atelier-nord-microsoft-app-2';
 const atelierNordId = '01938f6e-6d1a-7c3e-9a51-2f0c4b8d7e10';
 const saml = {
   provider: 'saml',
@@ -38,7 +44,8 @@ function fixture(options: { readonly password?: boolean; readonly samlConfigured
     find: (name) =>
       configured.has(name)
         ? {
-            connection: name === 'github' ? github : google,
+            connection: name === 'github' ? github : name === 'microsoft' ? microsoft : google,
+            clientId: name === 'microsoft' ? microsoftApp : 'atelier-nord-app',
             authorizationUrl: () => new URL('https://provider.example/authorize'),
             verify: () => Promise.reject(new Error('Not called.')),
           }
@@ -134,6 +141,38 @@ describe('UnlinkSignInProvider', () => {
     f.configured.add('google');
     await f.unlink.execute(f.input);
     expect(statuses(f)).toEqual(['revoked', 'active']);
+  });
+
+  it('counts a Microsoft link only through the application registration it was made with', async () => {
+    const f = fixture({ password: false });
+    f.configured.add('microsoft');
+    f.providers.seedLink(f.camille.id, { ...github, subject: '482' });
+    // Made through the registration the tenant replaced: its subject no longer signs in.
+    f.providers.seedLink(f.camille.id, { ...microsoft, subject: 'ms-old' }, null, 'old-app');
+    await expect(refusal(f.unlink.execute(f.input))).resolves.toEqual({
+      reason: 'last-sign-in-method',
+      provider: 'github',
+    });
+    expect(statuses(f)).toEqual(['active', 'active']);
+
+    const g = fixture({ password: false });
+    g.configured.add('microsoft');
+    g.providers.seedLink(g.camille.id, { ...github, subject: '482' });
+    g.providers.seedLink(g.camille.id, { ...microsoft, subject: 'ms-1' }, null, microsoftApp);
+    await g.unlink.execute(g.input);
+    expect(statuses(g)).toEqual(['revoked', 'active']);
+  });
+
+  it('does not count a Microsoft link made before its application was recorded', async () => {
+    const f = fixture({ password: false });
+    f.configured.add('microsoft');
+    f.providers.seedLink(f.camille.id, { ...github, subject: '482' });
+    f.providers.seedLink(f.camille.id, { ...microsoft, subject: 'ms-legacy' });
+    await expect(refusal(f.unlink.execute(f.input))).resolves.toMatchObject({
+      reason: 'last-sign-in-method',
+    });
+    await f.unlink.execute({ ...f.input, provider: 'microsoft' });
+    expect(statuses(f)).toEqual(['active', 'revoked']);
   });
 
   it('never refuses the removal of a link whose provider is not configured', async () => {

@@ -26,6 +26,15 @@ export interface SocialFlowStore {
   /** Locks the exact existing social identity without email-based account matching. */
   findLink(identity: FederatedIdentity): Promise<LinkedFederatedAccount | null>;
 
+  /**
+   * Reads the exact existing social identity without locking it, to learn the account to lock
+   * first: a caller locks the account (`isEligible`), then the link (`findLink`), and checks that
+   * the link still names that account, the order a link removal follows.
+   */
+  readLink(
+    identity: Exclude<FederatedIdentity, { readonly provider: 'saml' }>,
+  ): Promise<LinkedFederatedAccount | null>;
+
   /** Locks and checks the account and current authority policy without bypassing MFA. */
   isEligible(
     userId: string,

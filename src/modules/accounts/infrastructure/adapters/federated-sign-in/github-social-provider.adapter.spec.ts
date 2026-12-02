@@ -22,6 +22,7 @@ const exchange = {
   code: 'fixture-authorization-code',
   pkceVerifier: 'D'.repeat(43),
   nonce: launch.nonce,
+  signal: new AbortController().signal,
 };
 const accessToken = 'fixture-token';
 const server = setupServer();
@@ -234,5 +235,33 @@ describe('GitHub social provider', () => {
     await expect(proof).rejects.not.toHaveProperty('cause');
     await expect(proof).rejects.not.toThrow(exchange.code);
     expect(timeout).toHaveBeenCalledWith(5_000);
+  });
+
+  it('stops a stalled exchange when the caller deadline aborts before its own timeout', async () => {
+    const caller = new AbortController();
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(
+      (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              reject(new Error('aborted'));
+            },
+            { once: true },
+          );
+        }),
+    );
+    const proof = new GitHubSocialProvider(fixture, fetcher).verify({
+      ...exchange,
+      signal: caller.signal,
+    });
+
+    caller.abort();
+    await expect(proof).rejects.toMatchObject({ kind: 'unavailable' });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('exposes the registered application as its client id', () => {
+    expect(new GitHubSocialProvider(fixture).clientId).toBe(fixture.clientId);
   });
 });

@@ -49,12 +49,14 @@ export interface SignInProviderStore extends AccountsStore {
   activeLinkOwner(identity: FederatedIdentity): Promise<string | null>;
 
   /**
-   * Inserts an active link, or answers `null` when an active link already holds this identity or
-   * this provider for the account (the unique indexes on active links decide under concurrency).
+   * Inserts an active link made through the application `clientId`, or answers `null` when an
+   * active link already holds this identity or this provider for the account (the unique indexes
+   * on active links decide under concurrency).
    */
   insertSocialLink(
     userId: string,
     identity: SocialLinkRecord['identity'],
+    clientId: string | null,
     accountLabel: string | null,
   ): Promise<SocialLinkRecord | null>;
 

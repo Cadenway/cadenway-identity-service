@@ -1,7 +1,7 @@
 import { generateKeyPairSync, sign } from 'node:crypto';
-import { http, HttpResponse } from 'msw';
+import { delay, http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { SocialSignInProviderError } from '../../../domain/errors/federated-sign-in/social-sign-in-provider.error.js';
 import { OidcSocialProvider } from './oidc-social-provider.adapter.js';
@@ -42,7 +42,12 @@ const start = {
   nonce: 'n'.repeat(43),
   pkceChallenge: 'c'.repeat(43),
 };
-const callback = { ...start, code: 'synthetic-opaque-code', pkceVerifier: 'v'.repeat(43) };
+const callback = {
+  ...start,
+  code: 'synthetic-opaque-code',
+  pkceVerifier: 'v'.repeat(43),
+  signal: new AbortController().signal,
+};
 const keyPair = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const otherKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
 const key = { ...keyPair.publicKey.export({ format: 'jwk' }), kid: 'fixture', alg: 'RS256' };
@@ -276,6 +281,26 @@ describe('OIDC authority boundaries', () => {
         .catch((failure: unknown) => failure),
       'unavailable',
     );
+  });
+
+  it('stops a stalled exchange when the caller deadline aborts before the client timeout', async () => {
+    const caller = new AbortController();
+    let reached = false;
+    server.use(
+      http.post(providers.microsoft.tokenEndpoint, async () => {
+        reached = true;
+        await delay('infinite');
+        return respondWithTokens();
+      }),
+    );
+    const adapter = identityProvider('microsoft');
+    const proof = adapter.verify({ ...callback, signal: caller.signal });
+    await vi.waitFor(() => {
+      expect(reached).toBe(true);
+    });
+    caller.abort();
+    expectOpaqueFailure(await proof.catch((failure: unknown) => failure), 'unavailable');
+    expect(adapter.clientId).toBe(credentials.clientId);
   });
 
   it('rejects an oversized provider response before parsing it', async () => {

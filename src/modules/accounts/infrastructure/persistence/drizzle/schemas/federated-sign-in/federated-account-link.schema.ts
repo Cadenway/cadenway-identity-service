@@ -28,6 +28,11 @@ export const federatedAccountLinks = pgTable(
     accountLabel: text('account_label'),
     /** Last federated sign-in through the link that opened a session or a two-step challenge. */
     lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+    /**
+     * Application (OAuth client id) a social link was made through, written by every link since
+     * migration 0017; `null` for an earlier row. A Microsoft link counts only through it.
+     */
+    clientId: text('client_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -46,6 +51,10 @@ export const federatedAccountLinks = pgTable(
     check(
       'federated_account_links_account_label_check',
       sql`${table.accountLabel} is null or char_length(${table.accountLabel}) between 1 and 254`,
+    ),
+    check(
+      'federated_account_links_client_id_check',
+      sql`${table.clientId} is null or char_length(${table.clientId}) between 1 and 512`,
     ),
   ],
 );

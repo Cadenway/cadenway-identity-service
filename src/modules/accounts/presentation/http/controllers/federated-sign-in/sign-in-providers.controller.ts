@@ -23,10 +23,18 @@ import {
   toLinkedSignInProviders,
 } from '../../mappers/federated-sign-in/linked-sign-in-provider.mapper.js';
 
-/** The user the verified internal token acts for; the guard has refused any other actor. */
+/**
+ * The user the verified internal token acts for; the guard has refused any other actor. The routes
+ * are account-level ("Internal token: actor `user`, no organization"): a token that names an
+ * organization answers `403 auth.actor-not-allowed`, as the enabled-provider list does.
+ */
 function actorUserId(): string {
   const context = getOrganizationContext();
-  if (context?.actor.type !== 'user' || context.actor.id === null) {
+  if (
+    context?.actor.type !== 'user' ||
+    context.actor.id === null ||
+    context.organizationId !== null
+  ) {
     throw new ProblemException({ status: 403, code: 'auth.actor-not-allowed' });
   }
   return context.actor.id;
@@ -36,9 +44,9 @@ function actorUserId(): string {
  * The sign-in providers of an account (`openapi/internal/identity-service.yaml`, tag
  * `sign-in-providers`; Compte › Sécurité, card "Fournisseurs de connexion"): the list, the start
  * and the finish of a link, and its removal. Issuer `api-gateway` only, actor `user`, no
- * organization (one the token may carry is ignored); the account of the path must be the actor and
- * the session of the body an open session of the actor. The browser binding and the receipt are
- * secrets: nothing here logs them.
+ * organization (a token that carries one is refused before any use case runs); the account of the
+ * path must be the actor and the session of the body an open session of the actor. The browser
+ * binding and the receipt are secrets: nothing here logs them.
  */
 @Controller('internal/v1/users')
 @InternalAccess({ issuers: ['api-gateway'], actors: ['user'], organization: 'optional' })

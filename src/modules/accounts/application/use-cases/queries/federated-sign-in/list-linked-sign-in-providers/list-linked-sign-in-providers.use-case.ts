@@ -46,7 +46,7 @@ export class ListLinkedSignInProviders {
               .map((link) => ({
                 provider,
                 accountLabel: link.accountLabel,
-                enabled: isConfiguredSocialLink(this.providers, link.identity),
+                enabled: isConfiguredSocialLink(this.providers, link),
                 linkedAt: link.linkedAt,
                 lastUsedAt: link.lastUsedAt,
               })),

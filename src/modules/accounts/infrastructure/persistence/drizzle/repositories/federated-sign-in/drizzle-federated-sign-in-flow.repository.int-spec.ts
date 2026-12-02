@@ -122,13 +122,20 @@ describe('federated sign-in persistence', () => {
       expect(await repository.findByIdentity(identity)).toEqual(first);
       expect(await repository.findByIdentity({ ...identity, subject: 'SUBJECT-1' })).toBeNull();
       expect(await repository.findById(userId, first.id, connection)).toEqual(first);
-      expect(await repository.insertSocial(anotherUserId, identity, null)).toBeNull();
+      expect(await repository.insertSocial(anotherUserId, identity, 'app-1', null)).toBeNull();
       expect(await repository.revoke(userId, first.id, connection)).toBe(true);
     });
 
     // The same account links the identity again: its row is reactivated under a new link id.
-    const again = await runner.run((scope) => links(scope).insertSocial(userId, identity, '@cm'));
-    expect(again).toMatchObject({ identity, accountLabel: '@cm', lastUsedAt: null });
+    const again = await runner.run((scope) =>
+      links(scope).insertSocial(userId, identity, 'app-1', '@cm'),
+    );
+    expect(again).toMatchObject({
+      identity,
+      clientId: 'app-1',
+      accountLabel: '@cm',
+      lastUsedAt: null,
+    });
     expect(again?.id).not.toBe(first.id);
     await runner.run(async (scope) => {
       expect(await links(scope).findById(userId, first.id, connection)).toBeNull();
@@ -137,16 +144,18 @@ describe('federated sign-in persistence', () => {
 
     // Another account links it: the same row moves to that account.
     const relinked = await runner.run((scope) =>
-      links(scope).insertSocial(anotherUserId, identity, null),
+      links(scope).insertSocial(anotherUserId, identity, 'app-2', null),
     );
     if (relinked === null) throw new Error('Expected the identity to be linked again.');
     await runner.run(async (scope) => {
       const repository = links(scope);
+      // The reactivated row records the application of its new link.
       expect(await repository.findByIdentity(identity)).toEqual({
         id: relinked.id,
         userId: anotherUserId,
         identity,
         status: 'active',
+        clientId: 'app-2',
       });
       expect(await repository.activeOwner(identity)).toBe(anotherUserId);
       expect(await repository.listActiveSocial(userId)).toEqual([]);
@@ -182,7 +191,7 @@ describe('federated sign-in persistence', () => {
     // One active link per account and provider, whatever the identity.
     await expect(
       runner.run((scope) =>
-        links(scope).insertSocial(anotherUserId, { ...identity, subject: 'subject-2' }, null),
+        links(scope).insertSocial(anotherUserId, { ...identity, subject: 'subject-2' }, null, null),
       ),
     ).rejects.toThrow();
     await runner.run(async (scope) => {
@@ -436,6 +445,32 @@ describe('federated sign-in persistence', () => {
     expect(
       await social.run((store) => store.findLink({ ...socialIdentity, subject: 'different' })),
     ).toBeNull();
+
+    // A callback reads the link without its lock (to lock the account first), then locks it.
+    const holder = await pool?.connect();
+    if (holder === undefined) throw new Error('Missing pool.');
+    try {
+      await holder.query('begin');
+      await holder.query('select 1 from federated_account_links where id = $1 for update', [
+        link?.id,
+      ]);
+      expect(await social.run((store) => store.readLink(socialIdentity))).toEqual(link);
+      const locked = social.run((store) => store.findLink(socialIdentity));
+      await vi.waitFor(async () => {
+        const rows = await runner.run(
+          async ({ client }) =>
+            (await client.query('select count(*)::int as waiting from pg_locks where not granted'))
+              .rows as { waiting: number }[],
+        );
+        expect(rows[0]?.waiting).toBeGreaterThan(0);
+      });
+      await holder.query('commit');
+      expect(await locked).toEqual(link);
+    } finally {
+      await holder.query('rollback').catch(() => undefined);
+      holder.release();
+    }
+
     await social.run(async (store) => {
       const allocatedId = await store.nextFlowId();
       expect(allocatedId).toMatch(

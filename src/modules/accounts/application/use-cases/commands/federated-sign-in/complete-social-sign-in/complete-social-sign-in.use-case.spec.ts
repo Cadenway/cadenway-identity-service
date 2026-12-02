@@ -4,19 +4,31 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { FederatedSignInFlow } from '../../../../../domain/aggregates/federated-sign-in/federated-sign-in-flow.aggregate.js';
 import { SocialSignInProviderError } from '../../../../../domain/errors/federated-sign-in/social-sign-in-provider.error.js';
+import type { LinkedFederatedAccount } from '../../../../../domain/value-objects/federated-sign-in/linked-federated-account.value-object.js';
+import type { VerifiedFederatedIdentity } from '../../../../../domain/value-objects/federated-sign-in/verified-federated-identity.value-object.js';
 import type { SocialFlowCredentials } from '../../../../ports/outbound/security/federation/social-flow-credentials.port.js';
 import type { SocialFlowStore } from '../../../../ports/outbound/transactions/federation/social-flow-store.port.js';
 import type { SocialFlowUnitOfWork } from '../../../../ports/outbound/transactions/federation/social-flow-unit-of-work.port.js';
 import { StartSocialSignIn } from '../start-social-sign-in/start-social-sign-in.use-case.js';
 import { CompleteSocialSignIn } from './complete-social-sign-in.use-case.js';
 
-function fixture() {
+/** The Microsoft tenant of Atelier Nord. */
+const microsoft = {
+  provider: 'microsoft',
+  issuer: 'https://login.microsoftonline.com/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d/v2.0',
+} as const;
+
+function fixture(
+  connection: {
+    readonly provider: 'google' | 'microsoft';
+    readonly issuer: string;
+  } = { provider: 'google', issuer: 'https://issuer.example' },
+) {
   let flow: FederatedSignInFlow | null = null;
   let version = 0;
   let tail: Promise<void> = Promise.resolve();
   let completedTransactions = 0;
   const labels: (string | null)[] = [];
-  const connection = { provider: 'google' as const, issuer: 'https://issuer.example' };
   const credentials: SocialFlowCredentials = {
     issue: () => ({ state: 'opaque-state', browserBinding: 'opaque-browser' }),
     receipt: () => 'opaque-receipt',
@@ -27,14 +39,30 @@ function fixture() {
       nonce: 'nonce',
     }),
   };
-  const link = {
+  const link: LinkedFederatedAccount = {
     id: 'link-id',
     userId: 'user-id',
     identity: { ...connection, subject: 'subject' },
     status: 'active' as const,
+    clientId: 'atelier-nord-app',
   };
-  const isEligible = vi.fn(() => Promise.resolve(true));
-  const findLink = vi.fn((): Promise<typeof link | null> => Promise.resolve(link));
+  /** The rows the callback transactions read or locked, in order. */
+  const locks: string[] = [];
+  const isEligible = vi.fn((): Promise<boolean> => {
+    locks.push('account');
+    return Promise.resolve(true);
+  });
+  const readLink = vi.fn((): Promise<LinkedFederatedAccount | null> => {
+    locks.push('read link');
+    return Promise.resolve(link);
+  });
+  const findLink = vi.fn((): Promise<LinkedFederatedAccount | null> => {
+    locks.push('link');
+    return Promise.resolve(link);
+  });
+  /** What the caller still grants the request, in milliseconds; `undefined` outside a request. */
+  let remainingMs: number | undefined = 1_800;
+  const deadline = { remainingMs: () => remainingMs };
   const store: SocialFlowStore = {
     nextFlowId: () => Promise.resolve('flow-id'),
     insert: (next) => {
@@ -52,6 +80,7 @@ function fixture() {
       return Promise.resolve(true);
     },
     findLink,
+    readLink,
     isEligible,
   };
   const work: SocialFlowUnitOfWork = {
@@ -72,21 +101,24 @@ function fixture() {
       }
     },
   };
-  const verify = vi.fn(() => {
+  const verify = vi.fn<
+    (input: { readonly signal: AbortSignal }) => Promise<VerifiedFederatedIdentity>
+  >(() => {
     expect(completedTransactions).toBeGreaterThanOrEqual(2);
     return Promise.resolve({ connection, subject: 'subject' });
   });
   const provider = {
     connection,
+    clientId: 'atelier-nord-app',
     authorizationUrl: () => new URL('https://issuer.example/authorize'),
     verify,
   };
   const providers = { find: () => provider };
   const clock = { now: () => new Date('2026-11-21T12:00:00Z') };
   const start = new StartSocialSignIn(providers, credentials, clock, work);
-  const complete = new CompleteSocialSignIn(providers, credentials, clock, work);
+  const complete = new CompleteSocialSignIn(providers, credentials, clock, work, deadline);
   const callback = {
-    provider: 'google' as const,
+    provider: connection.provider,
     state: 'opaque-state',
     browserBinding: 'opaque-browser',
     response: { outcome: 'authorized' as const, code: 'provider-code' },
@@ -99,6 +131,12 @@ function fixture() {
     verify,
     isEligible,
     findLink,
+    readLink,
+    locks,
+    link,
+    setRemainingMs: (value: number | undefined): void => {
+      remainingMs = value;
+    },
     current: () => flow,
     labels,
     /** The callback once `SOCIAL_SIGN_IN_CONFIG` was emptied, as the composition builds it. */
@@ -112,6 +150,7 @@ function fixture() {
       },
       clock,
       work,
+      deadline,
     ),
     /** Stores an open flow of intent `link`, as the link start does. */
     startLink: () =>
@@ -200,7 +239,7 @@ describe('social sign-in flow', () => {
 
   it('refuses an unlinked subject without matching by email', async () => {
     const f = fixture();
-    f.findLink.mockResolvedValue(null);
+    f.readLink.mockResolvedValue(null);
     await f.start.execute({ provider: 'google', rememberMe: false });
     await expect(f.complete.execute(f.callback)).resolves.toEqual({ kind: 'refused' });
     expect(f.isEligible).not.toHaveBeenCalled();
@@ -304,5 +343,103 @@ describe('social link callback', () => {
     expect(result).not.toHaveProperty('intent');
     expect(f.labels).toEqual(['camille.martin@ateliernord.fr']);
     expect(JSON.stringify(f.current()?.snapshot)).not.toContain('ateliernord');
+  });
+});
+
+describe('social callback deadline', () => {
+  /** A provider that never answers, keeping the signal it was given. */
+  function stall(f: ReturnType<typeof fixture>): { signal: AbortSignal | undefined } {
+    const seen: { signal: AbortSignal | undefined } = { signal: undefined };
+    f.verify.mockImplementationOnce(({ signal }) => {
+      seen.signal = signal;
+      return new Promise<never>(() => undefined);
+    });
+    return seen;
+  }
+
+  it('records a stalled provider as a failure on a link receipt within the gateway deadline', async () => {
+    const f = fixture();
+    // 600 ms left of the gateway's call: 100 ms for the provider, 500 ms kept for the receipt.
+    f.setRemainingMs(600);
+    const seen = stall(f);
+    await f.startLink();
+    await expect(f.complete.execute(f.callback)).resolves.toEqual({
+      kind: 'issued',
+      receipt: 'opaque-receipt',
+      expiresAt: new Date('2026-11-21T12:02:00Z'),
+      intent: 'link',
+    });
+    expect(seen.signal?.aborted).toBe(true);
+    expect(f.current()?.snapshot.phase).toMatchObject({
+      continuation: { outcome: { kind: 'failed' } },
+    });
+  });
+
+  it('answers a stalled provider of a sign-in as unavailable and consumes the state', async () => {
+    const f = fixture();
+    f.setRemainingMs(600);
+    stall(f);
+    await f.start.execute({ provider: 'google', rememberMe: false });
+    await expect(f.complete.execute(f.callback)).resolves.toEqual({ kind: 'unavailable' });
+    await expect(f.complete.execute(f.callback)).resolves.toEqual({ kind: 'refused' });
+    expect(f.findLink).not.toHaveBeenCalled();
+  });
+
+  it('does not call the provider once only the receipt reserve is left', async () => {
+    const f = fixture();
+    f.setRemainingMs(450);
+    await f.startLink();
+    await expect(f.complete.execute(f.callback)).resolves.toMatchObject({
+      kind: 'issued',
+      intent: 'link',
+    });
+    expect(f.verify).not.toHaveBeenCalled();
+    expect(f.current()?.snapshot.phase).toMatchObject({
+      continuation: { outcome: { kind: 'failed' } },
+    });
+  });
+
+  it('leaves the bound to the adapter timeout outside a request', async () => {
+    const f = fixture();
+    f.setRemainingMs(undefined);
+    await f.start.execute({ provider: 'google', rememberMe: false });
+    await expect(f.complete.execute(f.callback)).resolves.toMatchObject({ kind: 'issued' });
+    expect(f.verify.mock.calls[0]?.[0].signal.aborted).toBe(false);
+  });
+});
+
+describe('social sign-in callback locks', () => {
+  it('locks the account before the link, then checks the link again under its lock', async () => {
+    const f = fixture();
+    await f.start.execute({ provider: 'google', rememberMe: false });
+    await expect(f.complete.execute(f.callback)).resolves.toMatchObject({ kind: 'issued' });
+    expect(f.locks).toEqual(['read link', 'account', 'link']);
+    expect(f.isEligible).toHaveBeenCalledWith('user-id', {
+      provider: 'google',
+      issuer: 'https://issuer.example',
+    });
+  });
+
+  it.each([
+    { name: 'removed', locked: null },
+    { name: 'linked again with a new id', locked: { id: 'another-link-id' } },
+    { name: 'moved to another account', locked: { userId: 'another-user-id' } },
+  ])('refuses a link $name between its read and its lock', async ({ locked }) => {
+    const f = fixture();
+    f.findLink.mockResolvedValueOnce(locked === null ? null : { ...f.link, ...locked });
+    await f.start.execute({ provider: 'google', rememberMe: false });
+    await expect(f.complete.execute(f.callback)).resolves.toEqual({ kind: 'refused' });
+  });
+
+  it('refuses a Microsoft link made through another application registration', async () => {
+    for (const clientId of ['replaced-app', null]) {
+      const f = fixture(microsoft);
+      f.findLink.mockResolvedValueOnce({ ...f.link, clientId });
+      await f.start.execute({ provider: 'microsoft', rememberMe: false });
+      await expect(f.complete.execute(f.callback)).resolves.toEqual({ kind: 'refused' });
+    }
+    const f = fixture(microsoft);
+    await f.start.execute({ provider: 'microsoft', rememberMe: false });
+    await expect(f.complete.execute(f.callback)).resolves.toMatchObject({ kind: 'issued' });
   });
 });

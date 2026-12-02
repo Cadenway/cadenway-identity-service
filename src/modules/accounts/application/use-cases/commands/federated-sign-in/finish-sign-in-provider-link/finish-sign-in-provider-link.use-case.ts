@@ -103,7 +103,10 @@ export class FinishSignInProviderLink {
     if (outcome.kind === 'denied') return { reason: 'provider-link-cancelled', provider };
     if (outcome.kind === 'failed') return { reason: 'provider-link-failed', provider };
     const identity = { provider, issuer: connection.issuer, subject: outcome.identity.subject };
-    if (!isConfiguredSocialLink(this.providers, identity)) {
+    // The link records the application configured now, the one the callback verified through
+    // unless it was replaced within the two minutes of the receipt (see MODULE.md).
+    const clientId = this.providers.find(provider)?.clientId ?? null;
+    if (!isConfiguredSocialLink(this.providers, { identity, clientId })) {
       return { reason: 'provider-not-enabled', provider };
     }
     const owner = await store.activeLinkOwner(identity);
@@ -114,7 +117,7 @@ export class FinishSignInProviderLink {
     if (owner !== null || links.some((link) => link.identity.provider === provider)) {
       return { reason: 'provider-already-linked', provider };
     }
-    const linked = await store.insertSocialLink(user.id, identity, outcome.accountLabel);
+    const linked = await store.insertSocialLink(user.id, identity, clientId, outcome.accountLabel);
     if (linked === null) return { reason: 'provider-account-linked-elsewhere', provider };
     const changed = user.changeSignInProviders();
     await store.users.update(changed);

@@ -38,6 +38,7 @@ function fixture() {
       enabled && name === 'github'
         ? {
             connection: github,
+            clientId: 'atelier-nord-github-app',
             authorizationUrl: () => new URL('https://github.com/login/oauth/authorize'),
             verify: () => Promise.reject(new Error('Not called at the finish.')),
           }
@@ -131,7 +132,12 @@ describe('FinishSignInProviderLink', () => {
       lastUsedAt: null,
     });
     expect(f.providers.state.links).toMatchObject([
-      { userId: f.camille.id, identity: { ...github, subject: '482' }, status: 'active' },
+      {
+        userId: f.camille.id,
+        identity: { ...github, subject: '482' },
+        clientId: 'atelier-nord-github-app',
+        status: 'active',
+      },
     ]);
     expect(f.accounts.state.users.get(f.camille.id)?.version).toBe(f.camille.version + 1);
     expect(f.providers.state.events).toMatchObject([

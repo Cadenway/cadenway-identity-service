@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 import {
   authorizationCodeGrant,
   buildAuthorizationUrl,
@@ -95,6 +97,9 @@ export class OidcSocialProvider implements SocialSignInProvider {
   /** Authority selected at the start of the flow and retained through verification. */
   public readonly connection: SocialSignInProvider['connection'];
 
+  /** The registered application, to which Microsoft issues its own subject of each account. */
+  public readonly clientId: string;
+
   /** The configured OIDC provider, which selects the display label claim and its scope. */
   private readonly provider: OidcSocialClientSettings['provider'];
 
@@ -103,6 +108,12 @@ export class OidcSocialProvider implements SocialSignInProvider {
 
   /** Exact registered callback used for both authorization and exchange. */
   private readonly callback: string;
+
+  /**
+   * The caller's signal of the verification in progress: openid-client takes no signal per call,
+   * so its fetch reads it here and stops when either it or the client timeout aborts.
+   */
+  private readonly verification = new AsyncLocalStorage<AbortSignal>();
   // #endregion
 
   // #region Constructor
@@ -114,6 +125,7 @@ export class OidcSocialProvider implements SocialSignInProvider {
       throw new TypeError('Invalid configured OIDC client.');
     }
     this.connection = Object.freeze({ provider, issuer });
+    this.clientId = clientId;
     this.provider = provider;
     this.callback = parseSocialRedirectUri(settings.redirectUri).href;
     const tokenEndpoint = configuredHttpsEndpoint(settings.tokenEndpoint);
@@ -136,9 +148,14 @@ export class OidcSocialProvider implements SocialSignInProvider {
       try {
         const body =
           options.body instanceof Uint8Array ? new Uint8Array(options.body) : options.body;
+        const caller = this.verification.getStore();
         const response = await fetcher(url, {
           ...options,
           body,
+          signal:
+            caller === undefined || options.signal === undefined
+              ? (options.signal ?? caller)
+              : AbortSignal.any([options.signal, caller]),
           cache: 'no-store',
           redirect: 'error',
         });
@@ -202,11 +219,13 @@ export class OidcSocialProvider implements SocialSignInProvider {
     callback.searchParams.set('state', input.state);
     callback.searchParams.set('code', input.code);
     try {
-      const tokens = await authorizationCodeGrant(this.configuration, callback, {
-        expectedState: input.state,
-        expectedNonce: input.nonce,
-        pkceCodeVerifier: input.pkceVerifier,
-      });
+      const tokens = await this.verification.run(input.signal, () =>
+        authorizationCodeGrant(this.configuration, callback, {
+          expectedState: input.state,
+          expectedNonce: input.nonce,
+          pkceCodeVerifier: input.pkceVerifier,
+        }),
+      );
       const claims = tokens.claims();
       const subject = claims?.sub;
       if (subject === undefined || !subjectPattern.test(subject)) {
