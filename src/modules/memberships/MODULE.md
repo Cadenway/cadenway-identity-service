@@ -30,6 +30,7 @@ the sessions.
 | -------------------------------------------------- | ------------------------------------------------------ |
 | `memberships.module`                               | sessions, api-tokens, accounts, organization-deletions |
 | `public/membership/find-active-membership`         | sessions, api-tokens                                   |
+| `public/membership/check-organization-deleted`     | sessions                                               |
 | `public/membership/find-authoritative-membership`  | accounts, sessions, api-tokens                         |
 | `public/membership/lock-active-membership`         | accounts, sessions                                     |
 | `public/membership/find-owned-organizations`       | accounts                                               |
@@ -39,7 +40,7 @@ the sessions.
 | `public/membership/record-deleted-organization`    | organization-deletions                                 |
 | `public/membership/erase-organization-memberships` | organization-deletions                                 |
 
-`MembershipsModule` exports the `FindActiveMembership`, `LockActiveMembership`, `FindOwnedOrganizations`,
+`MembershipsModule` exports the `FindActiveMembership`, `CheckOrganizationDeleted`, `LockActiveMembership`, `FindOwnedOrganizations`,
 `FindUserMemberships`, `FindOrganizationMember`, `ListOrganizationMembers`,
 `RecordDeletedOrganization` and `EraseOrganizationMemberships` providers, each with
 its input and output types. `FindActiveMembership`, `FindOwnedOrganizations` and
@@ -217,6 +218,11 @@ then, within 7 days of its outbox retention, organization-service publishes the 
 - `FindActiveMembership` runs in the system transaction of its caller (`SystemMembershipsUnitOfWork`
   joins it): the choice of an organization, the opening and the introspection of a session, the
   introspection of an API token.
+- `CheckOrganizationDeleted` runs in the system transaction of its caller and joins it: the
+  recording of member activity by the introspection of a session. It reads the tombstone under the
+  shared advisory lock of the organization and holds it until that transaction ends, as the member
+  events do, so a window written before the tombstone is erased with the organization and none is
+  written after it.
 - `LockActiveMembership` joins the system transaction of the ticket operation and holds the current
   membership row until that transaction ends.
 - `FindOwnedOrganizations` runs in the system transaction of its caller and joins it: the scheduling

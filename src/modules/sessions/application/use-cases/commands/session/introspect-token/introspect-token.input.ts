@@ -16,5 +16,17 @@ export interface IntrospectTokenInput {
    * @readonly
    */
   readonly token: string;
+
+  /**
+   * Property recordActivity
+   *
+   * @description
+   * `true` when the gateway marks the request as a member activity request; absent or `false`,
+   * nothing is recorded for the membership.
+   *
+   * @type {boolean | undefined}
+   * @readonly
+   */
+  readonly recordActivity?: boolean;
   // #endregion
 }

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AuthenticationPolicy } from '../../../../../domain/aggregates/authentication-policy/authentication-policy.aggregate.js';
+import { Session } from '../../../../../domain/aggregates/session/session.aggregate.js';
 import type { ActiveMembership } from '../../../../models/session/active-membership.model.js';
 import type { OpenSessionOutput } from '../open-session/open-session.output.js';
 import { OpenSession } from '../open-session/open-session.use-case.js';
@@ -271,6 +272,231 @@ describe('IntrospectToken', () => {
     });
 
     await expect(introspect.execute({ token: opened.token })).resolves.toEqual({ active: false });
+  });
+
+  describe('member activity', () => {
+    const membership = {
+      memberId: MEMBER_ID,
+      organizationId: ATELIER_NORD,
+      role: 'member',
+    } as const;
+
+    /** The window Camille Martin recorded first, the one of 13:07 on 8 November. */
+    const firstWindow = {
+      organizationId: ATELIER_NORD,
+      memberId: MEMBER_ID,
+      userId: CAMILLE_ID,
+      lastActiveAt: new Date('2026-11-08T13:05:00Z'),
+      version: 1,
+    } as const;
+
+    beforeEach(async () => {
+      store.databaseClock = clock;
+      introspect = new IntrospectToken(store, tokens, memberships, clock, null, true);
+      memberships.join(CAMILLE_ID, membership);
+      await new SwitchSessionOrganization(store, memberships, clock, memberships).execute({
+        actorUserId: CAMILLE_ID,
+        sessionId: opened.id,
+        organizationId: ATELIER_NORD,
+      });
+    });
+
+    it('records a marked request of a member once per five-minute window, with its event', async () => {
+      await expect(
+        introspect.execute({ token: opened.token, recordActivity: true }),
+      ).resolves.toMatchObject({ active: true, organizationId: ATELIER_NORD, role: 'member' });
+      clock.advance(2 * 60_000 + 59_999);
+      await introspect.execute({ token: opened.token, recordActivity: true });
+
+      expect(store.activityEvents).toEqual([firstWindow]);
+      expect(store.activityWindows.get(`${ATELIER_NORD}/${MEMBER_ID}`)).toEqual(firstWindow);
+    });
+
+    it('records the next window with the next version of the membership', async () => {
+      await introspect.execute({ token: opened.token, recordActivity: true });
+      clock.advance(3 * 60_000);
+      await introspect.execute({ token: opened.token, recordActivity: true });
+      clock.advance(31 * 60_000);
+      await introspect.execute({ token: opened.token, recordActivity: true });
+
+      expect(store.activityEvents).toEqual([
+        firstWindow,
+        { ...firstWindow, lastActiveAt: new Date('2026-11-08T13:10:00Z'), version: 2 },
+        { ...firstWindow, lastActiveAt: new Date('2026-11-08T13:40:00Z'), version: 3 },
+      ]);
+    });
+
+    it('records nothing without the marker, and answers the same', async () => {
+      const unmarked = await introspect.execute({ token: opened.token });
+      const declined = await introspect.execute({ token: opened.token, recordActivity: false });
+      const marked = await introspect.execute({ token: opened.token, recordActivity: true });
+
+      expect(unmarked).toEqual(marked);
+      expect(declined).toEqual(marked);
+      expect(store.activityEvents).toEqual([firstWindow]);
+    });
+
+    it('records nothing for a session without an organization or with a withheld one', async () => {
+      const other = await new OpenSession(
+        store,
+        tokens,
+        new FakeDeviceReader(),
+        memberships,
+        clock,
+      ).execute({
+        userId: '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b31',
+        persistent: false,
+        client: { ipAddress: '86.247.12.30', userAgent: null },
+        authentication: 'password',
+        newDeviceNotice: null,
+      });
+      await expect(
+        introspect.execute({ token: other.token, recordActivity: true }),
+      ).resolves.toMatchObject({ active: true, organizationId: null });
+      store.policies.set(
+        ATELIER_NORD,
+        AuthenticationPolicy.defaultFor(ATELIER_NORD).apply({
+          twoStepVerificationRequiredFor: 'everyone',
+        }),
+      );
+      await expect(
+        introspect.execute({ token: opened.token, recordActivity: true }),
+      ).resolves.toMatchObject({ organizationId: null, withheldOrganizationId: ATELIER_NORD });
+
+      expect(store.activityEvents).toEqual([]);
+      expect(store.activityWindows.size).toBe(0);
+    });
+
+    it('records nothing for a membership that is no longer the one of the session', async () => {
+      memberships.join(CAMILLE_ID, {
+        ...membership,
+        memberId: '019a6b10-0000-7000-8000-000000000002',
+      });
+
+      await introspect.execute({ token: opened.token, recordActivity: true });
+
+      expect(store.activityEvents).toEqual([]);
+    });
+
+    it('leaves the window, its event and the session activity unrecorded when the transaction fails', async () => {
+      clock.advance(60_000);
+      store.failActivityEvent = true;
+
+      await expect(
+        introspect.execute({ token: opened.token, recordActivity: true }),
+      ).rejects.toThrow('The outbox refused the event.');
+      expect(store.activityWindows.size).toBe(0);
+      expect(store.activityEvents).toEqual([]);
+      expect(store.activityWrites).toBe(0);
+
+      store.failActivityEvent = false;
+      await introspect.execute({ token: opened.token, recordActivity: true });
+      expect(store.activityEvents).toEqual([firstWindow]);
+      expect(store.activityWrites).toBe(1);
+    });
+
+    it('records the membership of the current proof of the authority', async () => {
+      const find = vi.fn(() => Promise.resolve<ActiveMembership | null>(membership));
+      introspect = new IntrospectToken(store, tokens, memberships, clock, { find }, true);
+
+      await introspect.execute({ token: opened.token, recordActivity: true });
+      find.mockResolvedValueOnce(null);
+      clock.advance(5 * 60_000);
+      await expect(
+        introspect.execute({ token: opened.token, recordActivity: true }),
+      ).resolves.toMatchObject({ organizationId: null });
+
+      expect(store.activityEvents).toEqual([firstWindow]);
+    });
+
+    it('records nothing while member activity is switched off, and answers the same', async () => {
+      const switchedOff = new IntrospectToken(store, tokens, memberships, clock);
+
+      const marked = await switchedOff.execute({ token: opened.token, recordActivity: true });
+
+      expect(marked).toEqual(await introspect.execute({ token: opened.token }));
+      expect(store.activityEvents).toEqual([]);
+      expect(store.activityWindows.size).toBe(0);
+    });
+
+    /**
+     * Makes the locked read of the session answer what a concurrent transaction committed between
+     * the read of the introspection and the lock.
+     *
+     * @param change - The session as the lock finds it, from the one stored.
+     * @returns How many times the session was locked.
+     */
+    function onLock(change: (stored: Session | null) => Session | null = (stored) => stored): {
+      count: number;
+    } {
+      const locks = { count: 0 };
+      vi.spyOn(store, 'run').mockImplementation((work) =>
+        InMemorySessions.prototype.run.call(store, (transaction) =>
+          work({
+            ...transaction,
+            sessions: {
+              ...transaction.sessions,
+              findForUpdate: async (id: string) => {
+                locks.count += 1;
+                return change(await transaction.sessions.findForUpdate(id));
+              },
+            },
+          }),
+        ),
+      );
+      return locks;
+    }
+
+    it('takes no lock on the session for a window already recorded', async () => {
+      await introspect.execute({ token: opened.token, recordActivity: true });
+      const locks = onLock();
+
+      clock.advance(60_000);
+      await introspect.execute({ token: opened.token, recordActivity: true });
+      expect(locks.count).toBe(0);
+      clock.advance(4 * 60_000);
+      await introspect.execute({ token: opened.token, recordActivity: true });
+      expect(locks.count).toBe(1);
+      expect(store.activityEvents).toHaveLength(2);
+    });
+
+    it('answers inactive and records nothing when the locked session was revoked or deleted', async () => {
+      onLock(() => null);
+
+      await expect(
+        introspect.execute({ token: opened.token, recordActivity: true }),
+      ).resolves.toEqual({ active: false });
+      expect(store.activityWindows.size).toBe(0);
+      expect(store.activityEvents).toEqual([]);
+    });
+
+    it('answers no organization and records nothing when the locked session left it', async () => {
+      onLock((stored) =>
+        stored === null
+          ? null
+          : Session.restore({ ...stored.snapshot, organizationId: null, memberId: null }),
+      );
+
+      await expect(
+        introspect.execute({ token: opened.token, recordActivity: true }),
+      ).resolves.toMatchObject({ active: true, organizationId: null, role: null });
+      expect(store.activityWindows.size).toBe(0);
+    });
+
+    it('answers no organization and records nothing once the organization is deleted for good', async () => {
+      memberships.deletedOrganizations.add(ATELIER_NORD);
+
+      await expect(
+        introspect.execute({ token: opened.token, recordActivity: true }),
+      ).resolves.toMatchObject({
+        active: true,
+        organizationId: null,
+        role: null,
+        withheldOrganizationId: null,
+      });
+      expect(store.activityWindows.size).toBe(0);
+      expect(store.activityEvents).toEqual([]);
+    });
   });
 
   describe('with current membership proofs', () => {

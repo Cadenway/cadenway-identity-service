@@ -126,4 +126,28 @@ describe('EraseUserSessions', () => {
     expect([...store.choices.keys()]).toEqual([LEA_ID]);
     expect(store.revoked).toEqual([]);
   });
+
+  it('deletes the activity windows of the memberships of a deleted account only', async () => {
+    const store: InMemorySessions = new InMemorySessions();
+    const window = {
+      organizationId: '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b2f',
+      lastActiveAt: new Date('2026-11-09T13:20:00Z'),
+      version: 4,
+    } as const;
+    store.activityWindows.set('camille', {
+      ...window,
+      memberId: '019a6b10-0000-7000-8000-000000000001',
+      userId: CAMILLE_ID,
+    });
+    store.activityWindows.set('lea', {
+      ...window,
+      memberId: '019a6b10-0000-7000-8000-000000000002',
+      userId: LEA_ID,
+    });
+
+    await new EraseUserSessions(store).execute({ userId: CAMILLE_ID });
+
+    expect([...store.activityWindows.keys()]).toEqual(['lea']);
+    expect(store.activityEvents).toEqual([]);
+  });
 });

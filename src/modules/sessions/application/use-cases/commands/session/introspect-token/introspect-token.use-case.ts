@@ -1,6 +1,7 @@
 import type { Session } from '../../../../../domain/aggregates/session/session.aggregate.js';
 import { SESSION_SCOPES } from '../../../../../domain/policies/session/session-scopes.policy.js';
 import type { ActiveMembership } from '../../../../models/session/active-membership.model.js';
+import type { MemberActivity } from '../../../../models/session/member-activity.model.js';
 import { isOrganizationWithheld } from '../../../../services/authentication-policy/organization-access.service.js';
 import type { SessionsStore } from '../../../../models/session/sessions-store.model.js';
 import type { ActiveMemberships } from '../../../../ports/outbound/memberships/session/active-memberships.port.js';
@@ -31,6 +32,13 @@ import type { IntrospectTokenOutput } from './introspect-token.output.js';
  * of P2c). When that policy requires two-step verification for the role of the member, whose account
  * has none, the organization is withheld: `organizationId` and `role` are `null` and
  * `withheldOrganizationId` names it ("Withheld organization" of the internal contract).
+ *
+ * With `recordActivity`, which the gateway sets on member activity requests only ("Member
+ * activity" of the internal contract) and while `IDENTITY_MEMBER_ACTIVITY_ENABLED` is on, an
+ * answer with an organization, whose session is still acting through it once locked, records the
+ * five-minute window of activity of the membership, at most once per window, and appends
+ * `user.activity-recorded.v1` in the same transaction as the session's own activity: both commit
+ * together or not at all. The answer itself is the same with or without the marker.
  */
 export class IntrospectToken {
   // #region Properties
@@ -80,6 +88,13 @@ export class IntrospectToken {
 
   /** The live authority, configured independently of the projection used for selection. */
   private readonly authority: Pick<ActiveMemberships, 'find'> | null;
+
+  /**
+   * Whether the `recordActivity` marker records member activity (`IDENTITY_MEMBER_ACTIVITY_ENABLED`):
+   * off, a marked introspection answers the same and records nothing, so operations decide when
+   * the writes start, once this release is the rollback floor of the environment.
+   */
+  private readonly memberActivityEnabled: boolean;
   // #endregion
 
   // #region Constructor
@@ -94,6 +109,7 @@ export class IntrospectToken {
    * @param {ActiveMemberships} memberships - The copy of the memberships.
    * @param {Clock} clock - The time of the request.
    * @param {Pick<ActiveMemberships, 'find'> | null} authority - The live membership authority.
+   * @param {boolean} memberActivityEnabled - Whether the marker records member activity.
    * @constructor
    */
   public constructor(
@@ -102,12 +118,14 @@ export class IntrospectToken {
     memberships: ActiveMemberships,
     clock: Clock,
     authority: Pick<ActiveMemberships, 'find'> | null = null,
+    memberActivityEnabled: boolean = false,
   ) {
     this.unitOfWork = unitOfWork;
     this.tokens = tokens;
     this.memberships = memberships;
     this.clock = clock;
     this.authority = authority;
+    this.memberActivityEnabled = memberActivityEnabled;
   }
   // #endregion
 
@@ -141,7 +159,7 @@ export class IntrospectToken {
           session.organizationId === null
             ? null
             : await this.memberships.find(session.organizationId, session.userId);
-        return this.answer(store, session, now, membership);
+        return this.answer(store, session, now, membership, input.recordActivity === true);
       });
     }
 
@@ -182,16 +200,28 @@ export class IntrospectToken {
         current.userId === selected.userId &&
         current.organizationId === selected.organizationId &&
         current.snapshot.memberId === selected.snapshot.memberId;
-      return this.answer(store, current, now, sameSelection ? membership : null);
+      return this.answer(
+        store,
+        current,
+        now,
+        sameSelection ? membership : null,
+        input.recordActivity === true,
+      );
     });
   }
 
-  /** Records activity and applies the local authentication policy to the proven role. */
+  /**
+   * Records activity and applies the local authentication policy to the proven role. With the
+   * marker of a member activity request, an answer that gives the session an organization context
+   * also records the window of activity of its membership, with `user.activity-recorded.v1`, in
+   * this same transaction: a withheld organization or a session without one records nothing.
+   */
   private async answer(
     store: SessionsStore,
     session: Session,
     now: Date,
     membership: ActiveMembership | null,
+    memberActivityRequest: boolean,
   ): Promise<IntrospectTokenOutput> {
     const active = session.recordActivity(now);
     if (active !== session) {
@@ -207,17 +237,83 @@ export class IntrospectToken {
       acting !== null &&
       (await isOrganizationWithheld(store, acting.organizationId, active.userId, acting.role));
     const current = withheld ? null : acting;
+    const outcome =
+      this.memberActivityEnabled && memberActivityRequest && current !== null
+        ? await this.recordMemberActivity(
+            store,
+            active.id,
+            {
+              organizationId: current.organizationId,
+              memberId: current.memberId,
+              userId: active.userId,
+            },
+            now,
+          )
+        : 'unlocked';
+    if (outcome === 'session-ended') {
+      return { active: false };
+    }
+    // What the locked session shows wins over the read without a lock: a session that left the
+    // organization, or acts on one deleted for good, answers without its context.
+    const answered = outcome === 'organization-left' ? null : current;
     return {
       active: true,
       tokenType: 'session',
       sessionId: active.id,
       userId: active.userId,
-      organizationId: current?.organizationId ?? null,
-      role: current?.role ?? null,
+      organizationId: answered?.organizationId ?? null,
+      role: answered?.role ?? null,
       scopes: [...SESSION_SCOPES],
       expiresAt: active.snapshot.expiresAt,
       withheldOrganizationId: withheld ? acting.organizationId : null,
     };
+  }
+
+  /**
+   * Records the current five-minute window of a membership once, and appends its event only when
+   * the window is new: a window already recorded writes, locks and emits nothing.
+   *
+   * Before a write it locks the session, as the clearance of a scheduled deletion and the
+   * revocation and erasure of a deleted account do, and goes on only while the locked session is
+   * still active and acting through that very membership: the read of the introspection takes no
+   * lock (the session activity is written at most once a minute), and an account erasure deletes
+   * the sessions before the windows. A revoked or deleted session answers `session-ended`, one
+   * that left the membership `organization-left`, so the answer never keeps what the read without
+   * a lock saw.
+   *
+   * It then reads the tombstone of the organization under its shared advisory lock, which the
+   * record of the tombstone at the final deletion takes exclusively and holds with the deletion
+   * state: a window written before the tombstone commits is deleted by the erasure enqueued with
+   * it, and once the tombstone is there nothing is written and the session answers without the
+   * organization (`organization-left`). The session lock alone would not do: the erasure skips an
+   * expired session, so a request held across the expiry of its session would otherwise write
+   * after the erasure.
+   */
+  private async recordMemberActivity(
+    store: SessionsStore,
+    sessionId: string,
+    activity: MemberActivity,
+    now: Date,
+  ): Promise<'unlocked' | 'checked' | 'session-ended' | 'organization-left'> {
+    if (await store.memberActivity.hasCurrentWindow(activity)) {
+      return 'unlocked';
+    }
+    const locked = await store.sessions.findForUpdate(sessionId);
+    if (!locked?.isActiveAt(now)) {
+      return 'session-ended';
+    }
+    if (
+      locked.organizationId !== activity.organizationId ||
+      !locked.isActingThrough(activity.memberId) ||
+      (await this.memberships.isOrganizationDeleted(activity.organizationId))
+    ) {
+      return 'organization-left';
+    }
+    const window = await store.memberActivity.recordWindow(activity);
+    if (window !== null) {
+      await store.events.memberActivityRecorded(activity, window);
+    }
+    return 'checked';
   }
   // #endregion
 }

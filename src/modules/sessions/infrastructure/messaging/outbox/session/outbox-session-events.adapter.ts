@@ -1,11 +1,14 @@
 import {
   eventSchemas,
   SESSION_ORGANIZATION_CHANGED_V1,
+  USER_ACTIVITY_RECORDED_V1,
 } from '@cadenway/contracts/events/identity-service';
 import type { TransactionScope } from '@cadenway/nest-common/database';
 import type { OutboxWriter } from '@cadenway/nest-messaging/outbox';
 
 import type { DeviceDescription } from '../../../../application/models/session/device-description.model.js';
+import type { MemberActivity } from '../../../../application/models/session/member-activity.model.js';
+import type { RecordedActivityWindow } from '../../../../application/models/session/recorded-activity-window.model.js';
 import type { SessionEvents } from '../../../../application/ports/outbound/messaging/session/session-events.port.js';
 import type { Session } from '../../../../domain/aggregates/session/session.aggregate.js';
 
@@ -140,6 +143,36 @@ export class OutboxSessionEvents implements SessionEvents {
       recipient: { email: notice.email, name: notice.name },
       language: notice.language,
       timeZone: notice.timeZone,
+    });
+    this.onAppend();
+  }
+
+  /**
+   * Method memberActivityRecorded
+   *
+   * @description
+   * Appends `user.activity-recorded.v1` in the organization of the membership, credited to the
+   * account of the session, with the version of the activity record of the membership and the
+   * start of the window as `hh:m0:00Z` or `hh:m5:00Z`. It carries no session, device, address or
+   * route. The system transaction of the introspection may append it: the outbox policy lets a
+   * system transaction write a row of any organization.
+   *
+   * @param {MemberActivity} activity - The membership, its organization and its account.
+   * @param {RecordedActivityWindow} window - The window and the version of the record.
+   * @returns {Promise<void>} Resolves once appended.
+   */
+  public async memberActivityRecorded(
+    activity: MemberActivity,
+    window: RecordedActivityWindow,
+  ): Promise<void> {
+    await this.outbox.append(this.transaction, eventSchemas, USER_ACTIVITY_RECORDED_V1, {
+      organizationId: activity.organizationId,
+      actor: { type: 'user', id: activity.userId },
+      version: window.version,
+      userId: activity.userId,
+      memberId: activity.memberId,
+      // A window starts on a whole second: the instant is written without its milliseconds.
+      lastActiveAt: `${window.lastActiveAt.toISOString().slice(0, 19)}Z`,
     });
     this.onAppend();
   }

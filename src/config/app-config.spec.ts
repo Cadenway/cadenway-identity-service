@@ -30,6 +30,7 @@ describe('appConfigSchema', () => {
       LOG_PRETTY: false,
       AUTHENTICATION_COUNTER_RETENTION_ENABLED: false,
       IDENTITY_ORGANIZATION_DELETION_ENABLED: false,
+      IDENTITY_MEMBER_ACTIVITY_ENABLED: false,
       DATABASE_URL: 'postgres://identity_app:identity_app@localhost:5432/identity',
       DATABASE_TRANSACTION_MAX_ATTEMPTS: 3,
       NATS_URL: 'nats://localhost:4222',
@@ -70,6 +71,30 @@ describe('appConfigSchema', () => {
     expect(() =>
       loadConfig(appConfigSchema, { ...complete, IDENTITY_ORGANIZATION_DELETION_ENABLED: 'yes' }),
     ).toThrow(/IDENTITY_ORGANIZATION_DELETION_ENABLED/u);
+  });
+
+  it('requires an explicit opt-in for the recording of member activity, with the deletion consumer', () => {
+    expect(
+      loadConfig(appConfigSchema, {
+        ...complete,
+        ORGANIZATION_SERVICE_URL: 'http://organization-service:3011',
+        IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK: JSON.stringify({
+          kty: 'OKP',
+          crv: 'Ed25519',
+          kid: 'identity-fixture',
+          x: 'A'.repeat(43),
+          d: 'B'.repeat(43),
+        }),
+        IDENTITY_ORGANIZATION_DELETION_ENABLED: 'true',
+        IDENTITY_MEMBER_ACTIVITY_ENABLED: 'true',
+      }).IDENTITY_MEMBER_ACTIVITY_ENABLED,
+    ).toBe(true);
+    expect(() =>
+      loadConfig(appConfigSchema, { ...complete, IDENTITY_MEMBER_ACTIVITY_ENABLED: 'true' }),
+    ).toThrow(/IDENTITY_ORGANIZATION_DELETION_ENABLED/u);
+    expect(() =>
+      loadConfig(appConfigSchema, { ...complete, IDENTITY_MEMBER_ACTIVITY_ENABLED: '1' }),
+    ).toThrow(/IDENTITY_MEMBER_ACTIVITY_ENABLED/u);
   });
 
   it('accepts one transaction attempt to disable retries', () => {

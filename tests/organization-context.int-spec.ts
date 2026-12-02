@@ -5,7 +5,10 @@ import { fileURLToPath } from 'node:url';
 import {
   SESSION_ORGANIZATION_CHANGED_V1,
   sessionOrganizationChangedV1Schema,
+  USER_ACTIVITY_RECORDED_V1,
+  userActivityRecordedV1Schema,
 } from '@cadenway/contracts/events/identity-service';
+import type { UserActivityRecordedV1 } from '@cadenway/contracts/events/identity-service';
 import type { SearchMembership } from '@cadenway/contracts/types/internal/organization-service';
 import {
   createApplication,
@@ -396,13 +399,21 @@ describe('identity-service organization context', () => {
    * Introspects a session token.
    *
    * @param token - The token.
+   * @param recordActivity - The marker of a member activity request, left out when absent.
    * @returns The body of the introspection.
    */
-  async function introspect(token: string): Promise<Record<string, unknown>> {
-    return (await call('post', '/internal/v1/tokens/introspect', system, { token })).body as Record<
-      string,
-      unknown
-    >;
+  async function introspect(
+    token: string,
+    recordActivity?: boolean,
+  ): Promise<Record<string, unknown>> {
+    return (
+      await call(
+        'post',
+        '/internal/v1/tokens/introspect',
+        system,
+        recordActivity === undefined ? { token } : { token, recordActivity },
+      )
+    ).body as Record<string, unknown>;
   }
 
   /**
@@ -514,6 +525,8 @@ describe('identity-service organization context', () => {
       JSON.stringify({ 'api-gateway': [apiGateway.publicJwk] }),
     );
     vi.stubEnv('PASSWORD_PEPPER', 'integration-test-password-pepper-organization-00');
+    vi.stubEnv('IDENTITY_ORGANIZATION_DELETION_ENABLED', 'true');
+    vi.stubEnv('IDENTITY_MEMBER_ACTIVITY_ENABLED', 'true');
     vi.stubEnv('WEBAUTHN_RP_ID', 'app.cadenway.localhost');
     vi.stubEnv('WEBAUTHN_ORIGINS', 'http://app.cadenway.localhost');
 
@@ -526,6 +539,9 @@ describe('identity-service organization context', () => {
         );
         return membership ?? null;
       },
+      undefined,
+      // Member activity requires the deletion consumers, whose recovery reads this export.
+      () => ({ items: [], nextCursor: null }),
     );
     vi.stubEnv('ORGANIZATION_SERVICE_URL', membershipAuthority.origin);
     vi.stubEnv('IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK', membershipAuthority.privateJwk);
@@ -959,6 +975,311 @@ describe('identity-service organization context', () => {
       expect(
         await systemQuery<{ count: number }>('select count(*)::int as count from outbox_events'),
       ).toEqual(outboxBefore);
+    });
+  });
+
+  describe('member activity', () => {
+    /**
+     * Reads the activity window recorded for a membership.
+     *
+     * @param memberId - The membership.
+     * @returns Its rows: one at most.
+     */
+    async function activityWindow(
+      memberId: string,
+    ): Promise<{ last_active_at: Date; version: number; user_id: string }[]> {
+      return systemQuery(
+        `select last_active_at, version, user_id from member_activity_windows where member_id = $1`,
+        [memberId],
+      );
+    }
+
+    /**
+     * Reads the `user.activity-recorded.v1` of a membership in the outbox, validated with the
+     * generated validator of the contract, oldest version first.
+     *
+     * @param memberId - The membership.
+     * @returns The events.
+     */
+    async function activityEvents(memberId: string): Promise<UserActivityRecordedV1[]> {
+      const rows = await systemQuery<{ readonly payload: unknown }>(
+        `select payload from outbox_events
+          where event_name = $1 and payload->>'memberId' = $2
+          order by (payload->>'version')::int`,
+        [USER_ACTIVITY_RECORDED_V1, memberId],
+      );
+      return rows.map(({ payload }) => userActivityRecordedV1Schema.parse(payload));
+    }
+
+    /**
+     * Opens a session of a member and moves it to an organization.
+     *
+     * @param userId - The account.
+     * @param organizationId - The organization.
+     * @returns The session.
+     */
+    async function memberSession(
+      userId: string,
+      organizationId: string,
+    ): Promise<{ id: string; token: string }> {
+      const session = await openSession(userId);
+      expect((await choose(userId, session.id, organizationId)).status).toBe(200);
+      return session;
+    }
+
+    it('records a marked request once per five-minute window, with its event in the outbox', async () => {
+      const session = await memberSession(people.ines, atelierNord);
+
+      expect(await introspect(session.token, true)).toMatchObject({
+        active: true,
+        organizationId: atelierNord,
+        role: 'member',
+      });
+      await introspect(session.token, true);
+      await introspect(session.token);
+
+      const [window] = await activityWindow(members.inesAtelierNord);
+      const events = await activityEvents(members.inesAtelierNord);
+      const first = events[0];
+      const newest = events.at(-1);
+      if (window === undefined || first === undefined || newest === undefined) {
+        throw new Error('The activity of Inès Robert was not recorded.');
+      }
+      // The two marked requests fall in one window, or in two when a five-minute boundary passes
+      // between them: each window is recorded once, and the row holds the newest one.
+      expect(events.length).toBeLessThanOrEqual(2);
+      expect(new Set(events.map((event) => event.lastActiveAt)).size).toBe(events.length);
+      expect(events.map((event) => event.version)).toEqual(
+        events.map((_event, index) => index + 1),
+      );
+      expect(window).toMatchObject({ version: newest.version, user_id: people.ines });
+      expect(newest.lastActiveAt).toBe(window.last_active_at.toISOString().replace('.000Z', 'Z'));
+      expect(first).toEqual({
+        id: expect.any(String) as unknown,
+        occurredAt: expect.any(String) as unknown,
+        organizationId: atelierNord,
+        actor: { type: 'user', id: people.ines },
+        version: 1,
+        userId: people.ines,
+        memberId: members.inesAtelierNord,
+        lastActiveAt: expect.stringMatching(/T\d{2}:\d[05]:00Z$/u) as unknown,
+      });
+      for (const event of events) {
+        const recordedAfter = Date.parse(event.occurredAt) - Date.parse(event.lastActiveAt);
+        expect(recordedAfter).toBeGreaterThanOrEqual(0);
+        expect(recordedAfter).toBeLessThan(5 * 60_000);
+      }
+      await vi.waitFor(
+        async () => {
+          expect(
+            await systemQuery('select status from outbox_events where id = $1', [first.id]),
+          ).toEqual([{ status: 'sent' }]);
+        },
+        { timeout: 20_000, interval: 250 },
+      );
+    });
+
+    it('records a later window with the next version of the membership', async () => {
+      const session = await memberSession(people.ines, atelierNord);
+      await systemQuery(
+        `update member_activity_windows
+            set last_active_at = last_active_at - interval '5 minutes'
+          where member_id = $1`,
+        [members.inesAtelierNord],
+      );
+
+      await introspect(session.token, true);
+
+      const [window] = await activityWindow(members.inesAtelierNord);
+      const events = await activityEvents(members.inesAtelierNord);
+      expect(window?.version).toBe(events.length);
+      expect(events.at(-1)).toMatchObject({
+        version: events.length,
+        lastActiveAt: window?.last_active_at.toISOString().replace('.000Z', 'Z'),
+      });
+      expect(events.map((event) => event.version)).toEqual(
+        events.map((_event, index) => index + 1),
+      );
+    });
+
+    it('records concurrent marked requests of one window once', async () => {
+      const session = await memberSession(people.hugo, atelierNord);
+
+      await Promise.all(Array.from({ length: 5 }, () => introspect(session.token, true)));
+
+      const events = await activityEvents(members.hugoAtelierNord);
+      const windows = new Set(events.map((event) => event.lastActiveAt));
+      expect(events.length).toBeGreaterThanOrEqual(1);
+      expect(windows.size).toBe(events.length);
+      expect(await activityWindow(members.hugoAtelierNord)).toEqual([
+        expect.objectContaining({ version: events.length, user_id: people.hugo }),
+      ]);
+    });
+
+    it('records nothing without the marker, without an organization or for a personal API token', async () => {
+      // Camille Martin starts in Studio Sud, her last choice, as a guest of a new membership.
+      const unmarked = await openSession(people.camille);
+      expect(await introspect(unmarked.token)).toMatchObject({ organizationId: studioSud });
+      expect(await introspect(unmarked.token, false)).toMatchObject({ organizationId: studioSud });
+      // Marc was removed from Atelier Nord: his session has no organization.
+      const withoutOrganization = await openSession(people.marc);
+      expect(await introspect(withoutOrganization.token, true)).toMatchObject({
+        active: true,
+        organizationId: null,
+      });
+      const token = await createToken(people.camille, atelierNord);
+      const secret = (token.body as { secret: string }).secret;
+      const introspection = await call('post', '/internal/v1/api-tokens/introspect', system, {
+        token: secret,
+        recordActivity: true,
+      });
+      expect(introspection.status).toBe(200);
+      expect(introspection.body).toMatchObject({ active: true, organizationId: atelierNord });
+
+      expect(await activityWindow(members.camilleStudioSudAgain)).toEqual([]);
+      expect(await activityWindow(members.camilleAtelierNord)).toEqual([]);
+      expect(
+        await systemQuery('select member_id from member_activity_windows where user_id = $1', [
+          people.marc,
+        ]),
+      ).toEqual([]);
+      expect(await activityEvents(members.camilleAtelierNord)).toEqual([]);
+    });
+
+    it('records neither the window, its event nor the session activity when the transaction fails, then records it', async () => {
+      const session = await memberSession(people.camille, atelierNord);
+      await systemQuery(
+        `update sessions set last_active_at = last_active_at - interval '2 minutes' where id = $1`,
+        [session.id],
+      );
+      const [before] = await systemQuery<{ last_active_at: Date }>(
+        'select last_active_at from sessions where id = $1',
+        [session.id],
+      );
+      await migrator.query(`create function fail_activity_event() returns trigger
+        language plpgsql as $$ begin raise exception 'the outbox refuses the event'; end $$`);
+      await migrator.query(`create trigger fail_activity_event before insert on outbox_events
+        for each row when (new.event_name = 'user.activity-recorded.v1')
+        execute function fail_activity_event()`);
+      try {
+        const refused = await call('post', '/internal/v1/tokens/introspect', system, {
+          token: session.token,
+          recordActivity: true,
+        });
+        expect(refused.status).toBe(500);
+      } finally {
+        await migrator.query('drop trigger fail_activity_event on outbox_events');
+        await migrator.query('drop function fail_activity_event()');
+      }
+
+      expect(await activityWindow(members.camilleAtelierNord)).toEqual([]);
+      expect(await activityEvents(members.camilleAtelierNord)).toEqual([]);
+      expect(
+        await systemQuery('select last_active_at from sessions where id = $1', [session.id]),
+      ).toEqual([before]);
+
+      expect(await introspect(session.token, true)).toMatchObject({ organizationId: atelierNord });
+      expect(await activityWindow(members.camilleAtelierNord)).toEqual([
+        expect.objectContaining({ version: 1, user_id: people.camille }),
+      ]);
+      expect(await activityEvents(members.camilleAtelierNord)).toEqual([
+        expect.objectContaining({ version: 1, memberId: members.camilleAtelierNord }),
+      ]);
+    });
+
+    /**
+     * Races a marked introspection against an erasure: a transaction of the migrator locks the
+     * session row, as the clearance of an organization and the deletion of an account lock it,
+     * the marked introspection starts and must wait for that lock before it records anything, and
+     * `erase` then applies, in the same transaction, the statements of the erasure, which commits.
+     * The session was opened just before, so the introspection is inside the one-minute throttle
+     * of the session activity and writes nothing else to the session that would wait.
+     *
+     * @param sessionId - The session of the marked request.
+     * @param token - Its token.
+     * @param erase - The statements of the erasure, run while the introspection waits.
+     * @returns The answer of the introspection.
+     */
+    async function raceErasure(
+      sessionId: string,
+      token: string,
+      erase: (client: pg.PoolClient) => Promise<void>,
+    ): Promise<Response> {
+      const holder = await migrator.connect();
+      let pending: Promise<Response> | undefined;
+      try {
+        await holder.query('begin');
+        await holder.query(`select set_config('app.system_access', 'on', true)`);
+        await holder.query('select id from sessions where id = $1 for update', [sessionId]);
+        pending = call('post', '/internal/v1/tokens/introspect', system, {
+          token,
+          recordActivity: true,
+        });
+        await vi.waitFor(
+          async () => {
+            const [locks] = await systemQuery<{ waiting: number }>(
+              'select count(*)::int as waiting from pg_locks where not granted',
+            );
+            expect(locks?.waiting).toBeGreaterThan(0);
+          },
+          { timeout: 10_000, interval: 50 },
+        );
+        await erase(holder);
+        await holder.query('commit');
+      } catch (error) {
+        await holder.query('rollback');
+        throw error;
+      } finally {
+        holder.release();
+      }
+      return pending;
+    }
+
+    it('records nothing for a marked request that waited on the erasure of the organization', async () => {
+      const session = await memberSession(people.lea, studioSud);
+
+      const answer = await raceErasure(session.id, session.token, async (client) => {
+        // ClearOrganizationSessions makes the session leave the organization, then
+        // EraseOrganizationSessionData deletes the windows of the organization.
+        await client.query(
+          `update sessions set organization_id = null, member_id = null, version = version + 1
+            where id = $1`,
+          [session.id],
+        );
+        await client.query('delete from member_activity_windows where organization_id = $1', [
+          studioSud,
+        ]);
+      });
+
+      // The locked session no longer acts on the organization: the answer carries none.
+      expect(answer.status).toBe(200);
+      expect(answer.body).toMatchObject({ active: true, organizationId: null, role: null });
+      expect(answer.body).not.toHaveProperty('withheldOrganization');
+      expect(await activityWindow(members.leaStudioSud)).toEqual([]);
+      expect(await activityEvents(members.leaStudioSud)).toEqual([]);
+    });
+
+    it('records nothing for a marked request that waited on the deletion of the account', async () => {
+      const session = await memberSession(people.hugo, atelierNord);
+      await systemQuery(
+        `update member_activity_windows
+            set last_active_at = last_active_at - interval '5 minutes'
+          where member_id = $1`,
+        [members.hugoAtelierNord],
+      );
+      const before = await activityEvents(members.hugoAtelierNord);
+
+      const answer = await raceErasure(session.id, session.token, async (client) => {
+        // EraseUserSessions deletes the sessions of the account, then its windows.
+        await client.query('delete from sessions where user_id = $1', [people.hugo]);
+        await client.query('delete from member_activity_windows where user_id = $1', [people.hugo]);
+      });
+
+      // The locked read finds the session deleted: the answer is inactive.
+      expect(answer.status).toBe(200);
+      expect(answer.body).toEqual({ active: false });
+      expect(await activityWindow(members.hugoAtelierNord)).toEqual([]);
+      expect(await activityEvents(members.hugoAtelierNord)).toEqual(before);
     });
   });
 

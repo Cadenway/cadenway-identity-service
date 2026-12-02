@@ -7,7 +7,12 @@ import type {
   DeletedOrganizationPage,
   SearchMembership,
 } from '@cadenway/contracts/types/internal/organization-service';
-import { createApplication, InternalTokenSigner, loadConfig } from '@cadenway/nest-common';
+import {
+  createApplication,
+  InternalTokenSigner,
+  loadConfig,
+  runWithOrganizationContext,
+} from '@cadenway/nest-common';
 import type {
   Ed25519PrivateJwk,
   Ed25519PublicJwk,
@@ -15,12 +20,14 @@ import type {
 } from '@cadenway/nest-common';
 import { SystemTransactionRunner } from '@cadenway/nest-common/database';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import pg from 'pg';
 import request from 'supertest';
 import type { Response } from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { AppModule } from '../src/app.module.js';
 import { appConfigSchema } from '../src/config/app-config.js';
+import { ApplyOrganizationDeleted } from '../src/modules/organization-deletions/application/use-cases/commands/organization-deletion/apply-organization-deleted/apply-organization-deleted.use-case.js';
 import { RecoverDeletedOrganizations } from '../src/modules/organization-deletions/application/use-cases/commands/organization-deletion/recover-deleted-organizations/recover-deleted-organizations.use-case.js';
 import { FindOwnedOrganizations } from '../src/modules/memberships/public/membership/find-owned-organizations.js';
 import { OpenSession } from '../src/modules/sessions/public/session/open-session.js';
@@ -46,6 +53,7 @@ const organizations = {
   atelierNord: '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b2f',
   studioSud: '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b40',
   studioPivot: '019a5f40-2b6d-7e1a-8c3f-5d7e9a1b3c50',
+  studioOuest: '019a5f40-2b6d-7e1a-8c3f-5d7e9a1b3c51',
 } as const;
 
 /** The accounts of the specs, people of the mockup. */
@@ -62,6 +70,7 @@ const members = {
   camilleStudioSud: '019a6b10-0000-7000-8000-0000000000a3',
   leaStudioPivot: '019a6b10-0000-7000-8000-0000000000a4',
   lateAtelierNord: '019a6b10-0000-7000-8000-0000000000a5',
+  leaStudioOuest: '019a6b10-0000-7000-8000-0000000000a6',
 } as const;
 
 /** The browser of the contract's examples. */
@@ -405,6 +414,7 @@ describe('identity-service deletion of an organization', () => {
     vi.stubEnv('WEBAUTHN_RP_ID', 'app.cadenway.localhost');
     vi.stubEnv('WEBAUTHN_ORIGINS', 'http://app.cadenway.localhost');
     vi.stubEnv('IDENTITY_ORGANIZATION_DELETION_ENABLED', 'true');
+    vi.stubEnv('IDENTITY_MEMBER_ACTIVITY_ENABLED', 'true');
 
     authority = await startOrganizationMembershipAuthority(
       async (organizationId, userId) => {
@@ -739,5 +749,104 @@ describe('identity-service deletion of an organization', () => {
       });
     });
     expect(await count('memberships', organizations.studioSud)).toBe(0);
+  });
+  it('erases the window of a marked request held across the expiry of its session by the final deletion', async () => {
+    joined(organizations.studioOuest, members.leaStudioOuest, people.lea, 'owner');
+    await until(async () => {
+      expect(await count('memberships', organizations.studioOuest)).toBe(1);
+    });
+    const session = await openIn(people.lea, organizations.studioOuest);
+    // The session ends two seconds from now, while its marked request is still in flight: the
+    // erasure, which skips an expired session, cannot rely on the lock of the session.
+    await systemQuery(
+      `update sessions set expires_at = now() + interval '2 seconds' where id = $1`,
+      [session.id],
+    );
+    const pause = "hashtextextended('test:pause-member-activity-event', 0)";
+    const holder = new pg.Client({ connectionString: process.env.MIGRATION_DATABASE_URL });
+    await holder.connect();
+    try {
+      // The writer stops in the insert of its event, its window written, with the lock of its
+      // session and the shared lock of the organization; the lock timeout of the application role
+      // is lifted for that wait only.
+      await holder.query(`create function pause_member_activity_event() returns trigger
+        language plpgsql as $$ begin
+          perform set_config('lock_timeout', '30s', true);
+          perform pg_advisory_xact_lock(${pause});
+          return new;
+        end $$`);
+      await holder.query(`create trigger pause_member_activity_event before insert on outbox_events
+        for each row when (new.event_name = 'user.activity-recorded.v1')
+        execute function pause_member_activity_event()`);
+      await holder.query(`select pg_advisory_lock(${pause})`);
+      const marked = call('post', '/internal/v1/tokens/introspect', system, {
+        token: session.token,
+        recordActivity: true,
+      });
+      const waitingAdvisoryLocks = async (): Promise<number> => {
+        const [row] = await systemQuery<{ waiting: number }>(
+          `select count(*)::int as waiting from pg_locks where locktype = 'advisory' and not granted`,
+        );
+        return row?.waiting ?? 0;
+      };
+      await vi.waitFor(
+        async () => {
+          expect(await waitingAdvisoryLocks()).toBeGreaterThanOrEqual(1);
+        },
+        { timeout: 5_000, interval: 50 },
+      );
+      await vi.waitFor(
+        async () => {
+          const [row] = await systemQuery<{ expired: boolean }>(
+            'select expires_at <= now() as expired from sessions where id = $1',
+            [session.id],
+          );
+          expect(row?.expired).toBe(true);
+        },
+        { timeout: 5_000, interval: 50 },
+      );
+
+      // The final deletion, as its consumer applies `organization.deleted.v1` in the context of
+      // the organization, waits for the writer before its tombstone and its state commit.
+      const deletion = runWithOrganizationContext(
+        {
+          organizationId: organizations.studioOuest,
+          actor: { type: 'system', id: 'identity-service' },
+          role: null,
+          scopes: [],
+        },
+        () =>
+          app.get(ApplyOrganizationDeleted, { strict: false }).execute({
+            organizationId: organizations.studioOuest,
+            deletionSequence: 1,
+            deletedAt: new Date(),
+          }),
+      );
+      deletion.catch(() => undefined);
+      await vi.waitFor(
+        async () => {
+          expect(await waitingAdvisoryLocks()).toBeGreaterThanOrEqual(2);
+        },
+        { timeout: 3_000, interval: 50 },
+      );
+      expect((await deletionState(organizations.studioOuest))?.deleted ?? false).toBe(false);
+      await holder.query(`select pg_advisory_unlock(${pause})`);
+      await deletion;
+      expect((await marked).status).toBe(200);
+    } finally {
+      // Let a writer still paused finish first: dropping the trigger waits for its insert.
+      await holder.query('select pg_advisory_unlock_all()');
+      await holder.query('drop trigger if exists pause_member_activity_event on outbox_events');
+      await holder.query('drop function if exists pause_member_activity_event()');
+      await holder.end();
+    }
+
+    await until(async () => {
+      expect(await deletionState(organizations.studioOuest)).toMatchObject({
+        status: 'deleted',
+        erased: true,
+      });
+    });
+    expect(await count('member_activity_windows', organizations.studioOuest)).toBe(0);
   });
 });

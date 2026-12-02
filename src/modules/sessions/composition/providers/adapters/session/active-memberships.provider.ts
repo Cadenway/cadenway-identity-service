@@ -1,5 +1,6 @@
 import type { FactoryProvider } from '@nestjs/common';
 
+import { CheckOrganizationDeleted } from '../../../../../memberships/public/membership/check-organization-deleted.js';
 import { FindActiveMembership } from '../../../../../memberships/public/membership/find-active-membership.js';
 import type { FindActiveMembershipOutput } from '../../../../../memberships/public/membership/find-active-membership.js';
 import { FindUserMemberships } from '../../../../../memberships/public/membership/find-user-memberships.js';
@@ -21,11 +22,14 @@ import { ACTIVE_MEMBERSHIPS } from '../../../tokens/session/active-memberships.t
  */
 export const activeMembershipsProvider: FactoryProvider<ActiveMemberships> = {
   provide: ACTIVE_MEMBERSHIPS,
-  inject: [FindActiveMembership, FindUserMemberships],
+  inject: [FindActiveMembership, FindUserMemberships, CheckOrganizationDeleted],
   useFactory: (
     findActiveMembership: FindActiveMembership,
     findUserMemberships: FindUserMemberships,
+    checkOrganizationDeleted: CheckOrganizationDeleted,
   ): ActiveMemberships => ({
+    isOrganizationDeleted: (organizationId: string): Promise<boolean> =>
+      checkOrganizationDeleted.execute({ organizationId }),
     find: async (organizationId: string, userId: string): Promise<ActiveMembership | null> => {
       const membership: FindActiveMembershipOutput | null = await findActiveMembership.execute({
         organizationId,

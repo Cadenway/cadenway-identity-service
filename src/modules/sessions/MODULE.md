@@ -33,12 +33,16 @@ The sign-in sessions of the browsers:
   SSO): who must have two-step verification (`nobody`, `admins`, `everyone`) and after how long
   without activity a session acting on it ends (1 hour, 12 hours, 7 days or 30 days); both
   introspections withhold the organization from a member the policy requires two-step
-  verification of, who has none.
+  verification of, who has none;
+- the last activity of each membership (the column "Activité" of Organisation › Membres): the
+  latest five-minute UTC window in which a member activity request, marked by the gateway with
+  `recordActivity`, reached the introspection, told to organization-service by
+  `user.activity-recorded.v1`.
 
 It does not own accounts, passwords, codes or the factors of two-step verification (the accounts
 module), nor the cookies, which the API gateway sets from the tokens, nor the memberships, which it
-reads through the `FindActiveMembership` and `FindUserMemberships` providers of the memberships
-module behind its own `ActiveMemberships` port, and through `FindOrganizationMember` and
+reads through the `FindActiveMembership`, `FindUserMemberships` and `CheckOrganizationDeleted`
+providers of the memberships module behind its own `ActiveMemberships` port, and through `FindOrganizationMember` and
 `ListOrganizationMembers` behind its `OrganizationMembers` port. The realtime ticket access
 port uses `LockActiveMembership` to hold the active membership in the ticket transaction.
 
@@ -90,7 +94,8 @@ makes at most a batch of the sessions open at that instant and acting on the org
 would give it the longer inactivity of a session without organization), each with
 `session.organization-changed.v1`, in one system transaction of its own, and
 `EraseOrganizationSessionData`, which deletes a batch of the last choices that name an organization
-deleted for good, its realtime tickets, the clearances of its sessions and, once no unended session
+deleted for good, its realtime tickets, the clearances of its sessions, the activity windows of its
+memberships and, once no unended session
 names the organization, its authentication policy, in the tenant transaction of the organization
 context of its caller; and `EndOrganizationSessions`, which settles a batch of the sessions
 neither revoked nor expired that still name an organization deleted for good, in a system
@@ -103,15 +108,16 @@ the three.
 
 ## Owned tables
 
-| Table                         | Key                         | Organization scoping                                        |
-| ----------------------------- | --------------------------- | ----------------------------------------------------------- |
-| `sessions`                    | `id`, unique `token_hash`   | `organization_id`, the current one or `null`; policy forced |
-| `organization_choices`        | `user_id`                   | `organization_id`, the last one chosen; policy forced       |
-| `trusted_devices`             | `id`, unique `token_hash`   | none: a device of an account                                |
-| `two_step_enrollments`        | `user_id`                   | none: a fact of an account                                  |
-| `authentication_policies`     | `organization_id`           | `organization_id`, tenant table; policy forced              |
-| `realtime_tickets`            | `token_hash`                | `organization_id`, bound to the session; policy forced      |
-| `session_deletion_clearances` | `(deletion_id, session_id)` | `organization_id`, of the deletion; policy forced           |
+| Table                         | Key                            | Organization scoping                                        |
+| ----------------------------- | ------------------------------ | ----------------------------------------------------------- |
+| `sessions`                    | `id`, unique `token_hash`      | `organization_id`, the current one or `null`; policy forced |
+| `organization_choices`        | `user_id`                      | `organization_id`, the last one chosen; policy forced       |
+| `trusted_devices`             | `id`, unique `token_hash`      | none: a device of an account                                |
+| `two_step_enrollments`        | `user_id`                      | none: a fact of an account                                  |
+| `authentication_policies`     | `organization_id`              | `organization_id`, tenant table; policy forced              |
+| `realtime_tickets`            | `token_hash`                   | `organization_id`, bound to the session; policy forced      |
+| `session_deletion_clearances` | `(deletion_id, session_id)`    | `organization_id`, of the deletion; policy forced           |
+| `member_activity_windows`     | `(organization_id, member_id)` | `organization_id`, of the membership; policy forced         |
 
 `sessions` was created by `migrations/0001_accounts_and_sessions.sql`; its `organization_id` and
 `member_id` (the membership it acts through, both `null` together) and `organization_choices` by
@@ -160,21 +166,28 @@ sessions acting on an organization whose deletion was scheduled, and the index o
 declared in the schemas but built with `CREATE INDEX CONCURRENTLY` by `src/migrate.ts` after the
 migrations, so no write of these live tables waits for the build.
 
+`migrations/0015_member_activity_windows.sql` creates `member_activity_windows`, one row per
+membership: the start of its last recorded window (`last_active_at`), the version of its activity
+record and its account, without a foreign key (`member_id` names a membership of
+organization-service). Its forced policy is written by hand. It holds the latest window only, never
+a history; the erasure of a deleted organization deletes through the key, the erasure of a deleted
+account through the index on `user_id`. A row of a removed membership stays until one of them.
+
 ## API
 
 From `openapi/internal/identity-service.yaml` of the installed `@cadenway/contracts`; issuer
 `api-gateway` only, no organization (one the internal token carries is ignored).
 
-| Route                                                         | Actor    | Success                              | Refusals                                                           |
-| ------------------------------------------------------------- | -------- | ------------------------------------ | ------------------------------------------------------------------ |
-| `POST /internal/v1/tokens/introspect`                         | `system` | 200, `active` true or false          | 400, 503 if the configured membership authority is unavailable     |
-| `DELETE /internal/v1/sessions/{sessionId}`                    | `user`   | 204                                  | 400, 404 `session.not-found`                                       |
-| `PUT /internal/v1/sessions/{sessionId}/organization`          | `user`   | 200, organization and role           | 400, 404 `session.not-found`, 404 `organization.not-found`         |
-| `POST /internal/v1/sessions/{sessionId}/revoke-others`        | `user`   | 200, `revokedCount`                  | 400, 404 `session.not-found`                                       |
-| `GET /internal/v1/sessions/{sessionId}/recent-authentication` | `user`   | 200, the window, `private, no-store` | 400, 403 `auth.reauthentication-required`, 404 `session.not-found` |
-| `GET /internal/v1/users/{userId}/sessions`                    | `user`   | 200, one page                        | 400, 404 `user.not-found`, 404 `session.not-found`                 |
-| `GET /internal/v1/organization/authentication-policy`         | `user`   | 200, policy and `ETag`               | 403 `organization.role-forbidden`, 404 `organization.not-found`    |
-| `PATCH /internal/v1/organization/authentication-policy`       | `user`   | 200, policy and `ETag`               | 400, 403, 404, 409 `auth.two-step-not-enabled`, 412                |
+| Route                                                         | Actor    | Success                                                               | Refusals                                                           |
+| ------------------------------------------------------------- | -------- | --------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `POST /internal/v1/tokens/introspect`                         | `system` | 200, `active` true or false; `recordActivity` records member activity | 400, 503 if the configured membership authority is unavailable     |
+| `DELETE /internal/v1/sessions/{sessionId}`                    | `user`   | 204                                                                   | 400, 404 `session.not-found`                                       |
+| `PUT /internal/v1/sessions/{sessionId}/organization`          | `user`   | 200, organization and role                                            | 400, 404 `session.not-found`, 404 `organization.not-found`         |
+| `POST /internal/v1/sessions/{sessionId}/revoke-others`        | `user`   | 200, `revokedCount`                                                   | 400, 404 `session.not-found`                                       |
+| `GET /internal/v1/sessions/{sessionId}/recent-authentication` | `user`   | 200, the window, `private, no-store`                                  | 400, 403 `auth.reauthentication-required`, 404 `session.not-found` |
+| `GET /internal/v1/users/{userId}/sessions`                    | `user`   | 200, one page                                                         | 400, 404 `user.not-found`, 404 `session.not-found`                 |
+| `GET /internal/v1/organization/authentication-policy`         | `user`   | 200, policy and `ETag`                                                | 403 `organization.role-forbidden`, 404 `organization.not-found`    |
+| `PATCH /internal/v1/organization/authentication-policy`       | `user`   | 200, policy and `ETag`                                                | 400, 403, 404, 409 `auth.two-step-not-enabled`, 412                |
 
 `POST /internal/v1/sessions/{sessionId}/reauthentication` is served by the accounts module, which
 owns the password, the authenticator app and their lockouts, and records the recent authentication
@@ -213,6 +226,7 @@ points depend on the published P4 Identity contract.
 | `session.revoked.v1`              | An active session is revoked: sign-out, revocation, others, reset, deletion                                                                | The user of the session |
 | `session.organization-changed.v1` | A selection changes the organization or membership, including the first one; a session leaves an organization whose deletion was scheduled | The user of the session |
 | `session.opened-on-new-device.v1` | A sign-in opens a session on a device unused by the account for 90 days                                                                    | The user                |
+| `user.activity-recorded.v1`       | A marked introspection of a session acting through a membership falls in a five-minute window that membership has not recorded yet         | The user of the session |
 
 `session.revoked.v1` is appended to the outbox in the transaction of the revocation, with the version of the
 session after the revocation (one more than its last choice of an organization) and
@@ -234,6 +248,20 @@ the 90 days before has the same type, browser and operating system, read from it
 (`isNewDevice`). It carries the version of the new session (1), the device and the address of the
 browser, and the address, name, language and time zone of the account, which the accounts module
 passes in; never the token nor the `User-Agent`.
+
+`user.activity-recorded.v1` is appended by `IntrospectToken` when `IDENTITY_MEMBER_ACTIVITY_ENABLED`
+is on, the request carries `recordActivity: true` and the answer gives the session an
+organization context: the organization
+is neither withheld nor missing, and the membership the session acts through is the one of the
+current proof. It is the only event of the module with an organization (`organizationId` of the
+membership), appended in the system transaction of the introspection, which the outbox policy
+allows. It carries the version of the activity record of the membership (1 for its first window,
+one more at each later one, never the account version), the account, the membership and
+`lastActiveAt`, the start of the window as `hh:m0:00Z` or `hh:m5:00Z`; no session, device,
+address or route. The window is the one of the time of the transaction (`now()`), the instant the
+outbox writes as `occurredAt`, so `lastActiveAt` is never later than it. A personal API token,
+introspected by the api-tokens module, never records member activity, and neither does a request
+without the marker.
 
 ## Events consumed
 
@@ -287,6 +315,10 @@ accounts module.
   person confirms the password or changes it from this session; a change of the password ends it
   in the other open sessions, a reset in all of them. It is recent for 10 minutes; it is not a
   change of version.
+- A membership records at most one window of activity per five-minute UTC window, whatever the
+  number of its requests, sessions and tabs, and only from a marked introspection that answers its
+  organization; its window never moves back, and each new window takes the next version of its
+  activity record with exactly one `user.activity-recorded.v1`.
 - The list holds the open sessions of the actor, the most recent sign-in first, then by id, with
   `current` for the session of the request, which must be one of them; another account answers
   `user.not-found`.
@@ -330,7 +362,35 @@ introspection writes the last activity only when it moved by a minute, without a
 later write wins. With a live authority, the HTTP lookup happens between local transactions.
 The second transaction reloads the session, validates it, and applies the local MFA policy to the
 proven role. A concurrent change of selection withholds the organization for that response and
-the next introspection starts from the new selection.
+the next introspection starts from the new selection. A marked introspection then records the
+window of the membership in that same transaction, after the session's own activity. A read of
+the row by its key, without a lock, ends there when the current window is already recorded, so
+the requests of a recorded window neither write nor queue. Otherwise it locks the session row, as
+the clearance of an organization and the revocation and erasure of an account lock it, and
+goes on only while the locked session is still active and acting through that membership; a
+revoked or deleted session then answers `active: false`, and one that left the membership answers
+without an organization, so the answer never keeps what the read without a lock saw. An account
+erasure deletes the sessions before the windows, so it cannot be overtaken. It then reads the
+tombstone of the organization (`CheckOrganizationDeleted` of the memberships module, joined) under
+the shared advisory lock that the final deletion takes exclusively with its tombstone and its
+state: a window written before the tombstone commits is deleted by the erasure enqueued with it,
+and after it nothing is written and the session answers without the organization. The session
+lock alone would not do, since the erasure skips an expired session: a request held across the
+expiry of its session would otherwise write after the erasure. A pending deletion is not read
+here: the deletion state belongs to the organization-deletions module, which imports this one,
+and organization-service's live proof already refuses an organization whose deletion is pending,
+so such a request answers without an organization and records nothing; a request whose proof
+came just before the scheduling records a window that the final deletion erases, or that stays
+true after a cancellation. Then one upsert by organization and
+membership moves the row only to a later window, and the event follows when it did. The window,
+the event and the session activity commit together or not at all, so a failed transaction leaves
+the window unrecorded and the next marked request records it. Concurrent introspections of one
+membership meet on the session lock or the upsert and record its window once
+(`tests/organization-context.int-spec.ts` proves the throttle, the concurrent requests, the
+rollback through a refused outbox insert, and a marked request racing the erasure of the
+organization and the deletion of the account on PostgreSQL row locks, with their answers;
+`tests/organization-deletion.int-spec.ts` holds a marked request across the expiry of its session
+while the real final deletion waits for it and the erasure then deletes its window).
 
 The operations of the accounts module (`CheckSessionAuthentication`, `AuthenticateSession`,
 `EndRecentAuthentication`, `RevokeUserSessions`, `CountOpenSessions`, `EraseUserSessions`) join the
@@ -407,6 +467,28 @@ in `session.realtime-ticket-expiry.dead-letter` and verify that subsequent sweep
   another organization since"): a person who chose another organization in another browser and
   comes back to this one starts there next time.
 - `session.revoked.v1` keeps `organizationId: null`, as the contract fixes it for this version.
+- The window of member activity lives here, beside the session, rather than in the memberships
+  module: the contract records it in the transaction of the session's own activity, which the
+  introspection owns, and the membership it names is the one the introspection proved. Writing
+  `member_activity_windows` and appending `user.activity-recorded.v1` with an organization in that
+  system transaction is the one widening of the system-runner exception below: both name the
+  membership by key, as the proof of the introspection gave it.
+- The window is computed by PostgreSQL from the time of the transaction (`date_bin` over
+  `now()`), not from the clock of the service, so that `lastActiveAt` and the `occurredAt` the
+  outbox writes come from one instant and the window is never later than the event; the domain
+  keeps the length (`MEMBER_ACTIVITY_WINDOW_MINUTES`).
+- The windows of a removed membership are not deleted on `member.removed.v1`: organization-service
+  ignores the activity of a removed membership, a new membership has another id, and the erasure of
+  the organization or of the account deletes them.
+- Rollout of member activity: `IDENTITY_MEMBER_ACTIVITY_ENABLED` (default `false`) must be on for
+  the marker to record anything, and the start-up refuses it without
+  `IDENTITY_ORGANIZATION_DELETION_ENABLED`, whose tombstone and erasure stop and delete the windows
+  of a deleted organization. This release is deployed to every replica, then the variable is
+  turned on, and only then does the gateway send `recordActivity`. From the first recorded window
+  this release is the rollback floor: an older release would leave the windows of a deleted
+  account or organization behind, since its erasures do not know `member_activity_windows`. To go
+  below it, turn the variable off first, roll back, and delete the windows of the accounts and
+  organizations erased since (`docs/development.md`).
 - The scopes of a session are the four of `ApiTokenScope`, kept in the domain
   (`SESSION_SCOPES`); a spec compares them with the installed contract.
 - A session without "Rester connecté pendant 30 jours" has the same 30-day absolute bound as one

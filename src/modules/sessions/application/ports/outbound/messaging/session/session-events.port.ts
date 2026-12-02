@@ -1,12 +1,14 @@
 import type { Session } from '../../../../../domain/aggregates/session/session.aggregate.js';
 import type { DeviceDescription } from '../../../../models/session/device-description.model.js';
+import type { MemberActivity } from '../../../../models/session/member-activity.model.js';
+import type { RecordedActivityWindow } from '../../../../models/session/recorded-activity-window.model.js';
 
 /**
  * Interface SessionEvents
  *
  * @description
- * The events of the sessions module, appended to the outbox in the transaction of the change. None
- * belongs to an organization yet (`organizationId: null`).
+ * The events of the sessions module, appended to the outbox in the transaction of the change. Only
+ * `user.activity-recorded.v1` belongs to an organization; the others carry `organizationId: null`.
  */
 export interface SessionEvents {
   // #region Methods
@@ -48,5 +50,19 @@ export interface SessionEvents {
       readonly timeZone: string;
     },
   ): Promise<void>;
+
+  /**
+   * Method memberActivityRecorded
+   *
+   * @description
+   * Appends `user.activity-recorded.v1` for a window of activity of a membership its transaction
+   * has just recorded. Unlike the other events of the module, it belongs to the organization of
+   * the membership.
+   *
+   * @param {MemberActivity} activity - The membership, its organization and its account.
+   * @param {RecordedActivityWindow} window - The window and the version of the record.
+   * @returns {Promise<void>} Resolves once appended.
+   */
+  memberActivityRecorded(activity: MemberActivity, window: RecordedActivityWindow): Promise<void>;
   // #endregion
 }

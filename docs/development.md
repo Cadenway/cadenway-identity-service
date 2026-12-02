@@ -108,6 +108,17 @@ contains `notification-service`. `ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWK
 `billing-service` issuers, which may only read the verified address of the actor of their own
 operation. Ops supplies the Billing keys to Identity before Billing enables its caller.
 
+`IDENTITY_MEMBER_ACTIVITY_ENABLED` (default `false`) lets the `recordActivity` marker of the API
+gateway record member activity (`member_activity_windows` and `user.activity-recorded.v1`).
+It requires `IDENTITY_ORGANIZATION_DELETION_ENABLED=true`: the start-up refuses it otherwise, since
+the tombstone and the erasure of a deleted organization are what stop and delete its windows.
+Deploy the release that brings it to every replica of the environment first, then turn it on,
+and only then let the gateway send the marker. From the first recorded window, that release is
+the rollback floor: an older release would leave the windows of a deleted account or organization
+behind, since its erasures do not know the table. To roll back below it, turn the variable off,
+roll back, and delete the rows of `member_activity_windows` of the accounts and organizations
+erased since.
+
 ### Calling the service locally
 
 Every route but `/health/*` requires an internal token. The key in `.env.example` is a placeholder
