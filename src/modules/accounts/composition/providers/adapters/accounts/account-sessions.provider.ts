@@ -43,10 +43,15 @@ export const accountSessionsProvider: FactoryProvider<AccountSessions> = {
     countOpenSessions: CountOpenSessions,
     eraseUserSessions: EraseUserSessions,
   ): AccountSessions => ({
-    check: async (userId: string, sessionId: string): Promise<SessionAuthentication> => {
+    check: async (
+      userId: string,
+      sessionId: string,
+      lock?: boolean,
+    ): Promise<SessionAuthentication> => {
       const checked: CheckSessionAuthenticationOutput = await checkSessionAuthentication.execute({
         userId,
         sessionId,
+        ...(lock === true ? { lock } : {}),
       });
       return checked.status;
     },

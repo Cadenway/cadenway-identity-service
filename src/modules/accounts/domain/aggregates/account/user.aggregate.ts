@@ -698,6 +698,16 @@ export class User {
   }
 
   /**
+   * Records a sign-in provider linked to or unlinked from the account with the next version, the
+   * `version` of `user.sign-in-provider-linked.v1` and `user.sign-in-provider-unlinked.v1`
+   * ("moving the account to its next version", `openapi/internal/identity-service.yaml`). The links
+   * themselves are credentials, kept apart.
+   */
+  public changeSignInProviders(): User {
+    return new User({ ...this.state, version: this.state.version + 1 });
+  }
+
+  /**
    * Method changePassword
    *
    * @description

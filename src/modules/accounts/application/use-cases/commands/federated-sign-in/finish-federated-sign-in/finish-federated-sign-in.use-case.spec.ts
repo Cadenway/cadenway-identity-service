@@ -19,7 +19,7 @@ import type { FederatedFinishUnitOfWork } from '../../../../ports/outbound/trans
 import { FinishFederatedSignIn } from './finish-federated-sign-in.use-case.js';
 import { FederatedFinishRefusal } from '../../../../models/authentication/federated-finish-refusal.model.js';
 
-function fixture(saml = false) {
+function fixture(saml = false, intent: 'sign-in' | 'link' = 'sign-in') {
   const accounts = new InMemoryAccounts();
   const user = accounts.seedUser('camille.martin@ateliernord.fr', true, 'hashed:x');
   const sessions = new FakeSessionOpener(accounts);
@@ -45,33 +45,32 @@ function fixture(saml = false) {
     : { provider: 'google' as const, issuer: 'https://issuer.example' };
   const identity = { ...connection, subject: 'subject' };
   const link = { id: 'link', userId: user.id, identity, status: 'active' as const };
-  let flow = FederatedSignInFlow.issue(
+  const claimed = FederatedSignInFlow.issue(
     {
       id: 'flow',
       connection,
       stateHash: digest('state'),
       browserBindingHash: digest('browser'),
       persistent: true,
+      ...(intent === 'link' ? { link: { userId: user.id, sessionId: 'session' } } : {}),
     },
     clock.now(),
-  )
-    .claim(
-      {
-        provider: connection.provider,
-        stateHash: digest('state'),
-        browserBindingHash: digest('browser'),
-      },
-      clock.now(),
-    )
-    .complete(
-      { connection, subject: 'subject' },
-      link,
-      digest('receipt'),
-      clock.now(),
-      saml ? 'member' : undefined,
-    );
+  ).claim(
+    {
+      provider: connection.provider,
+      stateHash: digest('state'),
+      browserBindingHash: digest('browser'),
+    },
+    clock.now(),
+  );
+  const proof = { connection, subject: 'subject', accountLabel: '@cmartin' };
+  let flow =
+    intent === 'link'
+      ? claimed.completeLink({ kind: 'verified', proof }, digest('receipt'), clock.now())
+      : claimed.complete(proof, link, digest('receipt'), clock.now(), saml ? 'member' : undefined);
   const findLink = vi.fn(() => Promise.resolve<typeof link | null>(link));
   const isAllowed = vi.fn(() => Promise.resolve(true));
+  const recordLinkUse = vi.fn(() => Promise.resolve());
   const findMembership = vi.fn(() =>
     Promise.resolve<{ organizationId: string; memberId: string } | null>(
       connection.provider === 'saml'
@@ -85,7 +84,9 @@ function fixture(saml = false) {
         operation({
           ...store,
           findByReceiptHash: (hash) =>
-            Promise.resolve(hash === digest('receipt') ? { flow, version: 1 } : null),
+            Promise.resolve(
+              hash === digest('receipt') ? { flow, version: 1, accountLabel: '@cmartin' } : null,
+            ),
           save: (next) => {
             flow = next;
             return Promise.resolve(true);
@@ -93,6 +94,7 @@ function fixture(saml = false) {
           findLink,
           isAllowed,
           activeMembershipId: () => Promise.resolve('member'),
+          recordLinkUse,
         }),
       ),
   };
@@ -107,17 +109,36 @@ function fixture(saml = false) {
     { find: findMembership },
   );
   const input = { receipt: 'receipt', client: { ipAddress: '86.247.12.30', userAgent: null } };
-  return { finish, input, sessions, findLink, isAllowed, findMembership, clock, accounts, user };
+  return {
+    finish,
+    input,
+    sessions,
+    findLink,
+    isAllowed,
+    findMembership,
+    recordLinkUse,
+    clock,
+    accounts,
+    user,
+  };
 }
 
 describe('FinishFederatedSignIn', () => {
-  it('consumes a receipt once and does not record password authentication', async () => {
+  it('consumes a receipt once and records the verified sign-in as recent first-factor authentication', async () => {
     const f = fixture();
     await expect(f.finish.execute(f.input)).resolves.toMatchObject({ kind: 'signed-in' });
     expect(f.sessions.opened).toHaveLength(1);
-    expect(f.sessions.opened[0]?.request.authentication).toBeNull();
+    expect(f.sessions.opened[0]?.request.authentication).toBe('password');
     expect(f.sessions.opened[0]?.request.persistent).toBe(true);
     await expect(f.finish.execute(f.input)).rejects.toBeInstanceOf(FederatedFinishRefusal);
+    expect(f.recordLinkUse).toHaveBeenCalledExactlyOnceWith('link', '@cmartin', f.clock.now());
+  });
+
+  it('refuses a receipt of intent link without opening a session or consuming it', async () => {
+    const f = fixture(false, 'link');
+    await expect(f.finish.execute(f.input)).rejects.toBeInstanceOf(FederatedFinishRefusal);
+    expect(f.sessions.opened).toHaveLength(0);
+    expect(f.recordLinkUse).not.toHaveBeenCalled();
   });
 
   it('consumes the receipt if the linked identity was revoked', async () => {
@@ -152,6 +173,7 @@ describe('FinishFederatedSignIn', () => {
       connection: { provider: 'google', issuer: 'https://issuer.example' },
     });
     expect(f.sessions.opened).toHaveLength(0);
+    expect(f.recordLinkUse).toHaveBeenCalledOnce();
     await expect(f.finish.execute(f.input)).rejects.toBeInstanceOf(FederatedFinishRefusal);
   });
 
@@ -178,6 +200,7 @@ describe('FinishFederatedSignIn', () => {
       organizationId: '01938f6e-0000-7000-8000-000000000071',
       memberId: 'member',
     });
+    expect(f.recordLinkUse).not.toHaveBeenCalled();
   });
 
   it('refuses a SAML receipt when the original member was replaced', async () => {

@@ -5,6 +5,7 @@ import type { FederatedConnection } from '../../value-objects/federated-sign-in/
 import type { FederatedFinishAuthority } from '../../value-objects/federated-sign-in/federated-finish-authority.value-object.js';
 import type { LinkedFederatedAccount } from '../../value-objects/federated-sign-in/linked-federated-account.value-object.js';
 import { FederatedSignInFlow } from './federated-sign-in-flow.aggregate.js';
+import type { FederatedSignInFlowState } from './federated-sign-in-flow.aggregate.js';
 
 const camilleId = '01938f6e-8a42-7d5b-b2c9-5e1f3a6d9c24';
 const memberId = '01938f6e-0000-7000-8000-000000000078';
@@ -159,7 +160,9 @@ describe('FederatedSignInFlow', () => {
 
   it('refuses to restore a legacy SAML receipt whose link identity has no authority scope', () => {
     const state = complete(saml).snapshot;
-    if (state.phase.kind !== 'complete') throw new Error('Expected a SAML continuation.');
+    if (state.phase.kind !== 'complete' || 'outcome' in state.phase.continuation) {
+      throw new Error('Expected a SAML continuation.');
+    }
     Reflect.deleteProperty(state.phase.continuation.identity, 'organizationId');
     Reflect.deleteProperty(state.phase.continuation.identity, 'connectionId');
     expect(() => FederatedSignInFlow.restore(state)).toThrow(FederatedSignInRefusedError);
@@ -299,6 +302,249 @@ describe('FederatedSignInFlow', () => {
     }
   });
 });
+
+describe('FederatedSignInFlow of intent link', () => {
+  const github = { provider: 'github', issuer: 'https://github.com' } as const;
+  const binding = { userId: camilleId, sessionId: '019a6a2e-4b1c-7d3e-8f5a-2c9b7e1d4a60' };
+  const claimInput = { provider: 'github', stateHash, browserBindingHash } as const;
+
+  function startLink(): FederatedSignInFlow {
+    return FederatedSignInFlow.issue(
+      {
+        id: flowId,
+        connection: github,
+        stateHash,
+        browserBindingHash,
+        persistent: false,
+        link: binding,
+      },
+      startedAt,
+    );
+  }
+
+  function verified(label: string | null = '@cmartin'): FederatedSignInFlow {
+    return startLink()
+      .claim(claimInput, checkedAt)
+      .completeLink(
+        { kind: 'verified', proof: { connection: github, subject, accountLabel: label } },
+        receiptHash,
+        checkedAt,
+      );
+  }
+
+  it('still issues the receipt of a link flow claimed just before its deadline, for two minutes', () => {
+    const lastMoment = new Date('2026-11-21T12:09:59Z');
+    const claimed = startLink().claim(claimInput, lastMoment);
+    expect(claimed.retainUntilMs).toBe(new Date('2026-11-21T12:11:59Z').getTime());
+    const late = new Date('2026-11-21T12:10:30Z');
+    const completed = restore(claimed).completeLink({ kind: 'failed' }, receiptHash, late);
+    expect(restore(completed).snapshot.phase).toMatchObject({
+      continuation: { outcome: { kind: 'failed' }, issuedAtMs: late.getTime() },
+    });
+    expect(completed.retainUntilMs).toBe(new Date('2026-11-21T12:12:30Z').getTime());
+    expect(() =>
+      claimed.completeLink({ kind: 'failed' }, receiptHash, new Date('2026-11-21T12:11:59Z')),
+    ).toThrow(FederatedSignInRefusedError);
+    expect(() => startLink().claim(claimInput, new Date('2026-11-21T12:10:00Z'))).toThrow(
+      FederatedSignInRefusedError,
+    );
+    const signIn = start().claim({ provider: 'google', stateHash, browserBindingHash }, lastMoment);
+    expect(signIn.retainUntilMs).toBe(signIn.snapshot.expiresAtMs);
+    expect(() =>
+      signIn.complete({ connection: google, subject }, linkedAccount(), receiptHash, late),
+    ).toThrow(FederatedSignInRefusedError);
+  });
+
+  it('keeps its intent and binding through persistence', () => {
+    const flow = restore(startLink());
+    expect(flow.intent).toBe('link');
+    expect(flow.snapshot.link).toEqual(binding);
+    expect(start().intent).toBe('sign-in');
+    expect(start().snapshot).not.toHaveProperty('link');
+  });
+
+  it('records a verified identity with its label, a denial or a failure on its receipt', () => {
+    expect(restore(verified()).snapshot.phase).toMatchObject({
+      kind: 'complete',
+      continuation: {
+        outcome: {
+          kind: 'verified',
+          identity: { ...github, subject },
+          accountLabel: '@cmartin',
+        },
+        receiptHash,
+        redeemedAtMs: null,
+      },
+    });
+    for (const kind of ['denied', 'failed'] as const) {
+      const flow = startLink()
+        .claim(claimInput, checkedAt)
+        .completeLink({ kind }, receiptHash, checkedAt);
+      expect(restore(flow).snapshot.phase).toMatchObject({
+        continuation: { outcome: { kind } },
+      });
+    }
+  });
+
+  it('records no label that the contract would refuse', () => {
+    for (const label of ['', 'x'.repeat(255), 'line\nbreak']) {
+      expect(verified(label).snapshot.phase).toMatchObject({
+        continuation: { outcome: { accountLabel: null } },
+      });
+    }
+  });
+
+  it('never issues a sign-in receipt for a link flow, nor a link receipt for a sign-in flow', () => {
+    const claimed = startLink().claim(claimInput, checkedAt);
+    expect(() =>
+      claimed.complete(
+        { connection: github, subject },
+        linkedAccount(github),
+        receiptHash,
+        checkedAt,
+      ),
+    ).toThrow(FederatedSignInRefusedError);
+    const signIn = start().claim({ provider: 'google', stateHash, browserBindingHash }, checkedAt);
+    expect(() => signIn.completeLink({ kind: 'denied' }, receiptHash, checkedAt)).toThrow(
+      FederatedSignInRefusedError,
+    );
+    expect(() =>
+      claimed.completeLink(
+        { kind: 'verified', proof: { connection: google, subject } },
+        receiptHash,
+        checkedAt,
+      ),
+    ).toThrow(FederatedSignInRefusedError);
+  });
+
+  it('redeems once for the account and session that started it', () => {
+    const flow = verified();
+    for (const other of [
+      { ...binding, userId: 'another-account' },
+      { ...binding, sessionId: 'another-session' },
+    ]) {
+      expect(() => flow.redeemLink(receiptHash, other, checkedAt)).toThrow(
+        FederatedSignInRefusedError,
+      );
+    }
+    expect(() => flow.redeemLink('e'.repeat(64), binding, checkedAt)).toThrow(
+      FederatedSignInRefusedError,
+    );
+    expect(() => flow.redeemLink(receiptHash, binding, new Date('2026-11-21T12:03:00Z'))).toThrow(
+      FederatedSignInRefusedError,
+    );
+    const redemption = flow.redeemLink(receiptHash, binding, checkedAt);
+    expect(redemption.outcome).toEqual({
+      kind: 'verified',
+      identity: { ...github, subject },
+      accountLabel: '@cmartin',
+    });
+    expect(() => restore(redemption.flow).redeemLink(receiptHash, binding, checkedAt)).toThrow(
+      FederatedSignInRefusedError,
+    );
+  });
+
+  it('refuses a link receipt at the sign-in finish and a sign-in receipt at the link finish', () => {
+    expect(() => verified().redeem(receiptHash, authority(github), checkedAt)).toThrow(
+      FederatedSignInRefusedError,
+    );
+    expect(() => complete().redeemLink(receiptHash, binding, checkedAt)).toThrow(
+      FederatedSignInRefusedError,
+    );
+  });
+
+  it('refuses to restore a link binding on SAML or a receipt of the other intent', () => {
+    expect(() => FederatedSignInFlow.restore({ ...start(saml).snapshot, link: binding })).toThrow(
+      FederatedSignInRefusedError,
+    );
+    expect(() => FederatedSignInFlow.restore({ ...complete().snapshot, link: binding })).toThrow(
+      FederatedSignInRefusedError,
+    );
+    const link = verified().snapshot;
+    Reflect.deleteProperty(link, 'link');
+    expect(() => FederatedSignInFlow.restore(link)).toThrow(FederatedSignInRefusedError);
+  });
+
+  it('keeps sign-in states in the exact shape the previous release restores and compares', () => {
+    const labelled = start()
+      .claim({ provider: 'google', stateHash, browserBindingHash }, checkedAt)
+      .complete(
+        { connection: google, subject, accountLabel: 'camille.martin@ateliernord.fr' },
+        linkedAccount(),
+        receiptHash,
+        checkedAt,
+      );
+    for (const flow of [start(), labelled, complete(saml)]) {
+      const stored = flow.snapshot;
+      // The previous release copies these members only and compares the copy with the row.
+      expect(stored).toStrictEqual(previousReleaseCopy(stored));
+    }
+    expect(JSON.stringify(labelled.snapshot)).not.toContain('ateliernord');
+  });
+});
+
+/**
+ * The state as `FederatedSignInFlow.restore` of the release before linking rebuilds it (origin/main
+ * before Cadenway/cadenway-identity-service#53): any other member is dropped, so its save, which
+ * compares the rebuilt state with the stored one, would refuse a state that carries one.
+ */
+function previousReleaseCopy(state: FederatedSignInFlowState): unknown {
+  const { connection, phase } = state;
+  const copiedPhase =
+    phase.kind === 'open'
+      ? { kind: 'open' }
+      : phase.kind === 'claimed'
+        ? { kind: 'claimed', claimedAtMs: phase.claimedAtMs }
+        : 'outcome' in phase.continuation
+          ? null
+          : {
+              kind: 'complete',
+              claimedAtMs: phase.claimedAtMs,
+              continuation: {
+                identity:
+                  phase.continuation.identity.provider === 'saml'
+                    ? {
+                        provider: 'saml',
+                        issuer: phase.continuation.identity.issuer,
+                        organizationId: phase.continuation.identity.organizationId,
+                        connectionId: phase.continuation.identity.connectionId,
+                        subject: phase.continuation.identity.subject,
+                      }
+                    : {
+                        provider: phase.continuation.identity.provider,
+                        issuer: phase.continuation.identity.issuer,
+                        subject: phase.continuation.identity.subject,
+                      },
+                linkId: phase.continuation.linkId,
+                userId: phase.continuation.userId,
+                ...(phase.continuation.memberId === undefined
+                  ? {}
+                  : { memberId: phase.continuation.memberId }),
+                receiptHash: phase.continuation.receiptHash,
+                issuedAtMs: phase.continuation.issuedAtMs,
+                expiresAtMs: phase.continuation.expiresAtMs,
+                redeemedAtMs: phase.continuation.redeemedAtMs,
+              },
+            };
+  return {
+    id: state.id,
+    connection:
+      connection.provider === 'saml'
+        ? {
+            provider: 'saml',
+            issuer: connection.issuer,
+            organizationId: connection.organizationId,
+            connectionId: connection.connectionId,
+          }
+        : { provider: connection.provider, issuer: connection.issuer },
+    stateHash: state.stateHash,
+    browserBindingHash: state.browserBindingHash,
+    persistent: state.persistent,
+    issuedAtMs: state.issuedAtMs,
+    expiresAtMs: state.expiresAtMs,
+    phase: copiedPhase,
+  };
+}
 
 function restore(flow: FederatedSignInFlow): FederatedSignInFlow {
   return FederatedSignInFlow.restore(flow.snapshot);

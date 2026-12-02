@@ -36,8 +36,12 @@ export class FinishFederatedSignIn {
     const selected = await this.work.run((store) => store.findByReceiptHash(receiptHash));
     if (selected === null) throw new FederatedFinishRefusal();
     const selectedState = selected.flow.snapshot;
-    if (selectedState.phase.kind !== 'complete') throw new FederatedFinishRefusal();
-    const selectedUserId = selectedState.phase.continuation.userId;
+    // A receipt of intent `link` belongs to the link finish: it opens no session here.
+    if (selectedState.phase.kind !== 'complete' || 'outcome' in selectedState.phase.continuation) {
+      throw new FederatedFinishRefusal();
+    }
+    const selectedContinuation = selectedState.phase.continuation;
+    const selectedUserId = selectedContinuation.userId;
     let samlMembership = null;
     if (selectedState.connection.provider === 'saml') {
       if (this.membershipAuthority === null) {
@@ -47,10 +51,7 @@ export class FinishFederatedSignIn {
         selectedState.connection.organizationId,
         selectedUserId,
       );
-      if (
-        samlMembership === null ||
-        samlMembership.memberId !== selectedState.phase.continuation.memberId
-      ) {
+      if (samlMembership === null || samlMembership.memberId !== selectedContinuation.memberId) {
         throw new FederatedFinishRefusal();
       }
     }
@@ -58,7 +59,13 @@ export class FinishFederatedSignIn {
       const record = await store.findByReceiptHash(receiptHash);
       if (record === null) return null;
       const { phase, connection } = record.flow.snapshot;
-      if (phase.kind !== 'complete' || phase.continuation.redeemedAtMs !== null) return null;
+      if (
+        phase.kind !== 'complete' ||
+        'outcome' in phase.continuation ||
+        phase.continuation.redeemedAtMs !== null
+      ) {
+        return null;
+      }
       const { identity, userId } = phase.continuation;
       if (
         userId !== selectedUserId ||
@@ -106,6 +113,13 @@ export class FinishFederatedSignIn {
         throw new Error('The locked federated flow changed during receipt redemption.');
       }
       if (redemption.decision.kind === 'refused' || user === null) return null;
+      if (connection.provider !== 'saml') {
+        await store.recordLinkUse(
+          redemption.decision.audit.linkId,
+          record.accountLabel,
+          this.clock.now(),
+        );
+      }
       return completeFirstFactor(
         store,
         {
@@ -119,7 +133,9 @@ export class FinishFederatedSignIn {
           persistent: redemption.decision.persistent,
           client: input.client,
           trustedDeviceToken: input.trustedDeviceToken,
-          authentication: null,
+          // The verified provider sign-in is the first factor: without two-step verification it
+          // opens the window of recent authentication, as a password or a code sign-in does.
+          authentication: 'password',
           federatedBinding: {
             linkId: redemption.decision.audit.linkId,
             connection,

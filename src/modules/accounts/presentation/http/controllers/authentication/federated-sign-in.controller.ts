@@ -63,7 +63,7 @@ export class FederatedSignInController {
   public constructor(
     @Inject(StartSocialSignIn) private readonly startSocial: StartSocialSignIn | null,
     @Inject(StartSamlSignIn) private readonly startSaml: StartSamlSignIn | null,
-    @Inject(CompleteSocialSignIn) private readonly completeSocial: CompleteSocialSignIn | null,
+    private readonly completeSocial: CompleteSocialSignIn,
     @Inject(CompleteSamlSignIn) private readonly completeSaml: CompleteSamlSignIn | null,
     private readonly finishSignIn: FinishFederatedSignIn,
   ) {}
@@ -105,10 +105,14 @@ export class FederatedSignInController {
   @Header('Cache-Control', 'private, no-store')
   public async oauthCallback(@Body() body: FederatedOauthCallbackDto): Promise<FederatedReceipt> {
     requireOrganizationFreeCaller();
-    if (this.completeSocial === null) return this.refuse('unavailable');
     const result = await this.completeSocial.execute(body).catch(federationProblem);
     if (result.kind !== 'issued') return this.refuse(result.kind);
-    return { receipt: result.receipt, expiresAt: result.expiresAt.toISOString() };
+    // Only a link receipt names its intent: a sign-in receipt stays what a gateway before linking reads.
+    return {
+      receipt: result.receipt,
+      expiresAt: result.expiresAt.toISOString(),
+      ...(result.intent === undefined ? {} : { intent: result.intent }),
+    };
   }
 
   /** Claims and verifies an SP-initiated SAML response. */

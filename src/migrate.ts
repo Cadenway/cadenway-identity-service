@@ -56,7 +56,8 @@ const APP_ROLE: string = 'identity_app';
  * migrator builds each with `CREATE INDEX CONCURRENTLY` once the migrations committed, outside any
  * transaction, as `finishOutboxLeaseMigration` does for the outbox: an index left invalid by an
  * interrupted build is dropped concurrently and built again, and one whose definition differs
- * stops the migration. Added by migration 0014 (deletion of an organization).
+ * stops the migration. Added by migration 0014 (deletion of an organization) and migration 0016 (one
+ * active link per account and provider).
  *
  * @type {readonly { readonly name: string; readonly definition: string; readonly create: string }[]}
  */
@@ -78,6 +79,13 @@ const concurrentIndexes: readonly {
       'CREATE INDEX organization_choices_organization_id_index ON public.organization_choices USING btree (organization_id)',
     create:
       'create index concurrently if not exists organization_choices_organization_id_index on public.organization_choices using btree (organization_id)',
+  },
+  {
+    name: 'federated_account_links_active_provider_unique',
+    definition:
+      "CREATE UNIQUE INDEX federated_account_links_active_provider_unique ON public.federated_account_links USING btree (user_id, provider) WHERE (status = 'active'::text)",
+    create:
+      "create unique index concurrently if not exists federated_account_links_active_provider_unique on public.federated_account_links using btree (user_id, provider) where status = 'active'",
   },
 ];
 

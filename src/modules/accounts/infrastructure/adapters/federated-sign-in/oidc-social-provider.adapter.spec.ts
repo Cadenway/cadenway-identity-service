@@ -31,6 +31,12 @@ const providers = {
 } as const;
 
 const credentials = { clientId: 'fixture-client', clientSecret: 'synthetic-client-material' };
+/** The scope that releases the display label of each provider, and the label it shows. */
+const labels = {
+  google: { scope: 'openid email', accountLabel: 'camille@atelier.example' },
+  microsoft: { scope: 'openid email', accountLabel: 'camille@atelier.example' },
+  gitlab: { scope: 'openid profile', accountLabel: '@cmartin' },
+} as const;
 const start = {
   state: 's'.repeat(43),
   nonce: 'n'.repeat(43),
@@ -79,6 +85,7 @@ function makeIdToken(
     iat: now,
     nonce: start.nonce,
     email: 'camille@atelier.example',
+    preferred_username: 'cmartin',
     ...overrides,
   };
   const encoded = [
@@ -131,7 +138,7 @@ describe.each(['google', 'microsoft', 'gitlab'] as const)('%s social sign-in', (
       client_id: credentials.clientId,
       response_type: 'code',
       redirect_uri: redirectUri(provider),
-      scope: 'openid',
+      scope: labels[provider].scope,
       code_challenge: start.pkceChallenge,
       code_challenge_method: 'S256',
       state: start.state,
@@ -140,6 +147,7 @@ describe.each(['google', 'microsoft', 'gitlab'] as const)('%s social sign-in', (
     await expect(adapter.verify(callback)).resolves.toEqual({
       connection: { provider, issuer: configured.issuer },
       subject: 'stable-subject',
+      accountLabel: labels[provider].accountLabel,
     });
     expect(evidence).toEqual(['token', 'keys']);
     expect(Object.fromEntries(exchanges[0] ?? [])).toEqual({
@@ -151,6 +159,30 @@ describe.each(['google', 'microsoft', 'gitlab'] as const)('%s social sign-in', (
       code_verifier: callback.pkceVerifier,
     });
   });
+});
+
+describe('OIDC display labels', () => {
+  it.each([
+    { provider: 'google', override: { email: undefined } },
+    { provider: 'microsoft', override: { email: 'not an address' } },
+    { provider: 'gitlab', override: { preferred_username: 42 } },
+  ] as const)(
+    'signs in without a label when $provider gives no usable one',
+    async ({ provider, override }) => {
+      const configured = providers[provider];
+      server.use(
+        http.post(configured.tokenEndpoint, () =>
+          respondWithTokens(makeIdToken(configured.issuer, override)),
+        ),
+        http.get(configured.jwksUri, () => HttpResponse.json({ keys: [key] })),
+      );
+      await expect(identityProvider(provider).verify(callback)).resolves.toEqual({
+        connection: { provider, issuer: configured.issuer },
+        subject: 'stable-subject',
+        accountLabel: null,
+      });
+    },
+  );
 });
 
 describe('OIDC verification refusals', () => {

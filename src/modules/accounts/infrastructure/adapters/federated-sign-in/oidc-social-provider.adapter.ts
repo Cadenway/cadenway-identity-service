@@ -35,6 +35,30 @@ const noncePattern = /^[A-Za-z0-9_-]{32,128}$/u;
 const challengePattern = /^[A-Za-z0-9_-]{43}$/u;
 const verifierPattern = /^[A-Za-z0-9._~-]{43,128}$/u;
 const subjectPattern = /^[!-~]{1,255}$/u;
+const emailLabelPattern = /^[^\s@\p{Cc}]{1,64}@[^\s@\p{Cc}]{1,189}$/u;
+const usernameLabelPattern = /^[^\s@\p{Cc}]{1,253}$/u;
+
+/**
+ * The claim that names the provider account on the link and the scope that releases it: the
+ * `email` claim for Google and Microsoft, `@` and `preferred_username` for GitLab
+ * (`completeOAuthSignInInternal`). It is display only, never compared with the account address.
+ */
+const displayLabels = {
+  google: { scope: 'openid email', claim: 'email', prefix: '' },
+  microsoft: { scope: 'openid email', claim: 'email', prefix: '' },
+  gitlab: { scope: 'openid profile', claim: 'preferred_username', prefix: '@' },
+} as const;
+
+function labelOf(provider: OidcSocialClientSettings['provider'], claims: unknown): string | null {
+  const { claim, prefix } = displayLabels[provider];
+  const value: unknown =
+    typeof claims === 'object' && claims !== null && claim in claims
+      ? (claims as Record<string, unknown>)[claim]
+      : undefined;
+  if (typeof value !== 'string') return null;
+  const pattern = prefix === '' ? emailLabelPattern : usernameLabelPattern;
+  return pattern.test(value) ? `${prefix}${value}` : null;
+}
 const unavailableErrors = new Set([
   'invalid_client',
   'unauthorized_client',
@@ -71,6 +95,9 @@ export class OidcSocialProvider implements SocialSignInProvider {
   /** Authority selected at the start of the flow and retained through verification. */
   public readonly connection: SocialSignInProvider['connection'];
 
+  /** The configured OIDC provider, which selects the display label claim and its scope. */
+  private readonly provider: OidcSocialClientSettings['provider'];
+
   /** OAuth client with pinned authority endpoints and mandatory ID token signatures. */
   private readonly configuration: Configuration;
 
@@ -87,6 +114,7 @@ export class OidcSocialProvider implements SocialSignInProvider {
       throw new TypeError('Invalid configured OIDC client.');
     }
     this.connection = Object.freeze({ provider, issuer });
+    this.provider = provider;
     this.callback = parseSocialRedirectUri(settings.redirectUri).href;
     const tokenEndpoint = configuredHttpsEndpoint(settings.tokenEndpoint);
     const jwksUri = configuredHttpsEndpoint(settings.jwksUri);
@@ -149,7 +177,7 @@ export class OidcSocialProvider implements SocialSignInProvider {
     return buildAuthorizationUrl(this.configuration, {
       redirect_uri: this.callback,
       response_type: 'code',
-      scope: 'openid',
+      scope: displayLabels[this.provider].scope,
       state: input.state,
       nonce: input.nonce,
       code_challenge: input.pkceChallenge,
@@ -179,11 +207,16 @@ export class OidcSocialProvider implements SocialSignInProvider {
         expectedNonce: input.nonce,
         pkceCodeVerifier: input.pkceVerifier,
       });
-      const subject = tokens.claims()?.sub;
+      const claims = tokens.claims();
+      const subject = claims?.sub;
       if (subject === undefined || !subjectPattern.test(subject)) {
         throw new SocialSignInProviderError('refused');
       }
-      return { connection: this.connection, subject };
+      return {
+        connection: this.connection,
+        subject,
+        accountLabel: labelOf(this.provider, claims),
+      };
     } catch (error) {
       throw sanitizedFailure(error);
     }

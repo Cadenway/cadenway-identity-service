@@ -6,5 +6,12 @@ export interface VerifiedFederatedIdentity {
   /** The exact authority against which the adapter verified the proof. */
   readonly connection: FederatedConnection;
   readonly subject: string;
+
+  /**
+   * How the provider account is shown (`LinkedSignInProvider.accountLabel`): the `email` claim for
+   * Google and Microsoft, `@` and the `login` for GitHub, `@` and `preferred_username` for GitLab;
+   * `null` when the provider gave none. Display only, never an identifier.
+   */
+  readonly accountLabel?: string | null;
   // #endregion
 }

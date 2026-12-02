@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
 
 import type { TransactionScope } from '@cadenway/nest-common/database';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, ne, sql } from 'drizzle-orm';
 
+import type { SamlLinkRecord } from '../../../../../application/models/federated-sign-in/saml-link-record.model.js';
+import type { SocialLinkRecord } from '../../../../../application/models/federated-sign-in/social-link-record.model.js';
 import type { FederatedConnection } from '../../../../../domain/value-objects/federated-sign-in/federated-connection.value-object.js';
 import type { FederatedIdentity } from '../../../../../domain/value-objects/federated-sign-in/federated-identity.value-object.js';
 import type { LinkedFederatedAccount } from '../../../../../domain/value-objects/federated-sign-in/linked-federated-account.value-object.js';
@@ -43,6 +45,17 @@ function toSocialLink(
     userId: row.userId,
     identity: { provider: row.provider, issuer: row.issuer, subject: row.subject },
     status: row.status,
+  };
+}
+
+function toSocialRecord(row: typeof federatedAccountLinks.$inferSelect): SocialLinkRecord {
+  if (row.provider === 'saml') throw new Error('An unscoped SAML account link cannot be used.');
+  return {
+    id: row.id,
+    identity: { provider: row.provider, issuer: row.issuer, subject: row.subject },
+    accountLabel: row.accountLabel,
+    linkedAt: row.createdAt,
+    lastUsedAt: row.lastUsedAt,
   };
 }
 
@@ -175,6 +188,132 @@ export class DrizzleFederatedAccountLinkRepository {
       .limit(1)
       .for('update');
     return toSocialLink(row);
+  }
+
+  /** Lists the active social links of an account through `federated_account_links_user_id_index`. */
+  public async listActiveSocial(userId: string): Promise<readonly SocialLinkRecord[]> {
+    const rows = await this.scope.db
+      .select()
+      .from(federatedAccountLinks)
+      .where(
+        and(
+          eq(federatedAccountLinks.userId, userId),
+          eq(federatedAccountLinks.status, 'active'),
+          ne(federatedAccountLinks.provider, 'saml'),
+        ),
+      )
+      .orderBy(asc(federatedAccountLinks.createdAt), asc(federatedAccountLinks.id));
+    return rows.map(toSocialRecord);
+  }
+
+  /** Lists the active SAML links of an account in every organization (system access). */
+  public async listActiveSaml(userId: string): Promise<readonly SamlLinkRecord[]> {
+    const rows = await this.scope.db
+      .select()
+      .from(samlAccountLinks)
+      .where(and(eq(samlAccountLinks.userId, userId), eq(samlAccountLinks.status, 'active')))
+      .orderBy(asc(samlAccountLinks.createdAt), asc(samlAccountLinks.id));
+    return rows.map((row) => ({
+      id: row.id,
+      connection: {
+        provider: 'saml',
+        issuer: row.issuer,
+        organizationId: row.organizationId,
+        connectionId: row.connectionId,
+      },
+    }));
+  }
+
+  /** Locks the active link of this exact social identity and returns its account, if any. */
+  public async activeOwner(identity: SocialLinkRecord['identity']): Promise<string | null> {
+    const [row] = await this.scope.db
+      .select({ userId: federatedAccountLinks.userId, subject: federatedAccountLinks.subject })
+      .from(federatedAccountLinks)
+      .where(
+        and(
+          socialScope(identity),
+          eq(federatedAccountLinks.identityHash, identityHash(identity)),
+          eq(federatedAccountLinks.status, 'active'),
+        ),
+      )
+      .limit(1)
+      .for('update');
+    if (row !== undefined && row.subject !== identity.subject) {
+      throw new Error('Federated identity digest collision.');
+    }
+    return row?.userId ?? null;
+  }
+
+  /**
+   * Links a social identity to an account with its display label. An identity keeps one row: a
+   * revoked row of the same identity, whichever account it belonged to, is reactivated for this
+   * account with a new link id, so a challenge or receipt bound to the removed link never applies
+   * to the new one, and `linkedAt` restarts. `null` when an active link already holds the identity.
+   * The caller holds the account lock and has checked that the account has no active link of the
+   * provider, which the partial unique index enforces.
+   */
+  public async insertSocial(
+    userId: string,
+    identity: SocialLinkRecord['identity'],
+    accountLabel: string | null,
+  ): Promise<SocialLinkRecord | null> {
+    const { provider, issuer, subject } = identity;
+    const [row] = await this.scope.db
+      .insert(federatedAccountLinks)
+      .values({
+        userId,
+        provider,
+        issuer,
+        subject,
+        identityHash: identityHash(identity),
+        status: 'active',
+        accountLabel,
+      })
+      .onConflictDoUpdate({
+        target: federatedAccountLinks.identityHash,
+        set: {
+          id: sql`uuidv7()`,
+          userId,
+          status: 'active',
+          accountLabel,
+          lastUsedAt: null,
+          createdAt: sql`now()`,
+          updatedAt: sql`now()`,
+        },
+        setWhere: and(
+          eq(federatedAccountLinks.status, 'revoked'),
+          eq(federatedAccountLinks.provider, provider),
+          eq(federatedAccountLinks.issuer, issuer),
+          eq(federatedAccountLinks.subject, subject),
+        ),
+      })
+      .returning();
+    return row === undefined ? null : toSocialRecord(row);
+  }
+
+  /**
+   * Records a sign-in through an active social link and sets its label as the callback captured it,
+   * `null` included; `undefined` (a receipt of the previous release) keeps the stored label.
+   */
+  public async recordUse(
+    id: string,
+    accountLabel: string | null | undefined,
+    now: Date,
+  ): Promise<void> {
+    await this.scope.db
+      .update(federatedAccountLinks)
+      .set({
+        lastUsedAt: now,
+        ...(accountLabel === undefined ? {} : { accountLabel }),
+        updatedAt: sql`now()`,
+      })
+      .where(
+        and(
+          eq(federatedAccountLinks.id, id),
+          eq(federatedAccountLinks.status, 'active'),
+          ne(federatedAccountLinks.provider, 'saml'),
+        ),
+      );
   }
 
   /** Revokes a known binding without reassigning its provider identity. */

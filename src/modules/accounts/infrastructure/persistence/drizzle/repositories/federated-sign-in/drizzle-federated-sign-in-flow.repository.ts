@@ -4,6 +4,23 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { FederatedSignInFlow } from '../../../../../domain/aggregates/federated-sign-in/federated-sign-in-flow.aggregate.js';
 import { federatedSignInFlows } from '../../schemas/federated-sign-in/federated-sign-in-flow.schema.js';
 
+/** A locked flow, its version and the display label its sign-in callback captured, if any. */
+interface StoredFlow {
+  // #region Properties
+  /** The restored flow. */
+  readonly flow: FederatedSignInFlow;
+
+  /** The version its next save must match. */
+  readonly version: number;
+
+  /**
+   * The label a social sign-in callback of this release captured (`null`: the provider gave none),
+   * or `undefined` when none was captured, as on a receipt of the previous release.
+   */
+  readonly accountLabel: string | null | undefined;
+  // #endregion
+}
+
 /** Persists browser-bound sign-in state inside an owning system transaction. */
 export class DrizzleFederatedSignInFlowRepository {
   // #region Constructor
@@ -30,9 +47,7 @@ export class DrizzleFederatedSignInFlowRepository {
   }
 
   /** Locks a flow selected by the callback state digest. */
-  public async findByStateHash(
-    stateHash: string,
-  ): Promise<{ flow: FederatedSignInFlow; version: number } | null> {
+  public async findByStateHash(stateHash: string): Promise<StoredFlow | null> {
     const rows = await this.scope.db
       .select()
       .from(federatedSignInFlows)
@@ -43,9 +58,7 @@ export class DrizzleFederatedSignInFlowRepository {
   }
 
   /** Locks a flow selected by the single-use continuation digest. */
-  public async findByReceiptHash(
-    receiptHash: string,
-  ): Promise<{ flow: FederatedSignInFlow; version: number } | null> {
+  public async findByReceiptHash(receiptHash: string): Promise<StoredFlow | null> {
     const rows = await this.scope.db
       .select()
       .from(federatedSignInFlows)
@@ -55,8 +68,35 @@ export class DrizzleFederatedSignInFlowRepository {
     return this.restore(rows[0]);
   }
 
-  /** Advances one phase with compare-and-swap, leaving competing attempts unable to overwrite it. */
-  public async save(flow: FederatedSignInFlow, version: number): Promise<boolean> {
+  /**
+   * Locks a flow of intent `link` selected by its receipt digest. A sign-in flow is never selected,
+   * so the link finish takes no lock a sign-in finish could wait on.
+   */
+  public async findLinkByReceiptHash(receiptHash: string): Promise<StoredFlow | null> {
+    const rows = await this.scope.db
+      .select()
+      .from(federatedSignInFlows)
+      .where(
+        and(
+          eq(federatedSignInFlows.receiptHash, receiptHash),
+          sql`jsonb_exists(${federatedSignInFlows.state}, 'link')`,
+        ),
+      )
+      .limit(1)
+      .for('update');
+    return this.restore(rows[0]);
+  }
+
+  /**
+   * Advances one phase with compare-and-swap, leaving competing attempts unable to overwrite it.
+   * A given `accountLabel` is written beside the state, never in it: the previous release restores
+   * and compares the state whole.
+   */
+  public async save(
+    flow: FederatedSignInFlow,
+    version: number,
+    accountLabel?: string | null,
+  ): Promise<boolean> {
     const state = flow.snapshot;
     const phase = state.phase;
     if (phase.kind === 'open') throw new Error('An issued flow cannot replace a stored flow.');
@@ -68,11 +108,8 @@ export class DrizzleFederatedSignInFlowRepository {
       .set({
         state,
         receiptHash,
-        expiresAt: new Date(
-          phase.kind === 'complete'
-            ? Math.max(state.expiresAtMs, phase.continuation.expiresAtMs)
-            : state.expiresAtMs,
-        ),
+        expiresAt: new Date(flow.retainUntilMs),
+        ...(accountLabel === undefined ? {} : { accountLabel, accountLabelCaptured: true }),
         version: sql`${federatedSignInFlows.version} + 1`,
         updatedAt: sql`now()`,
       })
@@ -99,9 +136,7 @@ export class DrizzleFederatedSignInFlowRepository {
   }
 
   /** Restores only internally consistent indexed state. */
-  private restore(
-    row: typeof federatedSignInFlows.$inferSelect | undefined,
-  ): { flow: FederatedSignInFlow; version: number } | null {
+  private restore(row: typeof federatedSignInFlows.$inferSelect | undefined): StoredFlow | null {
     if (row === undefined) return null;
     const flow = FederatedSignInFlow.restore(row.state);
     const state = flow.snapshot;
@@ -114,7 +149,11 @@ export class DrizzleFederatedSignInFlowRepository {
     ) {
       throw new Error('Stored federated flow indexes do not match its state.');
     }
-    return { flow, version: row.version };
+    return {
+      flow,
+      version: row.version,
+      accountLabel: row.accountLabelCaptured ? row.accountLabel : undefined,
+    };
   }
   // #endregion
 }
