@@ -1304,6 +1304,35 @@ describe('identity-service authentication flows', () => {
       ]);
       expect((await issuedCode(email, 'email-verification')).language).toBe('en');
     });
+
+    it('signs up with a language that is not a well-formed tag in en, and keeps the language and region of an over-long one', async () => {
+      const malformed = `atelier-nord-${randomUUID()}@ateliernord.fr`;
+      const overLong = `atelier-nord-${randomUUID()}@ateliernord.fr`;
+      const signUp = (email: string, language: string) =>
+        post('/internal/v1/auth/sign-up', {
+          name: 'Camille Martin',
+          email,
+          password,
+          acceptTerms: true,
+          language,
+        });
+
+      expect((await signUp(malformed, 'fr\u0000')).status).toBe(202);
+      expect((await signUp(overLong, 'fr-FR-u-ca-gregory-hc-h23-nu-latn-tz-frpar')).status).toBe(
+        202,
+      );
+
+      const stored = await migrator.query<{ email: string; language: string }>(
+        'select email, language from users where email = any($1) order by email = $2 desc',
+        [[malformed, overLong], malformed],
+      );
+      expect(stored.rows).toEqual([
+        { email: malformed, language: 'en' },
+        { email: overLong, language: 'fr-FR' },
+      ]);
+      expect((await issuedCode(malformed, 'email-verification')).language).toBe('en');
+      expect((await issuedCode(overLong, 'email-verification')).language).toBe('fr-FR');
+    });
   });
 
   describe('POST /internal/v1/auth/sign-up/code', () => {

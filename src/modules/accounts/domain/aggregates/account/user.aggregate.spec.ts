@@ -81,15 +81,21 @@ describe('User', () => {
     expect(User.register(CAMILLE, 'Camille Martin', SIGNED_UP_AT, 'FR-ca').language).toBe('FR-ca');
   });
 
-  it('registers the account in English when the language of the sign-up cannot be a tag', () => {
+  it('registers the account in English when the language of the sign-up is not a well-formed tag', () => {
     expect(User.register(CAMILLE, 'Camille Martin', SIGNED_UP_AT, '').language).toBe('en');
     expect(User.register(CAMILLE, 'Camille Martin', SIGNED_UP_AT, '   ').language).toBe('en');
+    expect(User.register(CAMILLE, 'Camille Martin', SIGNED_UP_AT, 'fr\u0000').language).toBe('en');
+  });
+
+  it('keeps the language, script and region of a well-formed tag longer than 35 characters', () => {
     expect(
-      User.register(CAMILLE, 'Camille Martin', SIGNED_UP_AT, `fr-${'x'.repeat(33)}`).language,
-    ).toBe('en');
-    expect(
-      User.register(CAMILLE, 'Camille Martin', SIGNED_UP_AT, `fr-${'x'.repeat(32)}`).language,
-    ).toBe(`fr-${'x'.repeat(32)}`);
+      User.register(
+        CAMILLE,
+        'Camille Martin',
+        SIGNED_UP_AT,
+        'fr-FR-u-ca-gregory-hc-h23-nu-latn-tz-frpar',
+      ).language,
+    ).toBe('fr-FR');
   });
 
   it('replaces the language of an unverified account with the one of the new sign-up, English without one', () => {

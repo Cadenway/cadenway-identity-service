@@ -7,6 +7,7 @@ import { SignUpReplacedError } from '../../errors/accounts/sign-up-replaced.erro
 import { AvatarRefusal } from '../../errors/avatar/avatar-refusal.error.js';
 import { DeletionAlreadyScheduledError } from '../../errors/deletion/deletion-already-scheduled.error.js';
 import type { AvatarChanged } from '../../events/avatar/avatar-changed.event.js';
+import { signUpLanguage } from '../../policies/accounts/sign-up-language.policy.js';
 import { isAvatarUploadId } from '../../policies/avatar/avatar-upload-id.policy.js';
 import type { EmailAddress } from '../../value-objects/email/email-address.value-object.js';
 import type { SignUpPasswordCheck } from '../../value-objects/password/sign-up-password-check.value-object.js';
@@ -40,9 +41,10 @@ import type { UserState } from './user-state.aggregate.js';
  * - the name is trimmed, 1 to 120 characters;
  * - the language of the account is the BCP 47 tag of its latest sign-up, kept as sent, `en` when
  *   the sign-up carries none (`Language` and `signUpInternal`, `@cadenway/contracts` 0.61.0); a
- *   repeated sign-up of an unverified address replaces it the same way. A tag that cannot be one,
- *   empty once trimmed or longer than the 35 characters of `LANGUAGE_MAX_LENGTH`, counts as none,
- *   since the schema refuses no string and the account always has a language;
+ *   repeated sign-up of an unverified address replaces it the same way. The schema refuses no
+ *   string, so a value that is not a well-formed tag counts as none, and a well-formed tag longer
+ *   than the 35 characters of `LANGUAGE_MAX_LENGTH` keeps its language, script and region subtags
+ *   (policy `signUpLanguage`);
  * - the profile ("Profil" of the mockup, `PATCH /v1/me` of `openapi/public/auth.yaml`) changes by
  *   a merge patch: a member left out is kept, `null` clears the display name or the job title; the
  *   display name is trimmed, 1 to 60 characters, the job title 1 to 120; the time zone is an IANA
@@ -471,22 +473,15 @@ export class User {
    * Method signUpLanguage
    *
    * @description
-   * The language a sign-up gives the account: its tag kept as sent, since the case of a tag does
-   * not change its meaning and the emails compare it without regard to case; `en` when it sends
-   * none, or a tag that cannot be one (empty once trimmed, or longer than `LANGUAGE_MAX_LENGTH`).
+   * The language a sign-up gives the account (policy `signUpLanguage`): a well-formed tag as
+   * sent, reduced to its language, script and region beyond `LANGUAGE_MAX_LENGTH`; `en` when the
+   * sign-up sends none or a value that is not a well-formed tag.
    *
-   * @param {string | undefined} language - The tag the sign-up carries, or `undefined`.
+   * @param {string | undefined} language - The value the sign-up carries, or `undefined`.
    * @returns {string} The language of the account.
    */
   private static signUpLanguage(language: string | undefined): string {
-    if (
-      language === undefined ||
-      language.trim().length === 0 ||
-      language.length > User.LANGUAGE_MAX_LENGTH
-    ) {
-      return User.DEFAULT_LANGUAGE;
-    }
-    return language;
+    return signUpLanguage(language, User.DEFAULT_LANGUAGE, User.LANGUAGE_MAX_LENGTH);
   }
 
   /**

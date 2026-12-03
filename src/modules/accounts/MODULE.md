@@ -466,8 +466,8 @@ None.
 - A verified address cannot be signed up again (`auth.email-taken`); an unverified one keeps its
   account id and takes the new name, password and language, with the next version and one more
   accepted sign-up (a refused sign-up changes nothing).
-- The language of a new account is the `language` of its sign-up, a BCP 47 tag kept as sent, `en`
-  when the sign-up carries none (`@cadenway/contracts` 0.61.0); `user.signed-up.v1`, the sign-up
+- The language of a new account is the `language` of its sign-up, a well-formed BCP 47 tag kept
+  as sent (see the decisions for malformed and over-long values), `en` when the sign-up carries none (`@cadenway/contracts` 0.61.0); `user.signed-up.v1`, the sign-up
   code and every later e-mail event carry the account's language, and notification-service writes in
   French when the tag, compared without regard to case, is `fr` or starts with `fr-`. Accounts
   created before keep their language.
@@ -829,8 +829,13 @@ the sessions, api-tokens and memberships modules join the transaction of the use
   runtime, kept at the edge, and the language enumeration is the contract's schema. The domain
   checks that both are set and not too long.
 - The `language` of a sign-up is any string in the contract's schema, so no sign-up is refused for
-  it; a value that cannot be a tag (empty once trimmed, or longer than the 35 characters BCP 47 asks
-  implementations to support) counts as none and gives `en`, since every account has a language.
+  it. A well-formed tag (a language subtag of 2 to 3 or 5 to 8 ASCII letters, then subtags of 1 to
+  8 ASCII letters or digits, separated by hyphens) is kept exactly as sent. One longer than the 35
+  characters BCP 47 asks implementations to support, the bound of the profile's language too, keeps
+  its leading language, script and region subtags (`fr-FR-u-ca-gregory-hc-h23-nu-latn-tz-frpar`
+  gives `fr-FR`), so its e-mails stay in its language. Any other value (empty, spaces, control
+  characters such as NUL, which PostgreSQL refuses in `text`, private-use `x-` and grandfathered
+  irregular tags) counts as none and gives `en`.
   Migration 0018 moves the column default from `fr` to `en` without rewriting a row; every insert
   writes the language anyway.
 - The order of the checks where the contract names none: the account and the session of the request
