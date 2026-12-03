@@ -54,7 +54,7 @@ function unverified(): User {
 }
 
 describe('User', () => {
-  it('registers an unverified account at version 1, in French, with the name trimmed', () => {
+  it('registers an unverified account at version 1, in English without a language, with the name trimmed', () => {
     const registration: UserRegistration = User.register(
       CAMILLE,
       '  Camille Martin ',
@@ -64,7 +64,7 @@ describe('User', () => {
     expect(registration).toEqual({
       email: CAMILLE,
       name: 'Camille Martin',
-      language: 'fr',
+      language: 'en',
       displayName: null,
       jobTitle: null,
       timeZone: 'Europe/Paris',
@@ -73,6 +73,36 @@ describe('User', () => {
       signUpCount: 1,
       passwordChangedAt: SIGNED_UP_AT,
     });
+  });
+
+  it('registers the account in the language of the sign-up, its tag kept as sent', () => {
+    expect(User.register(CAMILLE, 'Camille Martin', SIGNED_UP_AT, 'en').language).toBe('en');
+    expect(User.register(CAMILLE, 'Camille Martin', SIGNED_UP_AT, 'fr').language).toBe('fr');
+    expect(User.register(CAMILLE, 'Camille Martin', SIGNED_UP_AT, 'FR-ca').language).toBe('FR-ca');
+  });
+
+  it('registers the account in English when the language of the sign-up is not a well-formed tag', () => {
+    expect(User.register(CAMILLE, 'Camille Martin', SIGNED_UP_AT, '').language).toBe('en');
+    expect(User.register(CAMILLE, 'Camille Martin', SIGNED_UP_AT, '   ').language).toBe('en');
+    expect(User.register(CAMILLE, 'Camille Martin', SIGNED_UP_AT, 'fr\u0000').language).toBe('en');
+  });
+
+  it('keeps the language, script and region of a well-formed tag longer than 35 characters', () => {
+    expect(
+      User.register(
+        CAMILLE,
+        'Camille Martin',
+        SIGNED_UP_AT,
+        'fr-FR-u-ca-gregory-hc-h23-nu-latn-tz-frpar',
+      ).language,
+    ).toBe('fr-FR');
+  });
+
+  it('replaces the language of an unverified account with the one of the new sign-up, English without one', () => {
+    expect(unverified().replaceRegistration('Camille M.', SIGNED_UP_AT, 'FR-ca').language).toBe(
+      'FR-ca',
+    );
+    expect(unverified().replaceRegistration('Camille M.', SIGNED_UP_AT).language).toBe('en');
   });
 
   it('refuses a name of spaces only, and one longer than 120 characters', () => {

@@ -300,8 +300,8 @@ describe('identity-service account security', () => {
     accounts += 1;
     const email = `${name.toLowerCase()}.${String(accounts)}@ateliernord.fr`;
     const rows = await migrator.query<{ id: string }>(
-      `insert into users (email, name, email_verified_at, version)
-       values ($1, $2, now(), 2) returning id`,
+      `insert into users (email, name, language, email_verified_at, version)
+       values ($1, $2, 'fr', now(), 2) returning id`,
       [email, `${name} Martin`],
     );
     const userId = rows.rows[0]?.id ?? '';
@@ -2047,6 +2047,7 @@ describe('identity-service account security', () => {
         email,
         password,
         acceptTerms: true,
+        language: 'FR-ca',
       });
       expect(signUp.status).toBe(202);
       const ids = await migrator.query<{ id: string }>('select id from users where email = $1', [
@@ -2089,7 +2090,7 @@ describe('identity-service account security', () => {
           ipAddress: iphone.ipAddress,
         },
         recipient: { email, name: 'Hugo Dupont' },
-        language: 'fr',
+        language: 'FR-ca',
         timeZone: 'Europe/Paris',
       });
       await systemQuery(

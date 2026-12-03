@@ -19,6 +19,8 @@ import {
  * aggregate, the `ETag` of `GET /internal/v1/users/{userId}` and the `version` of its events;
  * `sign_up_count` counts the accepted sign-ups of the address for the account, so that its
  * verification requires the password of the latest one once it exceeds 1 (migration 0002).
+ * `language` is the BCP 47 tag of the latest sign-up or of the profile, written by every insert;
+ * its default is the `en` of the contract since migration 0018, which rewrites no existing row.
  * `display_name`, `job_title` and `time_zone` hold the profile of the mockup's "Profil" (migration
  * 0003): `null`, `null` and `Europe/Paris` for an account that never set them.
  * `password_changed_at` is when the password was last set (migration 0004, backfilled from the
@@ -45,7 +47,7 @@ export default pgTable(
       .default(sql`uuidv7()`),
     email: text('email').notNull(),
     name: text('name').notNull(),
-    language: text('language').notNull().default('fr'),
+    language: text('language').notNull().default('en'),
     displayName: text('display_name'),
     jobTitle: text('job_title'),
     timeZone: text('time_zone').notNull().default('Europe/Paris'),

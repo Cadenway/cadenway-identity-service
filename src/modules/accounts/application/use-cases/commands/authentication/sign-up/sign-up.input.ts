@@ -49,5 +49,17 @@ export interface SignUpInput {
    * @readonly
    */
   readonly acceptTerms: boolean;
+
+  /**
+   * Property language
+   *
+   * @description
+   * BCP 47 tag of the web application build the person signs up from, forwarded unchanged by the
+   * gateway; it becomes the language of the account and of its emails, `en` without it.
+   *
+   * @type {string | undefined}
+   * @readonly
+   */
+  readonly language?: string | undefined;
   // #endregion
 }

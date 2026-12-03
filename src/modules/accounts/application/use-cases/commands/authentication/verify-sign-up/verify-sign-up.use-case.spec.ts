@@ -37,7 +37,8 @@ const VERIFICATION: VerifySignUpInput = {
  * Constant SIGN_UP
  *
  * @description
- * The sign-up of Camille Martin on the Inscription screen, as the contract's example.
+ * The sign-up of Camille Martin on the Inscription screen of the French build, as the contract's
+ * example.
  *
  * @type {SignUpInput}
  */
@@ -46,6 +47,7 @@ const SIGN_UP: SignUpInput = {
   email: 'camille.martin@ateliernord.fr',
   password: 'atelier-nord-sprint-14',
   acceptTerms: true,
+  language: 'fr',
 };
 
 /**

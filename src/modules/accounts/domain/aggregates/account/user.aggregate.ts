@@ -7,6 +7,7 @@ import { SignUpReplacedError } from '../../errors/accounts/sign-up-replaced.erro
 import { AvatarRefusal } from '../../errors/avatar/avatar-refusal.error.js';
 import { DeletionAlreadyScheduledError } from '../../errors/deletion/deletion-already-scheduled.error.js';
 import type { AvatarChanged } from '../../events/avatar/avatar-changed.event.js';
+import { signUpLanguage } from '../../policies/accounts/sign-up-language.policy.js';
 import { isAvatarUploadId } from '../../policies/avatar/avatar-upload-id.policy.js';
 import type { EmailAddress } from '../../value-objects/email/email-address.value-object.js';
 import type { SignUpPasswordCheck } from '../../value-objects/password/sign-up-password-check.value-object.js';
@@ -37,8 +38,13 @@ import type { UserState } from './user-state.aggregate.js';
  *   once a later sign-up replaced the pending account (`auth.sign-up-replaced`), so that a sign-up
  *   of someone else's pending address never leaves the owner verifying a password it did not choose;
  *   an address signed up once is still verified by its code alone;
- * - the name is trimmed, 1 to 120 characters; the language is `fr` by default, as the contract
- *   says (`Language`);
+ * - the name is trimmed, 1 to 120 characters;
+ * - the language of the account is the BCP 47 tag of its latest sign-up, kept as sent, `en` when
+ *   the sign-up carries none (`Language` and `signUpInternal`, `@cadenway/contracts` 0.61.0); a
+ *   repeated sign-up of an unverified address replaces it the same way. The schema refuses no
+ *   string, so a value the platform's BCP 47 parser refuses counts as none, and a valid tag longer
+ *   than the 35 characters of `LANGUAGE_MAX_LENGTH` keeps its language, script and region
+ *   (policy `signUpLanguage`);
  * - the profile ("Profil" of the mockup, `PATCH /v1/me` of `openapi/public/auth.yaml`) changes by
  *   a merge patch: a member left out is kept, `null` clears the display name or the job title; the
  *   display name is trimmed, 1 to 60 characters, the job title 1 to 120; the time zone is an IANA
@@ -62,12 +68,13 @@ export class User {
    * Property DEFAULT_LANGUAGE
    *
    * @description
-   * Language of a new account (`fr` by default, schema `Language` of the contract).
+   * Language of an account whose sign-up carries none (`en` by default, schema `Language` of
+   * `@cadenway/contracts` 0.61.0). Accounts created before keep the language they have.
    *
    * @type {string}
    * @readonly
    */
-  public static readonly DEFAULT_LANGUAGE: string = 'fr';
+  public static readonly DEFAULT_LANGUAGE: string = 'en';
 
   /**
    * Property NAME_MAX_LENGTH
@@ -372,21 +379,27 @@ export class User {
    *
    * @description
    * The account a first sign-up creates, not verified, at version 1, signed up once, with no
-   * display name nor job title, in the default time zone, with the default preferences, its
-   * password set now.
+   * display name nor job title, in the language of the sign-up, in the default time zone, with the
+   * default preferences, its password set now.
    *
    * @param {EmailAddress} email - The address signed up.
    * @param {string} name - The full name as typed.
    * @param {Date} now - When the sign-up sets the password.
+   * @param {string} [language] - BCP 47 tag the sign-up carries; `en` without one.
    * @returns {UserRegistration} The account to store.
    * @throws {InvalidUserNameError} When the trimmed name is empty or too long.
    */
-  public static register(email: EmailAddress, name: string, now: Date): UserRegistration {
+  public static register(
+    email: EmailAddress,
+    name: string,
+    now: Date,
+    language?: string,
+  ): UserRegistration {
     return {
       passwordChangedAt: now,
       email,
       name: User.normalizeName(name),
-      language: User.DEFAULT_LANGUAGE,
+      language: User.signUpLanguage(language),
       displayName: null,
       jobTitle: null,
       timeZone: User.DEFAULT_TIME_ZONE,
@@ -454,6 +467,21 @@ export class User {
       throw new InvalidUserNameError();
     }
     return trimmed;
+  }
+
+  /**
+   * Method signUpLanguage
+   *
+   * @description
+   * The language a sign-up gives the account (policy `signUpLanguage`): a valid BCP 47 tag as
+   * sent, reduced to its language, script and region beyond `LANGUAGE_MAX_LENGTH`; `en` when the
+   * sign-up sends none or a value the platform's BCP 47 parser refuses.
+   *
+   * @param {string | undefined} language - The value the sign-up carries, or `undefined`.
+   * @returns {string} The language of the account.
+   */
+  private static signUpLanguage(language: string | undefined): string {
+    return signUpLanguage(language, User.DEFAULT_LANGUAGE, User.LANGUAGE_MAX_LENGTH);
   }
 
   /**
@@ -619,23 +647,25 @@ export class User {
    *
    * @description
    * A new accepted sign-up of the address of this unverified account: the account keeps its id and
-   * takes the new name, with the next version (`user.signed-up.v1`, "emitted again with the next
-   * version"), and counts one more sign-up, so its verification now needs the password of this
-   * sign-up.
+   * takes the new name and the language of the new sign-up, `en` when it carries none, with the
+   * next version (`user.signed-up.v1`, "emitted again with the next version"), and counts one more
+   * sign-up, so its verification now needs the password of this sign-up.
    *
    * @param {string} name - The full name of the new sign-up.
    * @param {Date} now - When the new sign-up sets the password.
+   * @param {string} [language] - BCP 47 tag the new sign-up carries; `en` without one.
    * @returns {User} The account after the sign-up.
    * @throws {EmailAlreadyVerifiedError} When the address is verified: the sign-up is refused.
    * @throws {InvalidUserNameError} When the trimmed name is empty or too long.
    */
-  public replaceRegistration(name: string, now: Date): User {
+  public replaceRegistration(name: string, now: Date, language?: string): User {
     if (this.isVerified) {
       throw new EmailAlreadyVerifiedError();
     }
     return new User({
       ...this.state,
       name: User.normalizeName(name),
+      language: User.signUpLanguage(language),
       passwordChangedAt: now,
       version: this.state.version + 1,
       signUpCount: this.state.signUpCount + 1,

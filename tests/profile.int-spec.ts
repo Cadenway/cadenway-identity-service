@@ -201,9 +201,9 @@ describe('identity-service profile', () => {
     await runMigrator();
     migrator = new pg.Pool({ connectionString: migratorUrl, max: 1 });
     await migrator.query(
-      `insert into users (id, email, name, email_verified_at, version)
-       values ($1, 'camille.martin@ateliernord.fr', 'Camille Martin', now(), 2),
-              ($2, 'ines.robert@ateliernord.fr', 'Inès Robert', now(), 2)`,
+      `insert into users (id, email, name, language, email_verified_at, version)
+       values ($1, 'camille.martin@ateliernord.fr', 'Camille Martin', 'fr', now(), 2),
+              ($2, 'ines.robert@ateliernord.fr', 'Inès Robert', 'fr', now(), 2)`,
       [camilleId, inesId],
     );
 
