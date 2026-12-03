@@ -185,6 +185,7 @@ interface IssuedCodeMessage {
   readonly codeId: string;
   readonly purpose: string;
   readonly code: string;
+  readonly language: string;
   readonly [member: string]: unknown;
 }
 
@@ -1088,6 +1089,7 @@ describe('identity-service authentication flows', () => {
         email: 'Camille.Martin@AtelierNord.fr',
         password,
         acceptTerms: true,
+        language: 'fr',
       });
 
       expect(response.status).toBe(202);
@@ -1206,6 +1208,7 @@ describe('identity-service authentication flows', () => {
         ...camille,
         password,
         acceptTerms: true,
+        language: 'fr',
       });
 
       expect(response.status).toBe(202);
@@ -1228,6 +1231,78 @@ describe('identity-service authentication flows', () => {
         expect(old.status).toBe(422);
         expect(old.body).toMatchObject({ code: 'auth.code-expired' });
       }
+    });
+
+    it('creates each account in the language of its sign-up, en without one, which the event and the code carry', async () => {
+      const languages = [undefined, 'en', 'fr', 'FR-ca'] as const;
+      const emails = languages.map(() => `atelier-nord-${randomUUID()}@ateliernord.fr`);
+
+      for (const [index, language] of languages.entries()) {
+        const response = await post('/internal/v1/auth/sign-up', {
+          name: 'Camille Martin',
+          email: emails[index],
+          password,
+          acceptTerms: true,
+          ...(language === undefined ? {} : { language }),
+        });
+        expect(response.status).toBe(202);
+      }
+
+      const expected = ['en', 'en', 'fr', 'FR-ca'];
+      const stored = await migrator.query<{ email: string; language: string }>(
+        'select email, language from users where email = any($1)',
+        [emails],
+      );
+      expect(
+        emails.map((email) => stored.rows.find((row) => row.email === email)?.language),
+      ).toEqual(expected);
+      const signedUp = await systemQuery<{ email: string; language: string }>(
+        `select payload->>'email' as email, payload->>'language' as language from outbox_events
+          where event_name = 'user.signed-up.v1' and payload->>'email' = any($1)`,
+        [emails],
+      );
+      expect(emails.map((email) => signedUp.find((row) => row.email === email)?.language)).toEqual(
+        expected,
+      );
+      const codes: string[] = [];
+      for (const email of emails) {
+        codes.push((await issuedCode(email, 'email-verification')).language);
+      }
+      expect(codes).toEqual(expected);
+    });
+
+    it('replaces the language of an unverified account on a repeated sign-up, en without one', async () => {
+      const email = `atelier-nord-${randomUUID()}@ateliernord.fr`;
+      const signUp = (language?: string) =>
+        post('/internal/v1/auth/sign-up', {
+          name: 'Camille Martin',
+          email,
+          password,
+          acceptTerms: true,
+          ...(language === undefined ? {} : { language }),
+        });
+      expect((await signUp('FR-ca')).status).toBe(202);
+      expect((await issuedCode(email, 'email-verification')).language).toBe('FR-ca');
+      await passThrottle(email);
+
+      expect((await signUp()).status).toBe(202);
+
+      const stored = await migrator.query<{ language: string }>(
+        'select language from users where email = $1',
+        [email],
+      );
+      expect(stored.rows).toEqual([{ language: 'en' }]);
+      const signedUp = await systemQuery<{ version: number; language: string }>(
+        `select (payload->>'version')::int as version, payload->>'language' as language
+           from outbox_events where event_name = 'user.signed-up.v1' and payload->>'email' = $1
+          order by created_at`,
+        [email],
+      );
+      expect(signedUp).toEqual([
+        { version: 1, language: 'FR-ca' },
+        { version: 2, language: 'en' },
+      ]);
+      expect((await issuedCode(email, 'email-verification')).language).toBe('en');
     });
   });
 

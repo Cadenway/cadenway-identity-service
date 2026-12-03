@@ -23,8 +23,10 @@ import type { SignUpInput } from './sign-up.input.js';
  * Class SignUp
  *
  * @description
- * Creates an unverified account, or replaces the name and password of an account whose address is
- * not verified yet, and issues an `email-verification` code (`POST /internal/v1/auth/sign-up`).
+ * Creates an unverified account, or replaces the name, password and language of an account whose
+ * address is not verified yet, and issues an `email-verification` code
+ * (`POST /internal/v1/auth/sign-up`). The account is in the language of the sign-up, `en` when it
+ * carries none, and `user.signed-up.v1` and the code (`one-time-code.issued.v1`) carry it.
  *
  * Refusals, in this order, and nothing is written for any of them: `auth.terms-not-accepted`,
  * `auth.password-too-short`, `auth.password-compromised`, `auth.email-taken` (a verified account
@@ -162,7 +164,7 @@ export class SignUp {
       if ('reason' in accepted) {
         throw new AccountRefusal(accepted);
       }
-      const user: User = await this.register(store, email, input.name, existing, now);
+      const user: User = await this.register(store, email, input, existing, now);
       await store.credentials.save(user.id, passwordHash);
       await store.codeRequests.save(email, accepted.throttle);
       await store.events.userSignedUp(user);
@@ -182,11 +184,12 @@ export class SignUp {
    *
    * @description
    * Creates the account of a first sign-up, or signs up again the unverified account of the
-   * address, which keeps its id and takes the next version.
+   * address, which keeps its id and takes the next version. Either way the account takes the name
+   * and the language of this sign-up, `en` when it carries none.
    *
    * @param {AccountsStore} store - The repositories of the transaction.
    * @param {EmailAddress} email - The normalized address.
-   * @param {string} name - The full name as typed.
+   * @param {SignUpInput} input - The sign-up: its name as typed and its language.
    * @param {User | null} existing - The unverified account of the address, locked, or `null`.
    * @param {Date} now - When the sign-up sets the password.
    * @returns {Promise<User>} The account after the sign-up.
@@ -194,14 +197,14 @@ export class SignUp {
   private async register(
     store: AccountsStore,
     email: EmailAddress,
-    name: string,
+    input: SignUpInput,
     existing: User | null,
     now: Date,
   ): Promise<User> {
     if (existing === null) {
-      return store.users.insert(User.register(email, name, now));
+      return store.users.insert(User.register(email, input.name, now, input.language));
     }
-    const replaced: User = existing.replaceRegistration(name, now);
+    const replaced: User = existing.replaceRegistration(input.name, now, input.language);
     await store.users.update(replaced);
     return replaced;
   }

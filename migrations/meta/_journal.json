@@ -127,6 +127,13 @@
       "when": 1796250563163,
       "tag": "0017_sign_in_provider_client_id",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1796287587001,
+      "tag": "0018_account_language_default",
+      "breakpoints": true
     }
   ]
 }

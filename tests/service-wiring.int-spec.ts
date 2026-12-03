@@ -125,7 +125,7 @@ const businessTables = [
 const allTables = [...platformTables, ...businessTables].sort();
 
 /** Migrations of `migrations/meta/_journal.json`. */
-const migrationCount = 18;
+const migrationCount = 19;
 
 /**
  * Runs `docker compose` on the throwaway project.
@@ -403,6 +403,15 @@ describe('identity-service wiring', () => {
       allTables.map((tablename) => ({ tablename, tableowner: 'identity_migrator' })),
     );
     expect(journal.rows).toEqual([{ applied: migrationCount }]);
+  });
+
+  it('gives an account inserted without a language the en of the contract (migration 0018)', async () => {
+    const column = await migrator.query<{ column_default: string }>(
+      `select column_default from information_schema.columns
+        where table_schema = 'public' and table_name = 'users' and column_name = 'language'`,
+    );
+
+    expect(column.rows).toEqual([{ column_default: "'en'::text" }]);
   });
 
   it('applies nothing when the migrator runs again', async () => {

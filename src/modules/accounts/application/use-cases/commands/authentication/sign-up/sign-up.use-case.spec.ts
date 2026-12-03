@@ -76,6 +76,53 @@ describe('SignUp', () => {
     });
   });
 
+  it.each([
+    { language: 'en', expected: 'en' },
+    { language: 'fr', expected: 'fr' },
+    { language: 'FR-ca', expected: 'FR-ca' },
+    { language: undefined, expected: 'en' },
+  ])(
+    'creates the account in the language of the sign-up ($language gives $expected), which the event and the code carry',
+    async ({ language, expected }: { language: string | undefined; expected: string }) => {
+      await signUp.execute({ ...SIGN_UP, ...(language === undefined ? {} : { language }) });
+
+      expect(accounts.userByEmail(SIGN_UP.email)?.language).toBe(expected);
+      expect(accounts.state.events).toEqual([
+        expect.objectContaining({
+          name: 'user.signed-up.v1',
+          user: expect.objectContaining({ language: expected }) as unknown,
+        }),
+        expect.objectContaining({
+          name: 'one-time-code.issued.v1',
+          issued: expect.objectContaining({
+            purpose: 'email-verification',
+            user: expect.objectContaining({ language: expected }) as unknown,
+          }) as unknown,
+        }),
+      ]);
+    },
+  );
+
+  it('replaces the language of an unverified account with the one of the new sign-up, English without one', async () => {
+    await signUp.execute({ ...SIGN_UP, language: 'fr' });
+    clock.advance(30_000);
+    await signUp.execute({ ...SIGN_UP, language: 'FR-ca' });
+    expect(accounts.userByEmail(SIGN_UP.email)?.language).toBe('FR-ca');
+    clock.advance(30_000);
+
+    await signUp.execute(SIGN_UP);
+
+    expect(accounts.userByEmail(SIGN_UP.email)?.language).toBe('en');
+    expect(
+      accounts.state.events.map((event: RecordedEvent) => {
+        if (event.name === 'one-time-code.issued.v1') {
+          return event.issued.user.language;
+        }
+        return 'user' in event ? event.user.language : null;
+      }),
+    ).toEqual(['fr', 'fr', 'FR-ca', 'FR-ca', 'en', 'en']);
+  });
+
   it('refuses, in order, the terms, a short password and a compromised one, writing nothing', async () => {
     await expect(
       signUp.execute({ ...SIGN_UP, acceptTerms: false, password: 'court' }),

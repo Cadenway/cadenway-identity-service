@@ -54,7 +54,7 @@ function unverified(): User {
 }
 
 describe('User', () => {
-  it('registers an unverified account at version 1, in French, with the name trimmed', () => {
+  it('registers an unverified account at version 1, in English without a language, with the name trimmed', () => {
     const registration: UserRegistration = User.register(
       CAMILLE,
       '  Camille Martin ',
@@ -64,7 +64,7 @@ describe('User', () => {
     expect(registration).toEqual({
       email: CAMILLE,
       name: 'Camille Martin',
-      language: 'fr',
+      language: 'en',
       displayName: null,
       jobTitle: null,
       timeZone: 'Europe/Paris',
@@ -73,6 +73,30 @@ describe('User', () => {
       signUpCount: 1,
       passwordChangedAt: SIGNED_UP_AT,
     });
+  });
+
+  it('registers the account in the language of the sign-up, its tag kept as sent', () => {
+    expect(User.register(CAMILLE, 'Camille Martin', SIGNED_UP_AT, 'en').language).toBe('en');
+    expect(User.register(CAMILLE, 'Camille Martin', SIGNED_UP_AT, 'fr').language).toBe('fr');
+    expect(User.register(CAMILLE, 'Camille Martin', SIGNED_UP_AT, 'FR-ca').language).toBe('FR-ca');
+  });
+
+  it('registers the account in English when the language of the sign-up cannot be a tag', () => {
+    expect(User.register(CAMILLE, 'Camille Martin', SIGNED_UP_AT, '').language).toBe('en');
+    expect(User.register(CAMILLE, 'Camille Martin', SIGNED_UP_AT, '   ').language).toBe('en');
+    expect(
+      User.register(CAMILLE, 'Camille Martin', SIGNED_UP_AT, `fr-${'x'.repeat(33)}`).language,
+    ).toBe('en');
+    expect(
+      User.register(CAMILLE, 'Camille Martin', SIGNED_UP_AT, `fr-${'x'.repeat(32)}`).language,
+    ).toBe(`fr-${'x'.repeat(32)}`);
+  });
+
+  it('replaces the language of an unverified account with the one of the new sign-up, English without one', () => {
+    expect(unverified().replaceRegistration('Camille M.', SIGNED_UP_AT, 'FR-ca').language).toBe(
+      'FR-ca',
+    );
+    expect(unverified().replaceRegistration('Camille M.', SIGNED_UP_AT).language).toBe('en');
   });
 
   it('refuses a name of spaces only, and one longer than 120 characters', () => {

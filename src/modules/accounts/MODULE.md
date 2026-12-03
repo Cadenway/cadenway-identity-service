@@ -464,8 +464,13 @@ None.
   list of compromised passwords (a short repository-authored list until the provenance of the full
   list is decided). The same rules apply to a change and a reset (decision 1 of P2c).
 - A verified address cannot be signed up again (`auth.email-taken`); an unverified one keeps its
-  account id and takes the new name and password, with the next version and one more accepted
-  sign-up (a refused sign-up changes nothing).
+  account id and takes the new name, password and language, with the next version and one more
+  accepted sign-up (a refused sign-up changes nothing).
+- The language of a new account is the `language` of its sign-up, a BCP 47 tag kept as sent, `en`
+  when the sign-up carries none (`@cadenway/contracts` 0.61.0); `user.signed-up.v1`, the sign-up
+  code and every later e-mail event carry the account's language, and notification-service writes in
+  French when the tag, compared without regard to case, is `fr` or starts with `fr-`. Accounts
+  created before keep their language.
 - The verification is bound to the password of the latest sign-up (`@cadenway/contracts` 0.4.0).
   The code is checked first: a wrong or unusable one answers `auth.code-invalid` or
   `auth.code-expired` whatever `password` holds. With the right code, a `password` that differs
@@ -823,6 +828,11 @@ the sessions, api-tokens and memberships modules join the transaction of the use
   four languages of the contract, runs in the HTTP adapter: the time zone database is data of the
   runtime, kept at the edge, and the language enumeration is the contract's schema. The domain
   checks that both are set and not too long.
+- The `language` of a sign-up is any string in the contract's schema, so no sign-up is refused for
+  it; a value that cannot be a tag (empty once trimmed, or longer than the 35 characters BCP 47 asks
+  implementations to support) counts as none and gives `en`, since every account has a language.
+  Migration 0018 moves the column default from `fr` to `en` without rewriting a row; every insert
+  writes the language anyway.
 - The order of the checks where the contract names none: the account and the session of the request
   (`404`) come before every other refusal of a route of the account, since they address the request.
   For the deletion, the ownership (`409`) is then checked before the recent authentication (`403`),
