@@ -18,7 +18,7 @@ function language(value: string | undefined): string {
 
 describe('signUpLanguage', () => {
   it.each(['en', 'fr', 'FR-ca', 'fr-FR', 'zh-Hant-TW', 'es-419', 'de-CH-1996', 'sr-Latn-RS'])(
-    'keeps the well-formed tag %s exactly as sent',
+    'keeps the valid tag %s exactly as sent',
     (tag: string) => {
       expect(language(tag)).toBe(tag);
     },
@@ -34,6 +34,7 @@ describe('signUpLanguage', () => {
     ' fr',
     'fr ',
     'fr\u0000',
+    'fr\n',
     'f',
     'français',
     'abcd',
@@ -41,24 +42,31 @@ describe('signUpLanguage', () => {
     'fr-',
     'fr_FR',
     'fr-toolongsub',
+    'fr-u',
+    'fr-FR-CA',
+    'zh-yue-Hant-HK-u-ca-gregory-nu-hanidec',
     'x-private',
     'i-klingon',
-  ])('gives en for %j, which is not a well-formed tag', (value: string) => {
+  ])('gives en for %j, which the BCP 47 parser refuses', (value: string) => {
     expect(language(value)).toBe('en');
   });
 
-  it('reduces a well-formed tag longer than 35 characters to its language, script and region', () => {
+  it('reduces a valid tag longer than 35 characters to its language, script and region', () => {
     expect(language('fr-FR-u-ca-gregory-hc-h23-nu-latn-tz-frpar')).toBe('fr-FR');
-    expect(language('FR-ca-u-ca-gregory-hc-h23-nu-latn-tz-frpar')).toBe('FR-ca');
+    expect(language('FR-ca-u-ca-gregory-hc-h23-nu-latn-tz-frpar')).toBe('fr-CA');
     expect(language('sr-Latn-RS-u-ca-gregory-hc-h23-nu-latn-tz')).toBe('sr-Latn-RS');
-    expect(language('zh-yue-HK-u-ca-gregory-hc-h23-nu-latn-tz-x')).toBe('zh');
-    expect(language('fr-u-ca-gregory-hc-h23-nu-latn-tz-frpar-x')).toBe('fr');
+    expect(language('yue-Hant-HK-u-ca-gregory-nu-hanidec-hc-h23')).toBe('yue-Hant-HK');
+    expect(language('fr-u-ca-gregory-hc-h23-nu-latn-tz-frpar-ms-uksystem')).toBe('fr');
   });
 
-  it('keeps a well-formed tag of exactly 35 characters', () => {
+  it('keeps a valid tag of exactly 35 characters', () => {
     const tag = 'fr-FR-u-ca-gregory-hc-h23-nu-latnxx';
 
     expect(tag).toHaveLength(35);
     expect(language(tag)).toBe(tag);
+  });
+
+  it('gives the fallback when even the reduced tag is longer than the bound', () => {
+    expect(signUpLanguage('sr-Latn-RS-u-ca-gregory', 'en', 8)).toBe('en');
   });
 });

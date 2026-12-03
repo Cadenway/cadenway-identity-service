@@ -42,8 +42,8 @@ import type { UserState } from './user-state.aggregate.js';
  * - the language of the account is the BCP 47 tag of its latest sign-up, kept as sent, `en` when
  *   the sign-up carries none (`Language` and `signUpInternal`, `@cadenway/contracts` 0.61.0); a
  *   repeated sign-up of an unverified address replaces it the same way. The schema refuses no
- *   string, so a value that is not a well-formed tag counts as none, and a well-formed tag longer
- *   than the 35 characters of `LANGUAGE_MAX_LENGTH` keeps its language, script and region subtags
+ *   string, so a value the platform's BCP 47 parser refuses counts as none, and a valid tag longer
+ *   than the 35 characters of `LANGUAGE_MAX_LENGTH` keeps its language, script and region
  *   (policy `signUpLanguage`);
  * - the profile ("Profil" of the mockup, `PATCH /v1/me` of `openapi/public/auth.yaml`) changes by
  *   a merge patch: a member left out is kept, `null` clears the display name or the job title; the
@@ -473,9 +473,9 @@ export class User {
    * Method signUpLanguage
    *
    * @description
-   * The language a sign-up gives the account (policy `signUpLanguage`): a well-formed tag as
+   * The language a sign-up gives the account (policy `signUpLanguage`): a valid BCP 47 tag as
    * sent, reduced to its language, script and region beyond `LANGUAGE_MAX_LENGTH`; `en` when the
-   * sign-up sends none or a value that is not a well-formed tag.
+   * sign-up sends none or a value the platform's BCP 47 parser refuses.
    *
    * @param {string | undefined} language - The value the sign-up carries, or `undefined`.
    * @returns {string} The language of the account.

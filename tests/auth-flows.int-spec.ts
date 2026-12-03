@@ -1305,33 +1305,38 @@ describe('identity-service authentication flows', () => {
       expect((await issuedCode(email, 'email-verification')).language).toBe('en');
     });
 
-    it('signs up with a language that is not a well-formed tag in en, and keeps the language and region of an over-long one', async () => {
-      const malformed = `atelier-nord-${randomUUID()}@ateliernord.fr`;
-      const overLong = `atelier-nord-${randomUUID()}@ateliernord.fr`;
-      const signUp = (email: string, language: string) =>
-        post('/internal/v1/auth/sign-up', {
+    it('signs up in en with a language the BCP 47 parser refuses, and keeps the language and region of an over-long one', async () => {
+      const cases = [
+        { language: 'fr\u0000', expected: 'en' },
+        { language: 'fr-u', expected: 'en' },
+        { language: 'fr-FR-u-ca-gregory-hc-h23-nu-latn-tz-frpar', expected: 'fr-FR' },
+      ].map((entry) => ({ ...entry, email: `atelier-nord-${randomUUID()}@ateliernord.fr` }));
+
+      for (const { email, language } of cases) {
+        const response = await post('/internal/v1/auth/sign-up', {
           name: 'Camille Martin',
           email,
           password,
           acceptTerms: true,
           language,
         });
+        expect(response.status).toBe(202);
+      }
 
-      expect((await signUp(malformed, 'fr\u0000')).status).toBe(202);
-      expect((await signUp(overLong, 'fr-FR-u-ca-gregory-hc-h23-nu-latn-tz-frpar')).status).toBe(
-        202,
-      );
-
-      const stored = await migrator.query<{ email: string; language: string }>(
-        'select email, language from users where email = any($1) order by email = $2 desc',
-        [[malformed, overLong], malformed],
-      );
-      expect(stored.rows).toEqual([
-        { email: malformed, language: 'en' },
-        { email: overLong, language: 'fr-FR' },
-      ]);
-      expect((await issuedCode(malformed, 'email-verification')).language).toBe('en');
-      expect((await issuedCode(overLong, 'email-verification')).language).toBe('fr-FR');
+      for (const { email, expected } of cases) {
+        const stored = await migrator.query<{ language: string }>(
+          'select language from users where email = $1',
+          [email],
+        );
+        expect(stored.rows).toEqual([{ language: expected }]);
+        const signedUp = await systemQuery<{ language: string }>(
+          `select payload->>'language' as language from outbox_events
+            where event_name = 'user.signed-up.v1' and payload->>'email' = $1`,
+          [email],
+        );
+        expect(signedUp).toEqual([{ language: expected }]);
+        expect((await issuedCode(email, 'email-verification')).language).toBe(expected);
+      }
     });
   });
 

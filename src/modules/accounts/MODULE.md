@@ -829,13 +829,14 @@ the sessions, api-tokens and memberships modules join the transaction of the use
   runtime, kept at the edge, and the language enumeration is the contract's schema. The domain
   checks that both are set and not too long.
 - The `language` of a sign-up is any string in the contract's schema, so no sign-up is refused for
-  it. A well-formed tag (a language subtag of 2 to 3 or 5 to 8 ASCII letters, then subtags of 1 to
-  8 ASCII letters or digits, separated by hyphens) is kept exactly as sent. One longer than the 35
-  characters BCP 47 asks implementations to support, the bound of the profile's language too, keeps
-  its leading language, script and region subtags (`fr-FR-u-ca-gregory-hc-h23-nu-latn-tz-frpar`
-  gives `fr-FR`), so its e-mails stay in its language. Any other value (empty, spaces, control
-  characters such as NUL, which PostgreSQL refuses in `text`, private-use `x-` and grandfathered
-  irregular tags) counts as none and gives `en`.
+  it. The platform's BCP 47 parser decides what a tag is, not a hand-written pattern: a value for
+  which `Intl.getCanonicalLocales` throws counts as none and gives `en` (empty, spaces, control
+  characters such as NUL, which PostgreSQL refuses in `text`, `fr-u`, `fr-FR-CA`, an extended
+  language subtag such as `zh-yue`, private-use `x-` and grandfathered irregular tags). A valid tag
+  is kept exactly as sent. One longer than the 35 characters BCP 47 asks implementations to
+  support, the bound of the profile's language too, is reduced to the language, script and region
+  `Intl.Locale` reads from it, in their canonical case (`fr-FR-u-ca-gregory-hc-h23-nu-latn-tz-frpar`
+  gives `fr-FR`), so its e-mails stay in its language; `en` if even that exceeds 35 characters.
   Migration 0018 moves the column default from `fr` to `en` without rewriting a row; every insert
   writes the language anyway.
 - The order of the checks where the contract names none: the account and the session of the request
