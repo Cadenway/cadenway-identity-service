@@ -8,7 +8,7 @@ import type { OneTimeCodePurpose } from '../../../domain/value-objects/one-time-
  * @description
  * What the email of a new code needs: the code itself travels in the restricted event only.
  */
-export interface IssuedCode {
+export interface IssuedCode<Purpose extends OneTimeCodePurpose = OneTimeCodePurpose> {
   // #region Properties
   /**
    * Property codeId
@@ -41,7 +41,7 @@ export interface IssuedCode {
    * @type {OneTimeCodePurpose}
    * @readonly
    */
-  readonly purpose: OneTimeCodePurpose;
+  readonly purpose: Purpose;
 
   /**
    * Property code

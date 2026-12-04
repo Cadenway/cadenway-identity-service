@@ -1,5 +1,6 @@
 import type { User } from '../../../../../domain/aggregates/account/user.aggregate.js';
 import type { EmailAddress } from '../../../../../domain/value-objects/email/email-address.value-object.js';
+import type { OneTimeCodePurpose } from '../../../../../domain/value-objects/one-time-code-purpose/one-time-code-purpose.value-object.js';
 import type { IssuedCode } from '../../../../models/authentication/issued-code.model.js';
 import type { IssuedResetLink } from '../../../../models/password-reset/issued-reset-link.model.js';
 import type { TwoStepSummary } from '../../../../models/two-step/two-step-summary.model.js';
@@ -58,7 +59,12 @@ export interface AccountEvents {
    * @param {IssuedCode} issued - The code and its recipient.
    * @returns {Promise<void>} Resolves once appended.
    */
-  oneTimeCodeIssued(issued: IssuedCode): Promise<void>;
+  oneTimeCodeIssued(
+    issued: IssuedCode<Exclude<OneTimeCodePurpose, 'reauthentication'>>,
+  ): Promise<void>;
+
+  /** Appends the restricted reauthentication email-code event in the same transaction. */
+  reauthenticationCodeIssued(issued: IssuedCode<'reauthentication'>): Promise<void>;
 
   /**
    * Method passwordResetLinkIssued

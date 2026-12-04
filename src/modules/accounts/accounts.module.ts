@@ -40,7 +40,12 @@ import { enqueueDueAccountDeletionsProvider } from './composition/providers/use-
 import { getNotificationRecipientProvider } from './composition/providers/use-cases/accounts/get-notification-recipient.provider.js';
 import { getUserProvider } from './composition/providers/use-cases/accounts/get-user.provider.js';
 import { inspectPasswordResetLinkProvider } from './composition/providers/use-cases/accounts/inspect-password-reset-link.provider.js';
+import { getAccountRecentAuthenticationProvider } from './composition/providers/use-cases/accounts/get-account-recent-authentication.provider.js';
 import { reauthenticateProvider } from './composition/providers/use-cases/accounts/reauthenticate.provider.js';
+import {
+  reauthenticateWithEmailCodeProvider,
+  requestReauthenticationEmailCodeProvider,
+} from './composition/providers/use-cases/accounts/reauthentication-email-code.provider.js';
 import { requestEmailChangeProvider } from './composition/providers/use-cases/accounts/request-email-change.provider.js';
 import { requestPasswordResetProvider } from './composition/providers/use-cases/accounts/request-password-reset.provider.js';
 import { requestSignInCodeProvider } from './composition/providers/use-cases/accounts/request-sign-in-code.provider.js';
@@ -79,6 +84,7 @@ import { FederatedSignUpController } from './presentation/http/controllers/authe
 import { EnabledSignInProvidersController } from './presentation/http/controllers/federated-sign-in/enabled-sign-in-providers.controller.js';
 import { SignInProvidersController } from './presentation/http/controllers/federated-sign-in/sign-in-providers.controller.js';
 import { ReauthenticationController } from './presentation/http/controllers/authentication/reauthentication.controller.js';
+import { RecentAuthenticationController } from './presentation/http/controllers/authentication/recent-authentication.controller.js';
 import { SignInChallengeController } from './presentation/http/controllers/authentication/sign-in-challenge.controller.js';
 import { AvatarsController } from './presentation/http/controllers/avatar/avatars.controller.js';
 import { PasswordResetController } from './presentation/http/controllers/password-reset/password-reset.controller.js';
@@ -116,6 +122,7 @@ import { TwoStepVerificationController } from './presentation/http/controllers/t
     SignInChallengeController,
     PasswordResetController,
     ReauthenticationController,
+    RecentAuthenticationController,
     UsersController,
     NotificationRecipientController,
     VerifiedEmailController,
@@ -165,6 +172,9 @@ import { TwoStepVerificationController } from './presentation/http/controllers/t
     getNotificationRecipientProvider,
     updateUserProfileProvider,
     reauthenticateProvider,
+    reauthenticateWithEmailCodeProvider,
+    requestReauthenticationEmailCodeProvider,
+    getAccountRecentAuthenticationProvider,
     changePasswordProvider,
     requestPasswordResetProvider,
     inspectPasswordResetLinkProvider,

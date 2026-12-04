@@ -21,6 +21,7 @@ import {
   lockoutRefusal,
   refuseWrongAnswer,
 } from '../../../../services/two-step/challenge-answers.service.js';
+import { reauthenticationRequired } from '../../../../services/two-step/recent-authentication.service.js';
 import type { ReauthenticateInput } from './reauthenticate.input.js';
 
 /**
@@ -203,7 +204,13 @@ export class Reauthenticate {
           return { reason: 'session-not-found' };
         }
         if ((await store.twoStep.find(user.id)) !== null) {
-          return { reason: 'reauthentication-required', methods: ['authenticator-app'] };
+          return reauthenticationRequired(store, user.id);
+        }
+        if (
+          (await store.credentials.findHash(user.id)) === null &&
+          (await store.hasLinkedSocialProvider(user.id))
+        ) {
+          return reauthenticationRequired(store, user.id);
         }
         const counted: PasswordFailure | Refusal = await countPasswordAttempt(
           store,
@@ -241,7 +248,7 @@ export class Reauthenticate {
           return wrongPasswordRefusal(attempt.failure);
         }
         if ((await store.twoStep.find(user.id)) !== null) {
-          return { reason: 'reauthentication-required', methods: ['authenticator-app'] };
+          return reauthenticationRequired(store, user.id);
         }
         return (
           (await this.sessions.authenticate(actorUserId, sessionId, 'password')) ?? {
@@ -284,6 +291,14 @@ export class Reauthenticate {
         const verification: TwoStepVerification | null = await store.twoStep.lock(user.id);
         if (verification === null) {
           return { reason: 'two-step-not-enabled' };
+        }
+        if (
+          user.isVerified &&
+          user.deleteAt === null &&
+          (await store.credentials.findHash(user.id)) === null &&
+          (await store.hasLinkedSocialProvider(user.id))
+        ) {
+          return reauthenticationRequired(store, user.id);
         }
         const locked: Refusal | null = lockoutRefusal(verification, now);
         if (locked !== null) {

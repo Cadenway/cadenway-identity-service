@@ -58,12 +58,12 @@ export const accountSessionsProvider: FactoryProvider<AccountSessions> = {
     authenticate: async (
       userId: string,
       sessionId: string,
-      method: 'password' | 'two-step',
+      method: 'password' | 'email-code' | 'two-step',
     ): Promise<RecentAuthentication | null> => {
       const recent: AuthenticateSessionOutput | null = await authenticateSession.execute({
         userId,
         sessionId,
-        method,
+        method: method === 'email-code' ? 'password' : method,
       });
       return recent === null
         ? null

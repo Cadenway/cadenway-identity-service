@@ -41,6 +41,9 @@ export interface OneTimeCodeState {
    */
   readonly purpose: OneTimeCodePurpose;
 
+  /** The session that requested a reauthentication code. Other purposes are session-independent. */
+  readonly sessionId: string | null;
+
   /**
    * Property codeHash
    *

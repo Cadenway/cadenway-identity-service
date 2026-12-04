@@ -6,15 +6,15 @@ import { zodDto } from '@cadenway/nest-common';
  *
  * @description
  * The body of `POST /internal/v1/sessions/{sessionId}/reauthentication`: the password of an account
- * without two-step verification, or a code of the authenticator app of an account with it, never
- * logged. Both or neither answer `400 request.invalid`, as the contract says it is checked here.
+ * without two-step verification, an authenticator code, or the email challenge with any
+ * required authenticator proof. A mixed password or an empty body answers `400 request.invalid`.
  */
 export class ReauthenticateBody extends zodDto(
   ReauthenticateInternalBody.refine(
-    (body: {
-      readonly password?: string | undefined;
-      readonly code?: string | undefined;
-    }): boolean => (body.password === undefined) !== (body.code === undefined),
-    { error: 'Expected exactly one of password and code' },
+    ({ password, code, emailCode }): boolean =>
+      password === undefined
+        ? code !== undefined || emailCode !== undefined
+        : code === undefined && emailCode === undefined,
+    { error: 'Expected a password or confirmation codes' },
   ),
 ) {}

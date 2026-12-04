@@ -69,15 +69,23 @@ export class HmacOneTimeCodeSecrets implements OneTimeCodeSecrets {
    * Method hash
    *
    * @description
-   * The HMAC-SHA-256 of the account, the purpose and the code, as hexadecimal.
+   * Legacy codes bind the account and purpose. Reauthentication also binds the session and
+   * verified address, so the challenge cannot survive a change of recipient.
    *
    * @param {CodeSubject} subject - The code and what it is for.
    * @returns {string} The hash.
    */
   public hash(subject: CodeSubject): string {
-    return createHmac('sha256', this.key)
-      .update(`${subject.userId}\n${subject.purpose}\n${subject.code}`)
-      .digest('hex');
+    const hmac = createHmac('sha256', this.key).update(
+      `${subject.userId}\n${subject.purpose}\n${subject.code}`,
+    );
+    if (subject.purpose === 'reauthentication') {
+      if (subject.sessionId === undefined || subject.email === undefined) {
+        throw new Error('Reauthentication codes require a session and verified address.');
+      }
+      hmac.update(JSON.stringify([subject.sessionId, subject.email]));
+    }
+    return hmac.digest('hex');
   }
   // #endregion
 }

@@ -11,9 +11,10 @@ import type { OneTimeCodeState } from './one-time-code-state.aggregate.js';
  * A single-use 6-digit code sent by email. Rules, from `asyncapi/identity-service.yaml`
  * (`one-time-code.issued.v1`), `openapi/public/auth.yaml` and the `cw-identity-security` skill:
  *
- * - a code expires 10 minutes after it is issued for `email-verification` and `sign-in` (decision 1
- *   of the walking skeleton: the 6-digit code of the screens, not a link), 15 minutes for
- *   `email-change`;
+ * - a code expires 10 minutes after it is issued for `email-verification`, `sign-in` and
+ *   `reauthentication`, 15 minutes for `email-change`;
+ * - a reauthentication code can only be used in the session that requested it, as required by the
+ *   OAuth reauthentication decision;
  * - it works once;
  * - issuing a new code for the same account and purpose makes the previous one stop working, so only
  *   the latest email holds a valid code;
@@ -46,6 +47,7 @@ export class OneTimeCode {
     'email-verification': 10 * 60_000,
     'sign-in': 10 * 60_000,
     'email-change': 15 * 60_000,
+    reauthentication: 10 * 60_000,
   };
 
   /**
@@ -126,17 +128,22 @@ export class OneTimeCode {
    * @param {OneTimeCodePurpose} purpose - What the code proves.
    * @param {string} codeHash - Keyed hash of the code.
    * @param {Date} now - When the code is issued.
+   * @param {string | null} sessionId - The authenticated session requesting reauthentication.
    * @returns {OneTimeCodeIssue} The code to store.
+   * @throws {InvalidOneTimeCodeStateError} When the session binding is inconsistent with the purpose.
    */
   public static issue(
     userId: string,
     purpose: OneTimeCodePurpose,
     codeHash: string,
     now: Date,
+    sessionId: string | null = null,
   ): OneTimeCodeIssue {
+    OneTimeCode.assertSessionBinding(purpose, sessionId);
     return {
       userId,
       purpose,
+      sessionId,
       codeHash,
       expiresAt: OneTimeCode.expiryFor(purpose, now),
     };
@@ -150,9 +157,10 @@ export class OneTimeCode {
    *
    * @param {OneTimeCodeState} state - The stored state.
    * @returns {OneTimeCode} The code.
-   * @throws {InvalidOneTimeCodeStateError} When the attempt counter is outside 0 to 5.
+   * @throws {InvalidOneTimeCodeStateError} When the attempt counter or session binding is invalid.
    */
   public static restore(state: OneTimeCodeState): OneTimeCode {
+    OneTimeCode.assertSessionBinding(state.purpose, state.sessionId);
     if (
       !Number.isInteger(state.failedAttempts) ||
       state.failedAttempts < 0 ||
@@ -161,6 +169,17 @@ export class OneTimeCode {
       throw new InvalidOneTimeCodeStateError('the failed attempts count from 0 to 5');
     }
     return new OneTimeCode(state);
+  }
+
+  /** Ensures only reauthentication codes are bound to an existing session. */
+  private static assertSessionBinding(purpose: OneTimeCodePurpose, sessionId: string | null): void {
+    if (purpose === 'reauthentication') {
+      if (sessionId === null || sessionId.trim().length === 0) {
+        throw new InvalidOneTimeCodeStateError('a reauthentication code needs a session');
+      }
+    } else if (sessionId !== null) {
+      throw new InvalidOneTimeCodeStateError('only a reauthentication code can have a session');
+    }
   }
 
   /**
@@ -209,14 +228,20 @@ export class OneTimeCode {
    *
    * @description
    * Checks a candidate. A code that no longer works answers `expired` whatever the candidate, so a
-   * guess after the limit learns nothing; a wrong candidate counts one attempt.
+   * guess after the limit learns nothing. For reauthentication a different or omitted session also
+   * answers `expired` without counting the candidate. A wrong candidate otherwise counts once.
    *
    * @param {string} candidateHash - Keyed hash of the candidate, computed like the stored one.
    * @param {Date} now - The instant of the check.
+   * @param {string | null} sessionId - The current authenticated session for reauthentication.
    * @returns {OneTimeCodeCheck} The outcome, with the code to store when it changed.
    */
-  public check(candidateHash: string, now: Date): OneTimeCodeCheck {
-    if (!this.worksAt(now)) {
+  public check(
+    candidateHash: string,
+    now: Date,
+    sessionId: string | null = null,
+  ): OneTimeCodeCheck {
+    if (this.state.sessionId !== sessionId || !this.worksAt(now)) {
       return { outcome: 'expired' };
     }
     if (OneTimeCode.sameHash(this.state.codeHash, candidateHash)) {

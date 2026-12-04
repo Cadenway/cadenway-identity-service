@@ -57,6 +57,7 @@ import { CheckOrganizationSessionAuthentication } from './public/session/check-o
 import { CheckSessionAuthentication } from './public/session/check-session-authentication.js';
 import { CountOpenSessions } from './public/session/count-open-sessions.js';
 import { EndRecentAuthentication } from './public/session/end-recent-authentication.js';
+import { GetRecentAuthentication } from './public/session/get-recent-authentication.js';
 import { ClearOrganizationSessions } from './public/session/clear-organization-sessions.js';
 import { EndOrganizationSessions } from './public/session/end-organization-sessions.js';
 import { EraseOrganizationSessionData } from './public/session/erase-organization-session-data.js';
@@ -130,6 +131,7 @@ import { RevokeUserSessions } from './public/session/revoke-user-sessions.js';
   exports: [
     OpenSession,
     CheckSessionAuthentication,
+    GetRecentAuthentication,
     CheckOrganizationSessionAuthentication,
     AuthenticateSession,
     EndRecentAuthentication,
