@@ -764,6 +764,37 @@ describe('identity-service status message', () => {
     expect(await statusEvents()).toEqual(before);
   });
 
+  it('saves and reads an expanded pictogram and appends it to the event', async () => {
+    const before = await statusEvents();
+    const current = await call('get', hugoId);
+    const currentVersion = GetStatusMessageInternalResponse.parse(current.body).version;
+    const saved = await call('put', hugoId, {
+      body: { icon: 'trophy', text: 'Celebration', clearAfter: 'never' },
+      ifMatch: `"${String(currentVersion)}"`,
+    });
+
+    expect(saved.status).toBe(200);
+    expect(saved.headers.etag).toBe(`"${String(currentVersion + 1)}"`);
+    const body = SetStatusMessageInternalResponse.parse(saved.body);
+    expect(body).toEqual({
+      statusMessage: {
+        icon: 'trophy',
+        text: 'Celebration',
+        clearAfter: 'never',
+        clearsAt: null,
+      },
+      version: currentVersion + 1,
+    });
+
+    const read = await call('get', hugoId);
+    expect(read.status).toBe(200);
+    expect(read.headers.etag).toBe(`"${String(currentVersion + 1)}"`);
+    expect(GetStatusMessageInternalResponse.parse(read.body)).toEqual(body);
+    expect((await statusEvents()).slice(before.length)).toMatchObject([
+      { userId: hugoId, version: currentVersion + 1, statusMessage: body.statusMessage },
+    ]);
+  });
+
   it('publishes the changes on evt.user.status-message-changed.v1', async () => {
     await vi.waitFor(
       async () => {
