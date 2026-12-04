@@ -15,6 +15,9 @@ import type { CompleteSocialSignInOutput } from './complete-social-sign-in.outpu
 /** What a link callback records when the provider did not verify an identity. */
 type LinkFailure = { readonly kind: 'denied' } | { readonly kind: 'failed' };
 
+/** Rolls back a provisioned account when its continuation cannot be committed. */
+class SignUpCompletionRefused extends Error {}
+
 /**
  * The part of the caller's deadline kept, after the provider answers or is given up on, to commit
  * the receipt and answer: one short transaction on the flow (and, for a sign-in, the link and the
@@ -63,15 +66,19 @@ export class CompleteSocialSignIn {
           { provider: input.provider, stateHash, browserBindingHash },
           this.clock.now(),
         );
-        return (await store.save(flow, record.version)) ? flow : null;
+        return (await store.save(flow, record.version))
+          ? { flow, signupLanguage: record.signupLanguage }
+          : null;
       } catch (error) {
         if (error instanceof FederatedSignInRefusedError) return null;
         throw error;
       }
     });
     if (claimed === null) return { kind: 'refused' };
-    const linking = claimed.intent === 'link';
-    const connection = claimed.snapshot.connection;
+    const linking = claimed.flow.intent === 'link';
+    const connection = claimed.flow.snapshot.connection;
+    const signingUp = claimed.signupLanguage !== undefined;
+    if (signingUp && (linking || connection.provider !== 'github')) return { kind: 'refused' };
     const fail = (sign: 'refused' | 'unavailable', link: LinkFailure) =>
       linking ? this.issueLink(stateHash, link) : Promise.resolve({ kind: sign } as const);
     if (input.response.outcome === 'denied') return fail('refused', { kind: 'denied' });
@@ -89,6 +96,7 @@ export class CompleteSocialSignIn {
         state: input.state,
         pkceVerifier,
         nonce,
+        ...(signingUp ? { signUp: true as const } : {}),
       });
     } catch (error) {
       if (error instanceof SocialSignInProviderError && error.kind === 'refused')
@@ -103,6 +111,54 @@ export class CompleteSocialSignIn {
     }
     if (linking) {
       return this.issueLink(stateHash, { kind: 'verified', proof }, provider.clientId);
+    }
+    if (signingUp) {
+      if (proof.registration === undefined || claimed.signupLanguage === undefined) {
+        return { kind: 'refused' };
+      }
+      const { registration } = proof;
+      const language = claimed.signupLanguage;
+      const receipt = this.credentials.receipt();
+      const identity = { ...provider.connection, subject: proof.subject };
+      try {
+        return await this.work.run(async (store): Promise<CompleteSocialSignInOutput> => {
+          const record = await store.findByStateHash(stateHash);
+          if (record?.signupLanguage !== language) return { kind: 'refused' };
+          const now = this.clock.now();
+          const label = normalizeAccountLabel(proof.accountLabel);
+          const link = await store.provisionSignUp({
+            identity,
+            clientId: provider.clientId,
+            email: registration.email,
+            name: registration.name,
+            language,
+            now,
+            accountLabel: label,
+          });
+          if (link === null) return { kind: 'refused' };
+          if (!(await store.isEligible(link.userId, connection)))
+            throw new SignUpCompletionRefused();
+          let flow;
+          try {
+            flow = record.flow.complete(proof, link, this.credentials.digest(receipt), now);
+          } catch (error) {
+            if (error instanceof FederatedSignInRefusedError) throw new SignUpCompletionRefused();
+            throw error;
+          }
+          const phase = flow.snapshot.phase;
+          if (phase.kind !== 'complete' || !(await store.save(flow, record.version, label))) {
+            throw new SignUpCompletionRefused();
+          }
+          return { kind: 'issued', receipt, expiresAt: new Date(phase.continuation.expiresAtMs) };
+        });
+      } catch (error) {
+        if (
+          error instanceof SignUpCompletionRefused ||
+          error instanceof FederatedSignInRefusedError
+        )
+          return { kind: 'refused' };
+        throw error;
+      }
     }
     const receipt = this.credentials.receipt();
     const identity = { ...provider.connection, subject: proof.subject };

@@ -38,6 +38,8 @@ export const federatedSignInFlows = pgTable(
      * outcome or flow and on a previous receipt. Kept out of `state` for the same reason.
      */
     clientId: text('client_id'),
+    /** Language of an explicitly accepted social sign-up, or null for sign-in and link flows. */
+    signupLanguage: text('signup_language'),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     version: integer('version').notNull().default(1),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -64,6 +66,10 @@ export const federatedSignInFlows = pgTable(
     check(
       'federated_sign_in_flows_client_id_check',
       sql`${table.clientId} is null or char_length(${table.clientId}) between 1 and 512`,
+    ),
+    check(
+      'federated_sign_in_flows_signup_language_check',
+      sql`${table.signupLanguage} is null or char_length(${table.signupLanguage}) between 1 and 35`,
     ),
   ],
 );

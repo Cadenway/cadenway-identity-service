@@ -2,6 +2,7 @@ import type { FederatedSignInFlow } from '../../../../../domain/aggregates/feder
 import type { FederatedIdentity } from '../../../../../domain/value-objects/federated-sign-in/federated-identity.value-object.js';
 import type { FederatedConnection } from '../../../../../domain/value-objects/federated-sign-in/federated-connection.value-object.js';
 import type { LinkedFederatedAccount } from '../../../../../domain/value-objects/federated-sign-in/linked-federated-account.value-object.js';
+import type { SocialSignUpProvisionInput } from '../../../../models/federated-sign-in/social-sign-up-provision.model.js';
 
 /** Repositories bound to one global Identity transaction. */
 export interface SocialFlowStore {
@@ -10,12 +11,17 @@ export interface SocialFlowStore {
   nextFlowId(): Promise<string>;
 
   /** Inserts an open flow under its unique state digest. */
-  insert(flow: FederatedSignInFlow): Promise<void>;
+  insert(flow: FederatedSignInFlow, signupLanguage?: string): Promise<void>;
 
   /** Locks the flow selected by its state digest until this transaction finishes. */
-  findByStateHash(
-    hash: string,
-  ): Promise<{ readonly flow: FederatedSignInFlow; readonly version: number } | null>;
+  findByStateHash(hash: string): Promise<{
+    readonly flow: FederatedSignInFlow;
+    readonly version: number;
+    readonly signupLanguage?: string;
+  } | null>;
+
+  /** Provisions a fresh account and link in the same transaction as the flow. */
+  provisionSignUp(input: SocialSignUpProvisionInput): Promise<LinkedFederatedAccount | null>;
 
   /**
    * Advances the locked phase only when its prior version still matches, writing beside the state

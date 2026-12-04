@@ -75,6 +75,7 @@ import { UsersController } from './presentation/http/controllers/accounts/users.
 import { AuthController } from './presentation/http/controllers/authentication/auth.controller.js';
 import { EraseOrganizationSamlData } from './public/federated-sign-in/erase-organization-saml-data.js';
 import { FederatedSignInController } from './presentation/http/controllers/authentication/federated-sign-in.controller.js';
+import { FederatedSignUpController } from './presentation/http/controllers/authentication/federated-sign-up.controller.js';
 import { EnabledSignInProvidersController } from './presentation/http/controllers/federated-sign-in/enabled-sign-in-providers.controller.js';
 import { SignInProvidersController } from './presentation/http/controllers/federated-sign-in/sign-in-providers.controller.js';
 import { ReauthenticationController } from './presentation/http/controllers/authentication/reauthentication.controller.js';
@@ -109,6 +110,7 @@ import { TwoStepVerificationController } from './presentation/http/controllers/t
   controllers: [
     AuthController,
     FederatedSignInController,
+    FederatedSignUpController,
     EnabledSignInProvidersController,
     SignInProvidersController,
     SignInChallengeController,

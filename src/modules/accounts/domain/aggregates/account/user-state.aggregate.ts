@@ -108,7 +108,8 @@ export interface UserState {
    * Property emailVerifiedAt
    *
    * @description
-   * When a code proved the address; `null` while the sign-up is not verified.
+   * When an email code or a new federated sign-up proved the address; `null` while the sign-up
+   * is not verified.
    *
    * @type {Date | null}
    * @readonly

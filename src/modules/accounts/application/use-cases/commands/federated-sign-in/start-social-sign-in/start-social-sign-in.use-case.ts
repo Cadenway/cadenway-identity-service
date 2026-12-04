@@ -1,10 +1,13 @@
 import { FederatedSignInFlow } from '../../../../../domain/aggregates/federated-sign-in/federated-sign-in-flow.aggregate.js';
+import { User } from '../../../../../domain/aggregates/account/user.aggregate.js';
+import { signUpLanguage } from '../../../../../domain/policies/accounts/sign-up-language.policy.js';
 import type { Clock } from '../../../../ports/outbound/clock/accounts/clock.port.js';
 import type { SocialProviderCatalog } from '../../../../ports/outbound/federation/social-sign-in/social-provider-catalog.port.js';
 import type { SocialFlowCredentials } from '../../../../ports/outbound/security/federation/social-flow-credentials.port.js';
 import type { SocialFlowUnitOfWork } from '../../../../ports/outbound/transactions/federation/social-flow-unit-of-work.port.js';
 import type { StartSocialSignInInput } from './start-social-sign-in.input.js';
 import type { StartSocialSignInOutput } from './start-social-sign-in.output.js';
+import type { SocialSignUpRequest } from '../../../../models/federated-sign-in/social-sign-up-request.model.js';
 
 /** Issues a browser-bound social sign-in before returning its provider redirect. */
 export class StartSocialSignIn {
@@ -19,8 +22,14 @@ export class StartSocialSignIn {
   // #endregion
 
   // #region Methods
-  /** Commits only hashed browser credentials and returns the new binding to the gateway. */
-  public async execute(input: StartSocialSignInInput): Promise<StartSocialSignInOutput> {
+  /** Commits the browser binding and records the language only for an accepted sign-up. */
+  public async execute(
+    input: StartSocialSignInInput | SocialSignUpRequest,
+  ): Promise<StartSocialSignInOutput> {
+    const signupLanguage =
+      'acceptTerms' in input
+        ? signUpLanguage(input.language, User.DEFAULT_LANGUAGE, User.LANGUAGE_MAX_LENGTH)
+        : undefined;
     const provider = this.providers.find(input.provider);
     if (provider?.connection.provider !== input.provider) return { kind: 'unavailable' };
     const issued = this.credentials.issue();
@@ -31,6 +40,7 @@ export class StartSocialSignIn {
         state: issued.state,
         pkceChallenge: secrets.pkceChallenge,
         nonce: secrets.nonce,
+        ...(signupLanguage === undefined ? {} : { signUp: true as const }),
       });
     } catch {
       return { kind: 'unavailable' };
@@ -47,7 +57,8 @@ export class StartSocialSignIn {
         },
         this.clock.now(),
       );
-      await store.insert(flow);
+      if (signupLanguage === undefined) await store.insert(flow);
+      else await store.insert(flow, signupLanguage);
       return flow;
     });
     return {

@@ -12,6 +12,7 @@ const challengePattern = /^[A-Za-z0-9_-]{43}$/u;
 const verifierPattern = /^[A-Za-z0-9._~-]{43,128}$/u;
 const tokenEndpoint = 'https://github.com/login/oauth/access_token';
 const userEndpoint = 'https://api.github.com/user';
+const emailEndpoint = 'https://api.github.com/user/emails?per_page=100';
 
 const tokenResponse = z.object({
   access_token: z
@@ -24,13 +25,45 @@ const tokenResponse = z.object({
 const tokenRefusal = z.object({
   error: z.enum(['bad_verification_code', 'unverified_user_email', 'access_denied']),
 });
-const userResponse = z.object({ id: z.int().positive(), login: z.unknown().optional() });
+const userResponse = z.object({
+  id: z.int().positive(),
+  login: z.unknown().optional(),
+  name: z.unknown().optional(),
+});
+const emailResponse = z.array(
+  z.object({ primary: z.boolean(), verified: z.boolean(), email: z.unknown() }),
+);
+const verifiedEmail = z.email().max(254);
+const registrationName = z.string().trim().min(1).max(120);
 // GitHub usernames: alphanumerics and single hyphens, at most 39 characters.
 const loginPattern = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/u;
 
 /** The display label of the GitHub account, `@` and its `login`, or `null` without a usable one. */
 function labelOf(login: unknown): string | null {
   return typeof login === 'string' && loginPattern.test(login) ? `@${login}` : null;
+}
+
+/** GitHub's authenticated email list is the authority for the primary verified address. */
+function registrationOf(
+  profile: z.infer<typeof userResponse>,
+  emails: unknown,
+): NonNullable<VerifiedFederatedIdentity['registration']> {
+  const parsed = emailResponse.safeParse(emails);
+  const primary = parsed.success ? parsed.data.filter((email) => email.primary) : [];
+  const [entry] = primary;
+  const address = verifiedEmail.safeParse(entry?.email);
+  const name = registrationName.safeParse(profile.name);
+  const fallback = labelOf(profile.login)?.slice(1);
+  const fullName = name.success ? name.data : fallback;
+  if (
+    primary.length !== 1 ||
+    entry?.verified !== true ||
+    !address.success ||
+    fullName === undefined
+  ) {
+    throw new SocialSignInProviderError('refused');
+  }
+  return { email: address.data, name: fullName };
 }
 
 /** Settings for the deployment's registered GitHub OAuth application. */
@@ -103,7 +136,7 @@ export class GitHubSocialProvider implements SocialSignInProvider {
     url.search = new URLSearchParams({
       client_id: this.#clientId,
       redirect_uri: this.#redirectUri,
-      scope: 'read:user',
+      scope: input.signUp ? 'read:user user:email' : 'read:user',
       state: input.state,
       code_challenge: input.pkceChallenge,
       code_challenge_method: 'S256',
@@ -123,7 +156,12 @@ export class GitHubSocialProvider implements SocialSignInProvider {
     ) {
       throw new SocialSignInProviderError('refused');
     }
-    const signal = AbortSignal.any([AbortSignal.timeout(providerTimeoutMs), input.signal]);
+    const requests = new AbortController();
+    const signal = AbortSignal.any([
+      AbortSignal.timeout(providerTimeoutMs),
+      input.signal,
+      requests.signal,
+    ]);
     try {
       const token = await this.requestJson(tokenEndpoint, {
         method: 'POST',
@@ -141,7 +179,7 @@ export class GitHubSocialProvider implements SocialSignInProvider {
       const access = tokenResponse.safeParse(token);
       if (!access.success) throw new SocialSignInProviderError('unavailable');
 
-      const user = await this.requestJson(userEndpoint, {
+      const request = {
         headers: {
           accept: 'application/vnd.github+json',
           authorization: `Bearer ${access.data.access_token}`,
@@ -149,17 +187,24 @@ export class GitHubSocialProvider implements SocialSignInProvider {
           'x-github-api-version': '2022-11-28',
         },
         signal,
-      });
+      };
+      const [user, emails] = await Promise.all([
+        this.requestJson(userEndpoint, request),
+        input.signUp ? this.requestJson(emailEndpoint, request) : undefined,
+      ]);
       const profile = userResponse.safeParse(user);
       if (!profile.success) throw new SocialSignInProviderError('refused');
       return {
         connection: this.connection,
         subject: String(profile.data.id),
         accountLabel: labelOf(profile.data.login),
+        ...(input.signUp ? { registration: registrationOf(profile.data, emails) } : {}),
       };
     } catch (error) {
       if (error instanceof SocialSignInProviderError) throw error;
       throw new SocialSignInProviderError('unavailable');
+    } finally {
+      requests.abort();
     }
   }
 
@@ -175,8 +220,10 @@ export class GitHubSocialProvider implements SocialSignInProvider {
         throw new SocialSignInProviderError('refused');
       }
       await response.body?.cancel().catch(() => undefined);
+      const cannotReadProfile = url === userEndpoint && response.status === 401;
+      const cannotReadEmail = url === emailEndpoint && [401, 403].includes(response.status);
       throw new SocialSignInProviderError(
-        url === userEndpoint && response.status === 401 ? 'refused' : 'unavailable',
+        cannotReadProfile || cannotReadEmail ? 'refused' : 'unavailable',
       );
     }
     return readGitHubJson(response);

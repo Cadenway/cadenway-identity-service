@@ -134,6 +134,13 @@
       "when": 1796287587001,
       "tag": "0018_account_language_default",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796391012099,
+      "tag": "0019_github_sign_up_flow",
+      "breakpoints": true
     }
   ]
 }

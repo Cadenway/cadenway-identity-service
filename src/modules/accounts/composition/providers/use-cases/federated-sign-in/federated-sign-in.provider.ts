@@ -30,7 +30,9 @@ import type { FederatedConnection } from '../../../../domain/value-objects/feder
 import type { LinkedFederatedAccount } from '../../../../domain/value-objects/federated-sign-in/linked-federated-account.value-object.js';
 import { digestFederatedCredential } from '../../../../infrastructure/adapters/federated-sign-in/versioned-social-flow-credentials.adapter.js';
 import { ConfiguredSamlSignInCatalog } from '../../../../infrastructure/adapters/saml/configured-saml-sign-in-catalog.adapter.js';
+import { OutboxAccountEvents } from '../../../../infrastructure/messaging/outbox/accounts/outbox-account-events.adapter.js';
 import { DrizzleSamlAssertionReplayGuard } from '../../../../infrastructure/persistence/drizzle/repositories/federated-sign-in/drizzle-saml-assertion-replay-guard.repository.js';
+import { DrizzleSocialSignUpProvisioner } from '../../../../infrastructure/persistence/drizzle/repositories/federated-sign-in/drizzle-social-sign-up.repository.js';
 import { SystemSignInProviderUnitOfWork } from '../../../../infrastructure/persistence/drizzle/transactions/federated-sign-in/system-sign-in-provider.unit-of-work.js';
 import { SystemSocialFlowUnitOfWork } from '../../../../infrastructure/persistence/drizzle/transactions/federated-sign-in/system-social-flow.unit-of-work.js';
 import { ACCOUNT_SESSIONS } from '../../../tokens/accounts/account-sessions.token.js';
@@ -148,8 +150,13 @@ export const federatedSignInProviders: readonly FactoryProvider[] = [
   },
   {
     provide: federationWork,
-    inject: [SystemTransactionRunner, FEDERATED_SIGN_IN_AUTHORITY],
-    useFactory: (runner: SystemTransactionRunner, authority: FederationAuthority) =>
+    inject: [SystemTransactionRunner, FEDERATED_SIGN_IN_AUTHORITY, OutboxWriter, OutboxRelay],
+    useFactory: (
+      runner: SystemTransactionRunner,
+      authority: FederationAuthority,
+      outbox: OutboxWriter,
+      relay: OutboxRelay,
+    ) =>
       new SystemSocialFlowUnitOfWork(
         runner,
         async (_scope, userId, connection, expectedMemberId) => {
@@ -163,6 +170,14 @@ export const federatedSignInProviders: readonly FactoryProvider[] = [
         },
         // Each flow transaction waits no longer than the deadline the API gateway forwards.
         remainingBudgetMs,
+        (scope, onAppend) =>
+          new DrizzleSocialSignUpProvisioner(
+            scope,
+            new OutboxAccountEvents(scope, outbox, onAppend),
+          ),
+        () => {
+          relay.wake();
+        },
       ),
   },
   {

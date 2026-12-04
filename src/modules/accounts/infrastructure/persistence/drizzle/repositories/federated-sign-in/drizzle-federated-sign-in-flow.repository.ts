@@ -24,6 +24,9 @@ interface StoredFlow {
    * `null`: another outcome, a sign-in flow, or a receipt of the previous release.
    */
   readonly clientId: string | null;
+
+  /** Language recorded when the browser accepted the terms for social sign-up. */
+  readonly signupLanguage?: string;
   // #endregion
 }
 
@@ -40,7 +43,7 @@ export class DrizzleFederatedSignInFlowRepository {
 
   // #region Methods
   /** Inserts a fresh flow. Its caller supplies an opaque UUID and hashed browser credentials. */
-  public async insert(flow: FederatedSignInFlow): Promise<void> {
+  public async insert(flow: FederatedSignInFlow, signupLanguage?: string): Promise<void> {
     const state = flow.snapshot;
     if (state.phase.kind !== 'open')
       throw new Error('Only an open federated flow can be inserted.');
@@ -49,6 +52,7 @@ export class DrizzleFederatedSignInFlowRepository {
       stateHash: state.stateHash,
       state,
       expiresAt: new Date(state.expiresAtMs),
+      signupLanguage: signupLanguage ?? null,
     });
   }
 
@@ -162,6 +166,7 @@ export class DrizzleFederatedSignInFlowRepository {
       version: row.version,
       accountLabel: row.accountLabelCaptured ? row.accountLabel : undefined,
       clientId: row.clientId,
+      ...(row.signupLanguage === null ? {} : { signupLanguage: row.signupLanguage }),
     };
   }
   // #endregion

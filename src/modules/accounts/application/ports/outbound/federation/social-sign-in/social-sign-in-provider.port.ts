@@ -23,6 +23,7 @@ export interface SocialSignInProvider {
     readonly state: string;
     readonly pkceChallenge: string;
     readonly nonce: string;
+    readonly signUp?: true;
   }): URL;
 
   /**
@@ -37,6 +38,7 @@ export interface SocialSignInProvider {
     readonly pkceVerifier: string;
     readonly nonce: string;
     readonly signal: AbortSignal;
+    readonly signUp?: true;
   }): Promise<VerifiedFederatedIdentity>;
   // #endregion
 }

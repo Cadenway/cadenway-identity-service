@@ -276,6 +276,7 @@ describe('configured SAML sign-in', () => {
       findLink,
       readLink,
       isEligible,
+      provisionSignUp: vi.fn(),
     };
     const work: SocialFlowUnitOfWork = { run: (stage) => stage(store) };
     return {

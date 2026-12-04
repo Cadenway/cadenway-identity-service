@@ -294,6 +294,44 @@ describe('federated sign-in persistence', () => {
     );
   });
 
+  it('preserves the sign-up language beside the claimed flow without changing ordinary flows', async () => {
+    const signUpStateHash = '4'.repeat(64);
+    const ordinaryStateHash = '5'.repeat(64);
+    const github = { provider: 'github', issuer: 'https://github.com' } as const;
+    const createFlow = (id: string, hash: string) =>
+      FederatedSignInFlow.issue(
+        { id, connection: github, stateHash: hash, browserBindingHash, persistent: false },
+        issuedAt,
+      );
+
+    await runner.run(async (scope) => {
+      const flows = new DrizzleFederatedSignInFlowRepository(scope);
+      await flows.insert(createFlow('01938f6e-0000-7000-8000-000000000075', signUpStateHash), 'fr');
+      await flows.insert(createFlow('01938f6e-0000-7000-8000-000000000076', ordinaryStateHash));
+    });
+
+    await runner.run(async (scope) => {
+      const flows = new DrizzleFederatedSignInFlowRepository(scope);
+      const signup = await flows.findByStateHash(signUpStateHash);
+      const ordinary = await flows.findByStateHash(ordinaryStateHash);
+      expect(signup?.signupLanguage).toBe('fr');
+      expect(ordinary?.signupLanguage).toBeUndefined();
+      if (signup === null) throw new Error('Missing sign-up flow.');
+      const claim = signup.flow.claim(
+        { provider: 'github', stateHash: signUpStateHash, browserBindingHash },
+        checkedAt,
+      );
+      expect(await flows.save(claim, signup.version)).toBe(true);
+    });
+    await runner.run(async (scope) => {
+      const stored = await new DrizzleFederatedSignInFlowRepository(scope).findByStateHash(
+        signUpStateHash,
+      );
+      expect(stored?.signupLanguage).toBe('fr');
+      expect(stored?.flow.snapshot.phase.kind).toBe('claimed');
+    });
+  });
+
   it('claims once, rolls back an interrupted completion and consumes an authorization refusal', async () => {
     const currentIdentity = { ...identity, subject: 'subject-2' };
     const link = await runner.run((scope) =>
@@ -580,6 +618,45 @@ describe('federated sign-in persistence', () => {
       );
       expect(record).toBeNull();
     });
+  });
+
+  it('wakes the relay only after a sign-up transaction with an outbox append commits', async () => {
+    const wake = vi.fn();
+    const social = new SystemSocialFlowUnitOfWork(
+      runner,
+      () => Promise.resolve(true),
+      () => undefined,
+      (_scope, onAppend) => ({
+        provision: () => {
+          onAppend();
+          return Promise.resolve(null);
+        },
+      }),
+      wake,
+    );
+    const signup = {
+      identity,
+      clientId: 'app-1',
+      email: 'camille@example.test',
+      name: 'Camille',
+      language: 'fr',
+      now: checkedAt,
+      accountLabel: null,
+    };
+
+    await social.run(async (store) => {
+      await store.provisionSignUp(signup);
+      expect(wake).not.toHaveBeenCalled();
+    });
+    expect(wake).toHaveBeenCalledTimes(1);
+
+    await expect(
+      social.run(async (store) => {
+        await store.provisionSignUp(signup);
+        throw new Error('Rollback sign-up.');
+      }),
+    ).rejects.toThrow('Rollback sign-up.');
+    expect(wake).toHaveBeenCalledTimes(1);
   });
 
   it('rolls back a claim whose last statement ends past the request deadline', async () => {
