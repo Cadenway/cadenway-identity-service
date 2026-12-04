@@ -141,6 +141,13 @@
       "when": 1796391012099,
       "tag": "0019_github_sign_up_flow",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796412270362,
+      "tag": "0020_reauthentication_email_code",
+      "breakpoints": true
     }
   ]
 }

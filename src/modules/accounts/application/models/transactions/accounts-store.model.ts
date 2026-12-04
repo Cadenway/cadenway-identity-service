@@ -196,5 +196,8 @@ export interface AccountsStore {
     binding: FederatedChallengeBinding,
     expectedMemberId?: string,
   ): Promise<boolean>;
+
+  /** Whether the locked account has an active linked social sign-in provider. */
+  hasLinkedSocialProvider(userId: string): Promise<boolean>;
   // #endregion
 }

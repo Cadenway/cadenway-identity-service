@@ -86,9 +86,9 @@ verified. A value below is changed here first, then in code.
   256 random bits in the cookie `__Host-cw_trusted_device`, only its SHA-256 stored; a change or a
   reset of the password, "Déconnecter les autres", the disabling and the deletion forget every
   device of the account.
-- **Recent authentication with two-step verification**: only a proof by a second factor counts (the
-  code of the app, or the answer of a challenge); a password is refused without being checked or
-  counted (`details.methods: [authenticator-app]`).
+- **Recent authentication with two-step verification** requires the authenticator code for an enrolled
+  account. A passwordless account with an active social link must also prove the code sent to its
+  verified address when it uses this confirmation flow. Neither proof alone refreshes that session.
 
 ## Single sign-on
 
@@ -113,8 +113,10 @@ verified. A value below is changed here first, then in code.
 - One-time codes: 6 digits from `crypto.randomInt`; sign-up and sign-in codes expire after 10
   minutes, email-change codes after 15; single use; a newer code of the same account and purpose
   replaces the previous one; the fifth wrong attempt stops a code. Stored as HMAC-SHA-256 under a
-  key derived from the pepper by HKDF, bound to the account and the purpose; the digits leave the
-  service only in the restricted `one-time-code.issued.v1`.
+  key derived from the pepper by HKDF, bound to the account and the purpose. Reauthentication
+  codes last 10 minutes and also bind the requesting session and current verified address. Their
+  digits leave Identity in `reauthentication-code.issued.v1`. The other codes use
+  `one-time-code.issued.v1`. Both events use the restricted stream.
 - Sign-up verification: bound to the password of the latest sign-up of the address
   (`@cadenway/contracts` 0.4.0). The code is checked first, so a wrong or unusable code answers as
   before whatever `password` holds; with the right code, a `password` that differs from the one of

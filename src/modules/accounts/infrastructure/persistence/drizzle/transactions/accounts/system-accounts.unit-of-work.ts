@@ -155,6 +155,12 @@ export class SystemAccountsUnitOfWork implements AccountsUnitOfWork {
           challenges: new DrizzleSignInChallengeRepository(transaction.db),
           mayFinishFederatedChallenge: (userId, binding, expectedMemberId) =>
             this.mayFinishFederatedChallenge(transaction, userId, binding, expectedMemberId),
+          hasLinkedSocialProvider: async (userId): Promise<boolean> => {
+            const links = await new DrizzleFederatedAccountLinkRepository(
+              transaction,
+            ).listActiveSocial(userId);
+            return links.length > 0;
+          },
           deletionQueue: new JobsAccountDeletionQueue(transaction, this.jobs),
           events: new OutboxAccountEvents(transaction, this.outbox, (): void => {
             appends.count += 1;

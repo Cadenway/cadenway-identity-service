@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { InvalidOneTimeCodeStateError } from '../../errors/one-time-codes/invalid-one-time-code-state.error.js';
 import type { OneTimeCodeCheck } from './one-time-code-check.aggregate.js';
 import type { OneTimeCodeState } from './one-time-code-state.aggregate.js';
 import { OneTimeCode } from './one-time-code.aggregate.js';
@@ -28,6 +29,7 @@ function storedCode(changes: Partial<OneTimeCodeState> = {}): OneTimeCode {
     id: '019a6b10-0000-7000-8000-000000000001',
     userId: '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b30',
     purpose: 'email-verification',
+    sessionId: null,
     codeHash: 'hash-of-482913',
     expiresAt: OneTimeCode.expiryFor('email-verification', ISSUED_AT),
     failedAttempts: 0,
@@ -61,6 +63,52 @@ describe('OneTimeCode', () => {
     expect(OneTimeCode.issue('user', 'email-change', 'hash', ISSUED_AT).expiresAt).toEqual(
       minutesLater(15),
     );
+  });
+
+  it('issues a reauthentication code for a single session for 10 minutes', () => {
+    expect(OneTimeCode.issue('user', 'reauthentication', 'hash', ISSUED_AT, 'session')).toEqual({
+      userId: 'user',
+      purpose: 'reauthentication',
+      sessionId: 'session',
+      codeHash: 'hash',
+      expiresAt: minutesLater(10),
+    });
+  });
+
+  it('refuses to issue or restore a reauthentication code without a session', () => {
+    expect(() => OneTimeCode.issue('user', 'reauthentication', 'hash', ISSUED_AT)).toThrow(
+      InvalidOneTimeCodeStateError,
+    );
+    expect(() => storedCode({ purpose: 'reauthentication' })).toThrow(InvalidOneTimeCodeStateError);
+    expect(() => storedCode({ purpose: 'reauthentication', sessionId: ' ' })).toThrow(
+      InvalidOneTimeCodeStateError,
+    );
+  });
+
+  it('refuses to issue or restore a sign-in code bound to a session', () => {
+    expect(() => OneTimeCode.issue('user', 'sign-in', 'hash', ISSUED_AT, 'session')).toThrow(
+      InvalidOneTimeCodeStateError,
+    );
+    expect(() => storedCode({ purpose: 'sign-in', sessionId: 'session' })).toThrow(
+      InvalidOneTimeCodeStateError,
+    );
+  });
+
+  it('checks a reauthentication code only in its session and consumes it on success', () => {
+    const code: OneTimeCode = storedCode({ purpose: 'reauthentication', sessionId: 'own-session' });
+
+    expect(code.check('hash-of-482913', minutesLater(1)).outcome).toBe('expired');
+    expect(code.check('hash-of-482913', minutesLater(1), 'other-session').outcome).toBe('expired');
+    expect(code.check('hash-of-000000', minutesLater(1), 'other-session').outcome).toBe('expired');
+    expect(code.snapshot.failedAttempts).toBe(0);
+
+    const check: OneTimeCodeCheck = code.check('hash-of-482913', minutesLater(1), 'own-session');
+    expect(check.outcome).toBe('accepted');
+    if (check.outcome === 'accepted') {
+      expect(check.code.check('hash-of-482913', minutesLater(1), 'own-session').outcome).toBe(
+        'expired',
+      );
+    }
   });
 
   it('accepts the right code before its expiry, and consumes it', () => {

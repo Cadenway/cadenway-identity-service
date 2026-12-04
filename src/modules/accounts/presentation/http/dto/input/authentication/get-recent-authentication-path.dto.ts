@@ -5,7 +5,6 @@ import { zodDto } from '@cadenway/nest-common';
  * Class GetRecentAuthenticationPath
  *
  * @description
- * The path of `GET /internal/v1/sessions/{sessionId}/recent-authentication`, validated by the
- * generated validator of the contract.
+ * The session in `GET /internal/v1/sessions/{sessionId}/recent-authentication`.
  */
 export class GetRecentAuthenticationPath extends zodDto(GetRecentAuthenticationInternalParams) {}

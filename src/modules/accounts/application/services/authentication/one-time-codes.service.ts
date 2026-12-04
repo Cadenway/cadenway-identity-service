@@ -60,7 +60,7 @@ export async function requestOneTimeCode(
   store: AccountsStore,
   secrets: OneTimeCodeSecrets,
   email: EmailAddress,
-  purpose: OneTimeCodePurpose,
+  purpose: Exclude<OneTimeCodePurpose, 'reauthentication'>,
   now: Date,
   isEligible: (user: User) => boolean,
 ): Promise<CodeSentView> {
@@ -101,7 +101,7 @@ export async function issueOneTimeCode(
   store: AccountsStore,
   secrets: OneTimeCodeSecrets,
   user: User,
-  purpose: OneTimeCodePurpose,
+  purpose: Exclude<OneTimeCodePurpose, 'reauthentication'>,
   now: Date,
   recipient: EmailAddress = user.email,
 ): Promise<Date> {

@@ -75,6 +75,7 @@ export type RecordedEvent =
       readonly user: User;
     }
   | { readonly name: 'one-time-code.issued.v1'; readonly issued: IssuedCode }
+  | { readonly name: 'reauthentication-code.issued.v1'; readonly issued: IssuedCode }
   | { readonly name: 'password-reset-link.issued.v1'; readonly issued: IssuedResetLink }
   | {
       readonly name: 'user.profile-updated.v1';
@@ -138,6 +139,9 @@ interface AccountsState {
    * @readonly
    */
   readonly credentials: Map<string, string>;
+
+  /** Accounts with a linked social sign-in provider. */
+  readonly socialProviders: Set<string>;
 
   /**
    * Property codes
@@ -327,6 +331,7 @@ function copyState(state: AccountsState): AccountsState {
   return {
     users: new Map(state.users),
     credentials: new Map(state.credentials),
+    socialProviders: new Set(state.socialProviders),
     codes: [...state.codes],
     codeRequests: new Map(state.codeRequests),
     lockouts: new Map(state.lockouts),
@@ -379,6 +384,7 @@ export class InMemoryAccounts implements AccountsUnitOfWork {
   public state: AccountsState = {
     users: new Map(),
     credentials: new Map(),
+    socialProviders: new Set(),
     codes: [],
     codeRequests: new Map(),
     lockouts: new Map(),
@@ -708,6 +714,10 @@ export class InMemoryAccounts implements AccountsUnitOfWork {
       },
       oneTimeCodeIssued: (issued: IssuedCode): Promise<void> => {
         draft.events.push({ name: 'one-time-code.issued.v1', issued });
+        return Promise.resolve();
+      },
+      reauthenticationCodeIssued: (issued: IssuedCode): Promise<void> => {
+        draft.events.push({ name: 'reauthentication-code.issued.v1', issued });
         return Promise.resolve();
       },
       passwordResetLinkIssued: (issued: IssuedResetLink): Promise<void> => {
@@ -1046,6 +1056,8 @@ export class InMemoryAccounts implements AccountsUnitOfWork {
       pendingTwoStep,
       challenges,
       mayFinishFederatedChallenge: () => Promise.resolve(false),
+      hasLinkedSocialProvider: (userId: string) =>
+        Promise.resolve(draft.socialProviders.has(userId)),
     };
   }
   // #endregion
@@ -1223,7 +1235,9 @@ export class FakeCodeSecrets implements OneTimeCodeSecrets {
    * @returns {string} `<userId>:<purpose>:<code>`.
    */
   public hash(subject: CodeSubject): string {
-    return `${subject.userId}:${subject.purpose}:${subject.code}`;
+    const binding =
+      subject.sessionId === undefined ? '' : `:${subject.sessionId}:${subject.email ?? ''}`;
+    return `${subject.userId}:${subject.purpose}:${subject.code}${binding}`;
   }
   // #endregion
 }
@@ -1452,7 +1466,7 @@ export class FakeAccountSessions implements AccountSessions, TwoStepEnrollments 
       userId: string;
       open: boolean;
       authenticatedAt: Date | null;
-      method: 'password' | 'two-step' | null;
+      method: 'password' | 'email-code' | 'two-step' | null;
     }
   >();
 
@@ -1520,7 +1534,9 @@ export class FakeAccountSessions implements AccountSessions, TwoStepEnrollments 
     id: string,
     userId: string,
     authenticatedAt: Date | null,
-    method: 'password' | 'two-step' | null = authenticatedAt === null ? null : 'password',
+    method: 'password' | 'email-code' | 'two-step' | null = authenticatedAt === null
+      ? null
+      : 'password',
   ): void {
     this.sessions.set(id, { userId, open: true, authenticatedAt, method });
   }
@@ -1560,7 +1576,7 @@ export class FakeAccountSessions implements AccountSessions, TwoStepEnrollments 
           userId: string;
           open: boolean;
           authenticatedAt: Date | null;
-          method: 'password' | 'two-step' | null;
+          method: 'password' | 'email-code' | 'two-step' | null;
         }
       | undefined = this.sessions.get(sessionId);
     if (session?.userId !== userId || !session.open) {
@@ -1581,13 +1597,13 @@ export class FakeAccountSessions implements AccountSessions, TwoStepEnrollments 
    *
    * @param {string} userId - The person.
    * @param {string} sessionId - The session.
-   * @param {'password' | 'two-step'} method - How.
+   * @param {'password' | 'email-code' | 'two-step'} method - How.
    * @returns {Promise<RecentAuthentication | null>} The window, or `null`.
    */
   public async authenticate(
     userId: string,
     sessionId: string,
-    method: 'password' | 'two-step',
+    method: 'password' | 'email-code' | 'two-step',
   ): Promise<RecentAuthentication | null> {
     if ((await this.check(userId, sessionId)) === 'not-found') {
       return null;

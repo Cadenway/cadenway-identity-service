@@ -40,5 +40,11 @@ export interface CodeSubject {
    * @readonly
    */
   readonly code: string;
+
+  /** Session binding for a reauthentication code. */
+  readonly sessionId?: string;
+
+  /** Verified recipient binding for a reauthentication code. */
+  readonly email?: string;
   // #endregion
 }

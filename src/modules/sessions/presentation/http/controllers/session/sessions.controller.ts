@@ -1,11 +1,10 @@
 import type {
-  RecentAuthentication,
   RevokedSessions,
   SessionOrganization,
 } from '@cadenway/contracts/types/internal/identity-service';
 import { InternalAccess, ProblemException, getOrganizationContext } from '@cadenway/nest-common';
 import type { OrganizationContext } from '@cadenway/nest-common';
-import { Body, Controller, Delete, Get, Header, HttpCode, Param, Post, Put } from '@nestjs/common';
+import { Body, Controller, Delete, HttpCode, Param, Post, Put } from '@nestjs/common';
 
 import { OrganizationMfaRequired } from '../../../../application/models/session/organization-mfa-required.model.js';
 import { OrganizationNotFound } from '../../../../application/models/session/organization-not-found.model.js';
@@ -15,9 +14,6 @@ import { RevokeOtherSessions } from '../../../../application/use-cases/commands/
 import { RevokeSession } from '../../../../application/use-cases/commands/session/revoke-session/revoke-session.use-case.js';
 import type { SwitchSessionOrganizationOutput } from '../../../../application/use-cases/commands/session/switch-session-organization/switch-session-organization.output.js';
 import { SwitchSessionOrganization } from '../../../../application/use-cases/commands/session/switch-session-organization/switch-session-organization.use-case.js';
-import type { GetRecentAuthenticationOutput } from '../../../../application/use-cases/queries/session/get-recent-authentication/get-recent-authentication.output.js';
-import { GetRecentAuthentication } from '../../../../application/use-cases/queries/session/get-recent-authentication/get-recent-authentication.use-case.js';
-import { GetRecentAuthenticationPath } from '../../dto/input/session/get-recent-authentication-path.dto.js';
 import { RevokeOtherSessionsPath } from '../../dto/input/session/revoke-other-sessions-path.dto.js';
 import { RevokeSessionPath } from '../../dto/input/session/revoke-session-path.dto.js';
 import { SwitchSessionOrganizationBody } from '../../dto/input/session/switch-session-organization-body.dto.js';
@@ -48,13 +44,9 @@ function actorUserId(): string {
  * The routes of a session of the signed-in user: `DELETE /internal/v1/sessions/{sessionId}`, which
  * the gateway calls for `POST /v1/auth/sign-out`, and
  * `PUT /internal/v1/sessions/{sessionId}/organization`, for `PUT /v1/session/organization`, and
- * `POST /internal/v1/sessions/{sessionId}/revoke-others`, for `POST /v1/sessions/revoke-others`, and
- * `GET /internal/v1/sessions/{sessionId}/recent-authentication`, before
- * `POST /v1/organization/ownership-transfer` and `POST /v1/organization/deletion`, with the session
- * the introspection returned (the
- * revocation also with the id of `DELETE /v1/sessions/{sessionId}`). They accept the issuer `api-gateway` only, with the
- * actor `user` and no organization (an organization the token may carry is ignored); the user comes
- * from the verified internal token, never from the request.
+ * `POST /internal/v1/sessions/{sessionId}/revoke-others`, for `POST /v1/sessions/revoke-others`.
+ * They use the session returned by introspection, or the id in a revocation request, and the
+ * user from the verified internal token. They accept only the gateway's user actor.
  */
 @Controller('internal/v1/sessions')
 @InternalAccess({ issuers: ['api-gateway'], actors: ['user'], organization: 'optional' })
@@ -92,17 +84,6 @@ export class SessionsController {
    * @readonly
    */
   private readonly revokeOtherSessions: RevokeOtherSessions;
-
-  /**
-   * Property getRecentAuthentication
-   *
-   * @description
-   * Use case of the read of the window of recent authentication.
-   *
-   * @type {GetRecentAuthentication}
-   * @readonly
-   */
-  private readonly getRecentAuthentication: GetRecentAuthentication;
   // #endregion
 
   // #region Constructor
@@ -116,68 +97,20 @@ export class SessionsController {
    * @param {SwitchSessionOrganization} switchSessionOrganization - Use case of the choice of the
    * current organization.
    * @param {RevokeOtherSessions} revokeOtherSessions - Use case of "Déconnecter les autres".
-   * @param {GetRecentAuthentication} getRecentAuthentication - Use case of the read of the window
-   * of recent authentication.
    * @constructor
    */
   public constructor(
     revokeSession: RevokeSession,
     switchSessionOrganization: SwitchSessionOrganization,
     revokeOtherSessions: RevokeOtherSessions,
-    getRecentAuthentication: GetRecentAuthentication,
   ) {
     this.revokeSession = revokeSession;
     this.switchSessionOrganization = switchSessionOrganization;
     this.revokeOtherSessions = revokeOtherSessions;
-    this.getRecentAuthentication = getRecentAuthentication;
   }
   // #endregion
 
   // #region Methods
-  /**
-   * Method recentAuthentication
-   *
-   * @description
-   * `GET /internal/v1/sessions/{sessionId}/recent-authentication`, which the gateway calls before
-   * it forwards a request of a transfer of ownership to organization-service: `200` with the window
-   * when the person of the session proved who they are in the last 10 minutes in a way that counts
-   * for the account, with `Cache-Control: private, no-store`; `403 auth.reauthentication-required`
-   * with `details.methods` (`[password]` without two-step verification, `[authenticator-app]` with
-   * it) otherwise; `404 session.not-found` for a session of another user, an unknown or an ended
-   * one. Reading the window neither opens nor extends it.
-   *
-   * @param {GetRecentAuthenticationPath} path - The session of the request.
-   * @returns {Promise<RecentAuthentication>} The window and when it ends.
-   * @throws {ProblemException} `403 auth.reauthentication-required` or `404 session.not-found`.
-   */
-  @Get(':sessionId/recent-authentication')
-  @Header('Cache-Control', 'private, no-store')
-  public async recentAuthentication(
-    @Param() path: GetRecentAuthenticationPath,
-  ): Promise<RecentAuthentication> {
-    const read: GetRecentAuthenticationOutput = await this.getRecentAuthentication.execute({
-      userId: actorUserId(),
-      sessionId: path.sessionId,
-    });
-    switch (read.status) {
-      case 'not-found':
-        throw new ProblemException({ status: 404, code: 'session.not-found' });
-      case 'stale':
-        throw new ProblemException({
-          status: 403,
-          code: 'auth.reauthentication-required',
-          details: {
-            methods: read.twoStepVerificationEnabled ? ['authenticator-app'] : ['password'],
-          },
-        });
-      case 'recent':
-        return {
-          authenticatedAt: read.authenticatedAt.toISOString(),
-          expiresAt: read.expiresAt.toISOString(),
-        };
-    }
-  }
-
   /**
    * Method revoke
    *

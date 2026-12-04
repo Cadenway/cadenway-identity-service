@@ -41,8 +41,9 @@ import { SessionsModule } from './modules/sessions/sessions.module.js';
  *   events: cadenway-ops creates the streams (`manageStreams: false`), and only
  *   notification-service runs the dead-letter worker. `restrictedEvents` is the
  *   `RESTRICTED_EVENT_NAMES` of `@cadenway/contracts/events/identity-service`
- *   (`one-time-code.issued.v1` and `password-reset-link.issued.v1`, which carry a single-use code
- *   or link): the outbox writes them on `restricted.<name>`, into `EVENTS_RESTRICTED`, which
+ *   (`one-time-code.issued.v1`, `reauthentication-code.issued.v1` and
+ *   `password-reset-link.issued.v1`, which carry a single-use code or link). The outbox writes
+ *   them on `restricted.<name>`, into `EVENTS_RESTRICTED`, which
  *   notification-service alone reads.
  * - `OutboxModule`: the outbox writer, the PostgreSQL deduplicator and the relay, which polls
  *   `outbox_events` every second in a system transaction and publishes the pending rows. It runs in

@@ -50,7 +50,9 @@ export type Refusal =
     }
   | {
       readonly reason: 'reauthentication-required';
-      readonly methods: readonly ('password' | 'authenticator-app')[];
+      readonly methods: readonly (
+        'password' | 'authenticator-app' | 'email-code' | 'email-code-and-authenticator-app'
+      )[];
     }
   | { readonly reason: 'password-too-short'; readonly minLength: number }
   | { readonly reason: 'code-throttled' | 'reset-throttled'; readonly resendAvailableAt: Date }

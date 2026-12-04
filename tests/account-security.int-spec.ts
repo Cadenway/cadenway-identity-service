@@ -2,16 +2,20 @@ import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
+import { reauthenticationCodeIssuedV1Schema } from '@cadenway/contracts/events/identity-service';
 import type { SearchMembership } from '@cadenway/contracts/types/internal/organization-service';
 import {
   ChangePasswordInternalResponse,
+  ConfirmAuthenticatorAppSetupInternalResponse,
   ConfirmPasswordResetInternalResponse,
   GetRecentAuthenticationInternalResponse,
   InspectPasswordResetLinkInternalResponse,
   ListUserSessionsInternalResponse,
   ReauthenticateInternalResponse,
   RequestPasswordResetInternalResponse,
+  RequestReauthenticationEmailCodeInternalResponse,
   ScheduleAccountDeletionInternalResponse,
+  StartAuthenticatorAppSetupInternalResponse,
 } from '@cadenway/contracts/validators/internal/identity-service';
 import { createApplication, InternalTokenSigner, loadConfig } from '@cadenway/nest-common';
 import type {
@@ -22,6 +26,7 @@ import type {
 import { SystemTransactionRunner } from '@cadenway/nest-common/database';
 import { OutboxRelay, OutboxWriter } from '@cadenway/nest-messaging/outbox';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import { generate } from 'otplib';
 import pg from 'pg';
 import request from 'supertest';
 import type { Response } from 'supertest';
@@ -32,6 +37,7 @@ import { appConfigSchema } from '../src/config/app-config.js';
 import { CompleteAccountDeletion } from '../src/modules/accounts/application/use-cases/commands/deletion/complete-account-deletion/complete-account-deletion.use-case.js';
 import { EnqueueDueAccountDeletions } from '../src/modules/accounts/application/use-cases/commands/deletion/enqueue-due-account-deletions/enqueue-due-account-deletions.use-case.js';
 import { Argon2PasswordHasher } from '../src/modules/accounts/infrastructure/adapters/security/argon2-password-hasher.adapter.js';
+import { DrizzleFederatedAccountLinkRepository } from '../src/modules/accounts/infrastructure/persistence/drizzle/repositories/federated-sign-in/drizzle-federated-account-link.repository.js';
 import { startOrganizationMembershipAuthority } from './support/organization-membership.fixture.js';
 
 // The security of an account (P2c-1): the change and the reset of the password, the recent
@@ -354,6 +360,25 @@ describe('identity-service account security', () => {
     return { ...account, sessionId: body.session.id, token: body.token };
   }
 
+  /** Replaces the fixture password with an active GitHub link, after opening its sessions. */
+  async function makePasswordlessGitHub(userId: string): Promise<void> {
+    const runner = app.get<SystemTransactionRunner>(SystemTransactionRunner);
+    await runner.run(async (transaction) => {
+      const links = new DrizzleFederatedAccountLinkRepository(transaction);
+      const link = await links.insert(userId, {
+        provider: 'github',
+        issuer: 'https://github.com',
+        subject: String(accounts),
+      });
+      if (link === null) {
+        throw new Error('The fixture GitHub account is already linked.');
+      }
+      await transaction.client.query('delete from password_credentials where user_id = $1', [
+        userId,
+      ]);
+    });
+  }
+
   /**
    * Introspects a session token.
    *
@@ -468,22 +493,29 @@ describe('identity-service account security', () => {
    * @param purpose - The purpose.
    * @returns The payload of the message.
    */
-  async function latestCode(userId: string, purpose: string): Promise<Record<string, unknown>> {
+  async function latestCode(
+    userId: string,
+    purpose: string,
+  ): Promise<Record<string, unknown> & { readonly code: string }> {
     const rows = await migrator.query<{ id: string }>(
       `select id from one_time_codes where user_id = $1 and purpose = $2
         order by created_at desc, id desc limit 1`,
       [userId, purpose],
     );
     const codeId = rows.rows[0]?.id;
-    await published('one-time-code.issued.v1');
-    const message = restrictedMessages('restricted.one-time-code.issued.v1').find(
+    const event =
+      purpose === 'reauthentication'
+        ? 'reauthentication-code.issued.v1'
+        : 'one-time-code.issued.v1';
+    await published(event);
+    const message = restrictedMessages(`restricted.${event}`).find(
       (payload) => payload.codeId === codeId,
     );
     if (message === undefined || typeof message.code !== 'string') {
       throw new Error('The code is not in EVENTS_RESTRICTED.');
     }
     secrets.push(message.code);
-    return message;
+    return { ...message, code: message.code };
   }
 
   beforeAll(async () => {
@@ -613,6 +645,128 @@ describe('identity-service account security', () => {
       expect(foreign.status).toBe(404);
       expect(foreign.body).toMatchObject({ code: 'session.not-found' });
       expect(await isActive(camille.token)).toBe(true);
+    });
+  });
+
+  describe('passwordless session confirmation by email', () => {
+    it('sends a code for the verified address and opens only the requesting session once', async () => {
+      const account = await seedAccount('Camille');
+      const here = await signIn(account);
+      const there = await signIn(account, iphone);
+      await makePasswordlessGitHub(account.userId);
+      await staleAuthentication(here.sessionId);
+      await staleAuthentication(there.sessionId);
+      const claims = user(account.userId);
+      const herePath = `/internal/v1/sessions/${here.sessionId}`;
+      const therePath = `/internal/v1/sessions/${there.sessionId}`;
+      const requestPath = `${herePath}/reauthentication/email-code`;
+
+      const otherAccount = await seedAccount('Ines');
+      const forbidden = await call('post', requestPath, user(otherAccount.userId));
+      expect(forbidden.status).toBe(404);
+      expect(forbidden.body).toMatchObject({ code: 'session.not-found' });
+
+      const sent = await call('post', requestPath, claims);
+      expect(sent.status).toBe(202);
+      expect(sent.headers['cache-control']).toContain('no-store');
+      const { expiresAt, resendAvailableAt } =
+        RequestReauthenticationEmailCodeInternalResponse.parse(sent.body);
+      expect(sent.body).toEqual({ email: account.email, expiresAt, resendAvailableAt });
+      expect(Date.parse(expiresAt) - Date.parse(resendAvailableAt)).toBe(9.5 * 60_000);
+      const message = reauthenticationCodeIssuedV1Schema.parse(
+        await latestCode(account.userId, 'reauthentication'),
+      );
+      const emailCode = message.code;
+      expect(emailCode).toMatch(/^\d{6}$/u);
+      expect(message).toMatchObject({
+        userId: account.userId,
+        recipient: { email: account.email, name: 'Camille Martin' },
+        expiresAt,
+      });
+      expect(message).not.toHaveProperty('sessionId');
+
+      const throttled = await call('post', requestPath, claims);
+      expect(throttled.status).toBe(429);
+      expect(throttled.body).toMatchObject({
+        code: 'auth.code-throttled',
+        details: { resendAvailableAt },
+      });
+      expect(Number(throttled.headers['retry-after'])).toBeGreaterThan(0);
+
+      const invalid = await call('post', `${herePath}/reauthentication`, claims, {
+        password,
+        emailCode,
+      });
+      expect(invalid.status).toBe(400);
+
+      const otherSession = await call('post', `${therePath}/reauthentication`, claims, {
+        emailCode,
+      });
+      expect(otherSession.status).toBe(422);
+      expect(otherSession.body).toMatchObject({ code: 'auth.code-invalid' });
+      expect((await call('get', `${herePath}/recent-authentication`, claims)).status).toBe(403);
+
+      const confirmed = await call('post', `${herePath}/reauthentication`, claims, { emailCode });
+      expect(confirmed.status).toBe(200);
+      const recent = await call('get', `${herePath}/recent-authentication`, claims);
+      expect(recent.status).toBe(200);
+      expect(GetRecentAuthenticationInternalResponse.parse(recent.body)).toEqual(
+        ReauthenticateInternalResponse.parse(confirmed.body),
+      );
+      expect((await call('get', `${therePath}/recent-authentication`, claims)).status).toBe(403);
+
+      const replay = await call('post', `${herePath}/reauthentication`, claims, { emailCode });
+      expect(replay.status).toBe(422);
+      expect(replay.body).toMatchObject({ code: 'auth.code-expired' });
+    });
+
+    it('requires the authenticator code as well as the email code when two-step verification is enabled', async () => {
+      const camille = await signIn(await seedAccount('Camille'));
+      await makePasswordlessGitHub(camille.userId);
+      const claims = user(camille.userId);
+      const sessionPath = `/internal/v1/sessions/${camille.sessionId}`;
+      const setupPath = `/internal/v1/users/${camille.userId}/two-step-verification/authenticator-app/setup`;
+      const setup = await call('post', setupPath, claims, { sessionId: camille.sessionId });
+      expect(setup.status).toBe(200);
+      const { secret, otpauthUri } = StartAuthenticatorAppSetupInternalResponse.parse(setup.body);
+      const setupCode = await generate({ secret });
+      secrets.push(secret, otpauthUri, setupCode);
+      const enabled = await call('post', `${setupPath}/confirmation`, claims, {
+        sessionId: camille.sessionId,
+        code: setupCode,
+        client: firefox,
+      });
+      expect(enabled.status).toBe(200);
+      const backupCodes = ConfirmAuthenticatorAppSetupInternalResponse.parse(enabled.body)
+        .backupCodes?.codes;
+      secrets.push(...(backupCodes ?? []));
+      await systemQuery(
+        `update sessions set authenticated_at = now() - interval '11 minutes',
+            two_step_authenticated_at = now() - interval '11 minutes' where id = $1`,
+        [camille.sessionId],
+      );
+      const confirmationPath = `${sessionPath}/reauthentication`;
+      expect((await call('post', `${confirmationPath}/email-code`, claims)).status).toBe(202);
+      const { code: emailCode } = await latestCode(camille.userId, 'reauthentication');
+      await systemQuery(
+        'update two_step_verifications set last_accepted_time_step = null where user_id = $1',
+        [camille.userId],
+      );
+      const code = await generate({ secret });
+      secrets.push(code);
+
+      const withoutAuthenticator = await call('post', confirmationPath, claims, { emailCode });
+      const withoutEmail = await call('post', confirmationPath, claims, { code });
+      for (const refused of [withoutAuthenticator, withoutEmail]) {
+        expect(refused.status).toBe(403);
+        expect(refused.body).toMatchObject({
+          code: 'auth.reauthentication-required',
+          details: { methods: ['email-code-and-authenticator-app'] },
+        });
+      }
+      expect((await call('get', `${sessionPath}/recent-authentication`, claims)).status).toBe(403);
+      expect((await call('post', confirmationPath, claims, { emailCode, code })).status).toBe(200);
+      expect((await call('get', `${sessionPath}/recent-authentication`, claims)).status).toBe(200);
     });
   });
 
@@ -912,7 +1066,7 @@ describe('identity-service account security', () => {
           )
         ).status,
       ).toBe(202);
-      const code = (await latestCode(camille.userId, 'email-change')).code as string;
+      const code = (await latestCode(camille.userId, 'email-change')).code;
 
       await call('put', `/internal/v1/users/${camille.userId}/password`, user(camille.userId), {
         sessionId: camille.sessionId,
@@ -1438,7 +1592,7 @@ describe('identity-service account security', () => {
         },
       );
       const message = await latestCode(account.userId, 'email-change');
-      const code = message.code as string;
+      const code = message.code;
       const elsewhere = await call(
         'post',
         `/internal/v1/users/${account.userId}/email-change/confirmation`,
@@ -1512,7 +1666,7 @@ describe('identity-service account security', () => {
           email: newEmail,
         },
       );
-      const code = (await latestCode(camille.userId, 'email-change')).code as string;
+      const code = (await latestCode(camille.userId, 'email-change')).code;
       await migrator.query(
         'insert into users (email, name, email_verified_at, version) values ($1, $2, now(), 2)',
         [newEmail, 'Ines Roux'],
@@ -2054,7 +2208,7 @@ describe('identity-service account security', () => {
         email,
       ]);
       const userId = ids.rows[0]?.id ?? '';
-      const code = (await latestCode(userId, 'email-verification')).code as string;
+      const code = (await latestCode(userId, 'email-verification')).code;
       const verified = await call('post', '/internal/v1/auth/sign-up/verification', anonymous, {
         email,
         code,
@@ -2134,12 +2288,16 @@ describe('identity-service account security', () => {
       );
       expect(
         evt.some(
-          (subject) => subject.includes('password-reset-link') || subject.includes('one-time-code'),
+          (subject) =>
+            subject.includes('password-reset-link') ||
+            subject.includes('one-time-code') ||
+            subject.includes('reauthentication-code'),
         ),
       ).toBe(false);
       expect(restricted).toEqual([
         'restricted.one-time-code.issued.v1',
         'restricted.password-reset-link.issued.v1',
+        'restricted.reauthentication-code.issued.v1',
       ]);
     });
   });

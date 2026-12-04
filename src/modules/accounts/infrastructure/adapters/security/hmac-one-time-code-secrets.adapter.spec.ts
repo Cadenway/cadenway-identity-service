@@ -61,4 +61,29 @@ describe('HmacOneTimeCodeSecrets', () => {
       }),
     ).not.toBe(hash);
   });
+
+  it('binds a reauthentication code to its session and verified address', () => {
+    const subject = {
+      userId: CAMILLE_ID,
+      purpose: 'reauthentication',
+      code: '482913',
+      sessionId: '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b31',
+      email: 'account@company.example',
+    } as const;
+    const hash = secrets.hash(subject);
+
+    expect(secrets.hash(subject)).toBe(hash);
+    expect(
+      secrets.hash({ ...subject, sessionId: '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b32' }),
+    ).not.toBe(hash);
+    expect(secrets.hash({ ...subject, email: 'updated@company.example' })).not.toBe(hash);
+    expect(() =>
+      secrets.hash({
+        userId: subject.userId,
+        purpose: subject.purpose,
+        code: subject.code,
+        email: subject.email,
+      }),
+    ).toThrow();
+  });
 });

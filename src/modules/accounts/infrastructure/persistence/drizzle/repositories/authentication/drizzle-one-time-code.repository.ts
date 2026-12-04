@@ -123,6 +123,7 @@ export class DrizzleOneTimeCodeRepository implements OneTimeCodeRepository {
       .values({
         userId: issue.userId,
         purpose: issue.purpose,
+        sessionId: issue.sessionId,
         codeHash: issue.codeHash,
         expiresAt: issue.expiresAt,
       })

@@ -25,6 +25,7 @@ export function toOneTimeCode(row: OneTimeCodeRow): OneTimeCode {
     id: row.id,
     userId: row.userId,
     purpose: row.purpose,
+    sessionId: row.sessionId,
     codeHash: row.codeHash,
     expiresAt: row.expiresAt,
     failedAttempts: row.failedAttempts,

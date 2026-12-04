@@ -1,4 +1,7 @@
-import { eventSchemas } from '@cadenway/contracts/events/identity-service';
+import {
+  eventSchemas,
+  REAUTHENTICATION_CODE_ISSUED_V1,
+} from '@cadenway/contracts/events/identity-service';
 import type { TransactionScope } from '@cadenway/nest-common/database';
 import type { OutboxWriter } from '@cadenway/nest-messaging/outbox';
 
@@ -170,7 +173,9 @@ export class OutboxAccountEvents implements AccountEvents {
    * @param {IssuedCode} issued - The code and its recipient.
    * @returns {Promise<void>} Resolves once appended.
    */
-  public async oneTimeCodeIssued(issued: IssuedCode): Promise<void> {
+  public async oneTimeCodeIssued(
+    issued: Parameters<AccountEvents['oneTimeCodeIssued']>[0],
+  ): Promise<void> {
     await this.outbox.append(this.transaction, eventSchemas, 'one-time-code.issued.v1', {
       organizationId: null,
       actor: issued.requestedByUser ? { type: 'user', id: issued.user.id } : SERVICE_ACTOR,
@@ -178,6 +183,22 @@ export class OutboxAccountEvents implements AccountEvents {
       codeId: issued.codeId,
       userId: issued.user.id,
       purpose: issued.purpose,
+      code: issued.code,
+      expiresAt: issued.expiresAt.toISOString(),
+      recipient: { email: issued.recipient.value, name: issued.user.name },
+      language: issued.user.language,
+    });
+    this.onAppend();
+  }
+
+  /** Appends the restricted confirmation code without including its session identifier. */
+  public async reauthenticationCodeIssued(issued: IssuedCode<'reauthentication'>): Promise<void> {
+    await this.outbox.append(this.transaction, eventSchemas, REAUTHENTICATION_CODE_ISSUED_V1, {
+      organizationId: null,
+      actor: { type: 'user', id: issued.user.id },
+      version: 1,
+      codeId: issued.codeId,
+      userId: issued.user.id,
       code: issued.code,
       expiresAt: issued.expiresAt.toISOString(),
       recipient: { email: issued.recipient.value, name: issued.user.name },

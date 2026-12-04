@@ -90,6 +90,7 @@ describe('ConfirmEmailChange', () => {
       id: '019a5f3c-8d2e-7c4a-9b1f-000000000099',
       userId: camille.id,
       purpose: 'sign-in',
+      sessionId: null,
       codeHash: 'hash',
       expiresAt: new Date('2026-11-09T13:30:00Z'),
       failedAttempts: 0,
