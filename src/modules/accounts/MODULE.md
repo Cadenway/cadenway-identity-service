@@ -172,7 +172,8 @@ concrete issuer with its corresponding signing keys. GitHub uses an authenticate
 fixed user endpoint. Both adapters use S256 and the exact configured callback, and return only the
 provider identity required to look up an existing link and its display label: the GitHub `login`
 (scope `read:user`), the `email` claim of Google and Microsoft (scope `openid email`) and the
-`preferred_username` claim of GitLab (scope `openid profile`). The callback orchestration owns claiming
+`preferred_username` claim of GitLab (scope `openid profile`). An explicit GitHub sign-up also
+requests `user:email` and requires the authenticated account's verified primary email. The callback orchestration owns claiming
 state and calls the provider outside the database transaction. The API gateway waits 2 seconds at
 most for the callback and forwards what is left in `X-Request-Timeout-Ms`; the provider gets that
 time less 500 ms, kept to commit the receipt and answer, then its requests are aborted and it
@@ -225,7 +226,7 @@ the previous image writes `null` on a new link, which then counts as not configu
 and a Microsoft receipt it issued is refused by this release's finish.
 
 `SOCIAL_SIGN_IN_CONFIG` enables the providers. A social sign-in only reaches an account linked in
-`federated_account_links`, and a link is created only by the link finish of an account signed in by
+`federated_account_links`. An existing account adds a link through the link finish when signed in by
 another method (`POST .../sign-in-providers/linking/finish`); an unconfigured provider answers
 `409 auth.provider-not-enabled` there. Rollout (Cadenway/cadenway-api-contracts#166): the gateway
 that routes callback receipts by `intent` ships on every instance first, then this service, which
@@ -234,6 +235,16 @@ way to create a flow of intent `link`, and a link receipt that still reached a g
 linking is refused at the sign-in finish and opens no session. Rotate a state key in two rollouts: add the new key to `stateKeys` on every
 replica while `activeKeyVersion` still names the old one, then make the new key active. Keep both
 keys through the longest flow lifetime and any rollback window.
+
+Migration 0019 adds nullable `signup_language` to `federated_sign_in_flows`. Only an explicit
+GitHub sign-up with accepted terms sets it. Once the browser proves the state and binding and
+GitHub verifies the identity, the callback provisions a fresh verified account with no password
+credential and links the provider. A matching existing address or provider identity is refused.
+Account creation, link creation, account events and the continuation receipt commit together.
+The receipt is redeemed through the ordinary sign-in finish. The sign-up start is exposed only
+after the published HTTP contracts are installed and implemented and every Identity instance
+recognizes the marker. Before rolling Identity back to a version that ignores it, stop creating
+sign-up flows and let the existing flow lifetime elapse.
 
 The deletion, avatar expiry, federation expiry and authentication counter queues live in the
 `pgboss` schema of `@cadenway/nest-jobs`, provisioned by `src/migrate.ts`. The avatar, federation
@@ -403,7 +414,7 @@ All appended to the outbox in the transaction of the use case, in a system trans
 | Event                                   | When                                                                                                           | Actor                                    |
 | --------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
 | `user.signed-up.v1`                     | Each accepted sign-up, again with the next version                                                             | The user                                 |
-| `user.email-verified.v1`                | The code of a sign-up is accepted                                                                              | The user                                 |
+| `user.email-verified.v1`                | A sign-up address is verified by a Cadenway code or by GitHub's verified primary email                         | The user                                 |
 | `user.profile-updated.v1`               | A profile patch changed a member of the profile (never for preferences alone)                                  | The user                                 |
 | `user.avatar-changed.v1`                | The account adopts, replaces or clears its opaque avatar reference                                             | The user                                 |
 | `user.avatar-upload-abandoned.v1`       | The bounded expiry worker commits a terminal unused upload decision                                            | `system`, identity-service               |

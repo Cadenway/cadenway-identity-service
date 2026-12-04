@@ -7,6 +7,7 @@ import { GitHubSocialProvider } from './github-social-provider.adapter.js';
 const callback = 'https://api.cadenway.example/v1/auth/sign-in/federated/providers/github/callback';
 const tokenUrl = 'https://github.com/login/oauth/access_token';
 const userUrl = 'https://api.github.com/user';
+const emailUrl = 'https://api.github.com/user/emails';
 const fixture = {
   clientId: 'fixture-client',
   clientSecret: 'fixture-client-credential',
@@ -114,6 +115,55 @@ describe('GitHub social provider', () => {
     expect(requests[0]?.headers.get('x-github-api-version')).toBeNull();
     expect(requests[1]?.headers.get('authorization')).toBe(`Bearer ${accessToken}`);
     expect(requests[1]?.headers.get('x-github-api-version')).toBe('2022-11-28');
+  });
+
+  it('proves the authenticated primary email and uses the GitHub name for sign-up', async () => {
+    server.use(
+      allowToken(),
+      http.get(userUrl, () =>
+        HttpResponse.json({
+          id: 482,
+          login: 'fixture-user',
+          email: 'public@example.test',
+          name: ' Camille Martin ',
+        }),
+      ),
+      http.get(emailUrl, ({ request }) => {
+        expect(request.headers.get('authorization')).toBe(`Bearer ${accessToken}`);
+        return HttpResponse.json([
+          { email: 'other@example.test', primary: false, verified: true },
+          { email: 'camille@example.test', primary: true, verified: true },
+        ]);
+      }),
+    );
+    const provider = new GitHubSocialProvider(fixture);
+
+    expect(provider.authorizationUrl({ ...launch, signUp: true }).searchParams.get('scope')).toBe(
+      'read:user user:email',
+    );
+    await expect(provider.verify({ ...exchange, signUp: true })).resolves.toMatchObject({
+      subject: '482',
+      registration: { email: 'camille@example.test', name: 'Camille Martin' },
+    });
+  });
+
+  it.each([
+    [{ email: 'secondary@example.test', primary: false, verified: true }],
+    [{ email: 'unverified@example.test', primary: true, verified: false }],
+    [
+      { email: 'first@example.test', primary: true, verified: true },
+      { email: 'second@example.test', primary: true, verified: true },
+    ],
+  ])('refuses sign-up without a unique verified primary email (%j)', async (...emails) => {
+    server.use(
+      allowToken(),
+      http.get(userUrl, () => HttpResponse.json({ id: 482, login: 'fixture-user' })),
+      http.get(emailUrl, () => HttpResponse.json(emails)),
+    );
+
+    await expect(
+      new GitHubSocialProvider(fixture).verify({ ...exchange, signUp: true }),
+    ).rejects.toMatchObject({ kind: 'refused' });
   });
 
   it.each([200, 400])(

@@ -5,6 +5,7 @@ import { sql } from 'drizzle-orm';
 import { RequestDeadlineExceeded } from '../../../../../domain/errors/federated-sign-in/request-deadline-exceeded.error.js';
 import type { SocialFlowStore } from '../../../../../application/ports/outbound/transactions/federation/social-flow-store.port.js';
 import type { SocialFlowUnitOfWork } from '../../../../../application/ports/outbound/transactions/federation/social-flow-unit-of-work.port.js';
+import type { SocialSignUpProvisioner } from '../../../../../application/ports/outbound/transactions/federation/social-sign-up-provisioner.port.js';
 import type { FederatedConnection } from '../../../../../domain/value-objects/federated-sign-in/federated-connection.value-object.js';
 import { DrizzleUserRepository } from '../../repositories/accounts/drizzle-user.repository.js';
 import { DrizzleFederatedAccountLinkRepository } from '../../repositories/federated-sign-in/drizzle-federated-account-link.repository.js';
@@ -45,12 +46,20 @@ export class SystemSocialFlowUnitOfWork implements SocialFlowUnitOfWork {
    * @param {CheckSocialAuthority} checkAuthority - The transaction-bound policy check.
    * @param {() => number | undefined} remainingMs - The time left to the current request (the
    * deadline the API gateway forwards); `undefined` outside a request, where nothing is bounded.
+   * @param {(scope: TransactionScope, onAppend: () => void) => SocialSignUpProvisioner} [signUpProvisioner] - Binds
+   * account creation to the same transaction as the sign-up receipt and reports outbox appends.
+   * @param {() => void} [onSignUpCommitted] - Wakes the outbox relay after a successful commit.
    * @constructor
    */
   public constructor(
     private readonly runner: SystemTransactionRunner,
     private readonly checkAuthority: CheckSocialAuthority,
     private readonly remainingMs: () => number | undefined = () => undefined,
+    private readonly signUpProvisioner?: (
+      scope: TransactionScope,
+      onAppend: () => void,
+    ) => SocialSignUpProvisioner,
+    private readonly onSignUpCommitted?: () => void,
   ) {
     if (typeof checkAuthority !== 'function') {
       throw new Error('A transaction-bound social authority check is required.');
@@ -115,12 +124,13 @@ export class SystemSocialFlowUnitOfWork implements SocialFlowUnitOfWork {
    * lock and statement timeouts to it, never raising them, then checks it again after the stage,
    * so that the runner rolls it back rather than commits it late.
    */
-  private stage<TResult>(
+  private async stage<TResult>(
     work: (store: SocialFlowStore) => Promise<TResult>,
     bounded: boolean,
     abandon: () => boolean,
   ): Promise<TResult> {
-    return this.runner.run(async (scope: TransactionScope): Promise<TResult> => {
+    const committed = await this.runner.run(async (scope: TransactionScope) => {
+      const outbox = { appended: false };
       if (abandon()) throw new RequestDeadlineExceeded();
       if (bounded) {
         const limit = `${String(this.leftMs())}ms`;
@@ -144,8 +154,16 @@ export class SystemSocialFlowUnitOfWork implements SocialFlowUnitOfWork {
           if (id === undefined) throw new Error('The database did not allocate a social flow ID.');
           return id;
         },
-        insert: (flow) => flows.insert(flow),
+        insert: (flow, signupLanguage) => flows.insert(flow, signupLanguage),
         findByStateHash: (hash) => flows.findByStateHash(hash),
+        provisionSignUp: (input) => {
+          if (this.signUpProvisioner === undefined) {
+            throw new Error('Social sign-up provisioning is not configured.');
+          }
+          return this.signUpProvisioner(scope, () => {
+            outbox.appended = true;
+          }).provision(input);
+        },
         save: (flow, version, accountLabel, clientId) =>
           flows.save(flow, version, accountLabel, clientId),
         findLink: (identity) => links.findByIdentity(identity),
@@ -158,8 +176,10 @@ export class SystemSocialFlowUnitOfWork implements SocialFlowUnitOfWork {
       });
       // Past the deadline the runner rolls the stage back instead of committing it.
       if (bounded) this.leftMs();
-      return result;
+      return { result, appended: outbox.appended };
     });
+    if (committed.appended) this.onSignUpCommitted?.();
+    return committed.result;
   }
 
   /** The whole milliseconds left to the request, at least one; otherwise the deadline is past. */

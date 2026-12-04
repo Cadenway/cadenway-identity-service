@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 
 import { FederatedSignInFlow } from '../../../../../domain/aggregates/federated-sign-in/federated-sign-in-flow.aggregate.js';
+import { FederatedSignInRefusedError } from '../../../../../domain/errors/federated-sign-in/federated-sign-in-refused.error.js';
 import { SocialSignInProviderError } from '../../../../../domain/errors/federated-sign-in/social-sign-in-provider.error.js';
 import type { LinkedFederatedAccount } from '../../../../../domain/value-objects/federated-sign-in/linked-federated-account.value-object.js';
 import type { VerifiedFederatedIdentity } from '../../../../../domain/value-objects/federated-sign-in/verified-federated-identity.value-object.js';
@@ -20,7 +21,7 @@ const microsoft = {
 
 function fixture(
   connection: {
-    readonly provider: 'google' | 'microsoft';
+    readonly provider: 'google' | 'github' | 'microsoft';
     readonly issuer: string;
   } = { provider: 'google', issuer: 'https://issuer.example' },
 ) {
@@ -28,6 +29,7 @@ function fixture(
   let version = 0;
   let tail: Promise<void> = Promise.resolve();
   let completedTransactions = 0;
+  let signupLanguage: string | undefined;
   const labels: (string | null)[] = [];
   /** The application a link callback recorded beside the state. */
   let clientId: string | undefined;
@@ -64,18 +66,26 @@ function fixture(
     locks.push('link');
     return Promise.resolve(link);
   });
+  const provisionSignUp = vi.fn((): Promise<LinkedFederatedAccount | null> =>
+    Promise.resolve(link),
+  );
   /** What the caller still grants the request, in milliseconds; `undefined` outside a request. */
   let remainingMs: number | undefined = 1_800;
   const deadline = { remainingMs: () => remainingMs };
   const store: SocialFlowStore = {
     nextFlowId: () => Promise.resolve('flow-id'),
-    insert: (next) => {
+    insert: (next, language) => {
       flow = next;
+      signupLanguage = language;
       version = 1;
       return Promise.resolve();
     },
     findByStateHash: (hash) =>
-      Promise.resolve(flow !== null && flow.snapshot.stateHash === hash ? { flow, version } : null),
+      Promise.resolve(
+        flow !== null && flow.snapshot.stateHash === hash
+          ? { flow, version, ...(signupLanguage === undefined ? {} : { signupLanguage }) }
+          : null,
+      ),
     save: (next, expected, label, verifiedClientId) => {
       if (version !== expected) return Promise.resolve(false);
       if (label !== undefined) labels.push(label);
@@ -87,6 +97,7 @@ function fixture(
     findLink,
     readLink,
     isEligible,
+    provisionSignUp,
   };
   const work: SocialFlowUnitOfWork = {
     run: async (operation) => {
@@ -135,6 +146,7 @@ function fixture(
     credentials,
     verify,
     isEligible,
+    provisionSignUp,
     findLink,
     readLink,
     locks,
@@ -178,6 +190,97 @@ function fixture(
 }
 
 describe('social sign-in flow', () => {
+  it('creates a GitHub sign-up only after the browser-bound flow is claimed', async () => {
+    const connection = { provider: 'github', issuer: 'https://github.com' } as const;
+    const f = fixture(connection);
+    f.verify.mockResolvedValueOnce({
+      connection,
+      subject: 'subject',
+      accountLabel: '@camille',
+      registration: { email: 'camille@example.com', name: 'Camille' },
+    });
+    await f.start.execute({
+      provider: 'github',
+      rememberMe: false,
+      acceptTerms: true,
+      language: 'fr',
+    });
+    await expect(
+      f.complete.execute({ ...f.callback, browserBinding: 'other-browser' }),
+    ).resolves.toEqual({ kind: 'refused' });
+    expect(f.provisionSignUp).not.toHaveBeenCalled();
+    await expect(f.complete.execute(f.callback)).resolves.toMatchObject({ kind: 'issued' });
+    expect(f.verify).toHaveBeenCalledWith(expect.objectContaining({ signUp: true }));
+    expect(f.provisionSignUp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        identity: { ...connection, subject: 'subject' },
+        email: 'camille@example.com',
+        name: 'Camille',
+        language: 'fr',
+        accountLabel: '@camille',
+      }),
+    );
+    await expect(f.complete.execute(f.callback)).resolves.toEqual({ kind: 'refused' });
+    expect(f.provisionSignUp).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses to create an account when GitHub gives no registration proof', async () => {
+    const f = fixture({ provider: 'github', issuer: 'https://github.com' });
+    await f.start.execute({ provider: 'github', rememberMe: false, acceptTerms: true });
+    await expect(f.complete.execute(f.callback)).resolves.toEqual({ kind: 'refused' });
+    expect(f.provisionSignUp).not.toHaveBeenCalled();
+  });
+
+  it('does not provision an existing GitHub account during ordinary sign-in', async () => {
+    const f = fixture({ provider: 'github', issuer: 'https://github.com' });
+    f.readLink.mockResolvedValue(null);
+    await f.start.execute({ provider: 'github', rememberMe: false });
+    await expect(f.complete.execute(f.callback)).resolves.toEqual({ kind: 'refused' });
+    expect(f.provisionSignUp).not.toHaveBeenCalled();
+  });
+
+  it('refuses registration when provisioning reports a collision', async () => {
+    const connection = { provider: 'github', issuer: 'https://github.com' } as const;
+    const f = fixture(connection);
+    f.verify.mockResolvedValueOnce({
+      connection,
+      subject: 'subject',
+      registration: { email: 'camille@example.com', name: 'Camille' },
+    });
+    f.provisionSignUp.mockResolvedValueOnce(null);
+    await f.start.execute({ provider: 'github', rememberMe: false, acceptTerms: true });
+    await expect(f.complete.execute(f.callback)).resolves.toEqual({ kind: 'refused' });
+    expect(f.current()?.snapshot.phase.kind).toBe('claimed');
+  });
+
+  it('refuses a provisioned account that does not satisfy the current sign-in policy', async () => {
+    const connection = { provider: 'github', issuer: 'https://github.com' } as const;
+    const f = fixture(connection);
+    f.verify.mockResolvedValueOnce({
+      connection,
+      subject: 'subject',
+      registration: { email: 'camille@example.com', name: 'Camille' },
+    });
+    f.isEligible.mockResolvedValueOnce(false);
+    await f.start.execute({ provider: 'github', rememberMe: false, acceptTerms: true });
+    await expect(f.complete.execute(f.callback)).resolves.toEqual({ kind: 'refused' });
+    expect(f.current()?.snapshot.phase.kind).toBe('claimed');
+  });
+
+  it('refuses a concurrent identity collision after the transaction rolls back', async () => {
+    const connection = { provider: 'github', issuer: 'https://github.com' } as const;
+    const f = fixture(connection);
+    f.verify.mockResolvedValueOnce({
+      connection,
+      subject: 'subject',
+      registration: { email: 'camille@example.com', name: 'Camille' },
+    });
+    f.provisionSignUp.mockRejectedValueOnce(new FederatedSignInRefusedError());
+    await f.start.execute({ provider: 'github', rememberMe: false, acceptTerms: true });
+    await expect(f.complete.execute(f.callback)).resolves.toEqual({ kind: 'refused' });
+    expect(f.current()?.snapshot.phase.kind).toBe('claimed');
+  });
+
   it('stores only digests, claims before provider I/O and issues exactly one receipt under concurrency', async () => {
     const f = fixture();
     const started = await f.start.execute({ provider: 'google', rememberMe: true });

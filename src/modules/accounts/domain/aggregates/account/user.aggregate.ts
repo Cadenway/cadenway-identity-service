@@ -6,6 +6,7 @@ import { InvalidUserStateError } from '../../errors/accounts/invalid-user-state.
 import { SignUpReplacedError } from '../../errors/accounts/sign-up-replaced.error.js';
 import { AvatarRefusal } from '../../errors/avatar/avatar-refusal.error.js';
 import { DeletionAlreadyScheduledError } from '../../errors/deletion/deletion-already-scheduled.error.js';
+import { FederatedSignInRefusedError } from '../../errors/federated-sign-in/federated-sign-in-refused.error.js';
 import type { AvatarChanged } from '../../events/avatar/avatar-changed.event.js';
 import { signUpLanguage } from '../../policies/accounts/sign-up-language.policy.js';
 import { isAvatarUploadId } from '../../policies/avatar/avatar-upload-id.policy.js';
@@ -30,8 +31,8 @@ import type { UserState } from './user-state.aggregate.js';
  * - signing up again an address whose account is not verified keeps the account and its id and
  *   replaces its name (and, in the credentials, its password), with the next version, and counts
  *   one more sign-up;
- * - a code proves the address once; a verified account cannot be signed up again nor verified
- *   again;
+ * - an email code or a new federated sign-up proves the address once; a verified account cannot
+ *   be signed up again nor verified again;
  * - the verification is bound to the password of the latest sign-up
  *   (`POST /internal/v1/auth/sign-up/verification`, `@cadenway/contracts` 0.4.0): with the right
  *   code, a password that differs from it is refused, and so is a verification without a password
@@ -708,6 +709,22 @@ export class User {
       throw new EmailAlreadyVerifiedError();
     }
     this.assertProvesSignUp(password);
+    return new User({ ...this.state, emailVerifiedAt: now, version: this.state.version + 1 });
+  }
+
+  /**
+   * Records the verified primary address of a new sign-up (`startFederatedSignUpInternal`,
+   * `openapi/internal/identity-service.yaml`). The sign-up transaction must have created this
+   * account from the provider's proof, since a provider email never claims an existing account.
+   *
+   * @param {Date} now - When the sign-up accepted the provider's proof.
+   * @returns {User} The verified account at its next version.
+   * @throws {FederatedSignInRefusedError} When the account is past its initial registration.
+   */
+  public verifyProviderEmail(now: Date): User {
+    if (this.isVerified || this.state.version !== 1 || this.state.signUpCount !== 1) {
+      throw new FederatedSignInRefusedError();
+    }
     return new User({ ...this.state, emailVerifiedAt: now, version: this.state.version + 1 });
   }
 

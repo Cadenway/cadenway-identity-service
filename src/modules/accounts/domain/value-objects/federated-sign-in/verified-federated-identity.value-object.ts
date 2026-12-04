@@ -13,5 +13,8 @@ export interface VerifiedFederatedIdentity {
    * `null` when the provider gave none. Display only, never an identifier.
    */
   readonly accountLabel?: string | null;
+
+  /** The verified primary email and account name collected for an explicit new GitHub sign-up. */
+  readonly registration?: { readonly email: string; readonly name: string };
   // #endregion
 }

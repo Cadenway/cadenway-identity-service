@@ -7,6 +7,7 @@ import { InvalidProfileError } from '../../errors/accounts/invalid-profile.error
 import { InvalidUserStateError } from '../../errors/accounts/invalid-user-state.error.js';
 import { SignUpReplacedError } from '../../errors/accounts/sign-up-replaced.error.js';
 import { DeletionAlreadyScheduledError } from '../../errors/deletion/deletion-already-scheduled.error.js';
+import { FederatedSignInRefusedError } from '../../errors/federated-sign-in/federated-sign-in-refused.error.js';
 import { InvalidPreferenceError } from '../../errors/preferences/invalid-preference.error.js';
 import { EmailAddress } from '../../value-objects/email/email-address.value-object.js';
 import { AvatarUpload } from '../avatar-upload/avatar-upload.aggregate.js';
@@ -138,6 +139,29 @@ describe('User', () => {
     const now: Date = new Date('2026-11-08T13:08:00Z');
 
     expect(unverified().verifyEmail(now, 'not-sent').isVerified).toBe(true);
+  });
+
+  it('records a provider-verified address on a fresh account with the next version', () => {
+    const now = new Date('2026-11-08T13:08:00Z');
+    const account = unverified();
+    const verified = account.verifyProviderEmail(now);
+
+    expect(verified.email).toBe(account.email);
+    expect(verified.emailVerifiedAt).toEqual(now);
+    expect(verified.isVerified).toBe(true);
+    expect(verified.version).toBe(2);
+    expect(verified.signUpCount).toBe(1);
+    expect(account.isVerified).toBe(false);
+  });
+
+  it('refuses provider verification once the pending registration has changed or verified', () => {
+    const now = new Date('2026-11-08T13:08:00Z');
+    const account = unverified();
+    const replaced = account.replaceRegistration('Camille M.', now);
+    const verified = account.verifyProviderEmail(now);
+
+    expect(() => replaced.verifyProviderEmail(now)).toThrow(FederatedSignInRefusedError);
+    expect(() => verified.verifyProviderEmail(now)).toThrow(FederatedSignInRefusedError);
   });
 
   it('refuses a verification whose password differs from the one of the latest sign-up', () => {
