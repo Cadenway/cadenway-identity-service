@@ -1,3 +1,5 @@
+import type { ReauthenticationMethod } from './reauthentication-method.model.js';
+
 /**
  * Class AuthenticationPolicyRefusal
  *
@@ -38,16 +40,18 @@ export class AuthenticationPolicyRefusal extends Error {
   public readonly version: number | null;
 
   /**
-   * Property twoStepVerificationEnabled
+   * Property methods
    *
    * @description
-   * Whether the actor has two-step verification, which gives the methods of a refused recent
-   * authentication.
+   * The methods that confirm the actor, for a refused recent authentication: those the
+   * re-authentication route accepts for the account, which the accounts module chooses. Empty for
+   * the other reasons, and for the refusal raised inside the transaction of the change before
+   * UpdateAuthenticationPolicy reads them.
    *
-   * @type {boolean}
+   * @type {readonly ReauthenticationMethod[]}
    * @readonly
    */
-  public readonly twoStepVerificationEnabled: boolean;
+  public readonly methods: readonly ReauthenticationMethod[];
   // #endregion
 
   // #region Constructor
@@ -58,19 +62,22 @@ export class AuthenticationPolicyRefusal extends Error {
    * Builds the refusal; the message names the reason only.
    *
    * @param {AuthenticationPolicyRefusal['reason']} reason - Why.
-   * @param {{ readonly version?: number; readonly twoStepVerificationEnabled?: boolean }} details -
-   * The current version, and whether the actor has two-step verification.
+   * @param {{ readonly version?: number; readonly methods?: readonly ReauthenticationMethod[] }} details -
+   * The current version, and the methods that confirm the actor.
    * @constructor
    */
   public constructor(
     reason: AuthenticationPolicyRefusal['reason'],
-    details: { readonly version?: number; readonly twoStepVerificationEnabled?: boolean } = {},
+    details: {
+      readonly version?: number;
+      readonly methods?: readonly ReauthenticationMethod[];
+    } = {},
   ) {
     super(`The change of the authentication policy was refused: ${reason}.`);
     this.name = 'AuthenticationPolicyRefusal';
     this.reason = reason;
     this.version = details.version ?? null;
-    this.twoStepVerificationEnabled = details.twoStepVerificationEnabled ?? false;
+    this.methods = details.methods ?? [];
   }
   // #endregion
 }

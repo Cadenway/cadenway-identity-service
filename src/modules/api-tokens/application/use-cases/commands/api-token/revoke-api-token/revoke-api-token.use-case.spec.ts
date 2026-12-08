@@ -4,6 +4,7 @@ import { ApiTokenNotFound } from '../../../../models/api-token/api-token-not-fou
 import {
   FakeApiTokenSecrets,
   FakeMembershipProofs,
+  FakeReauthenticationMethods,
   FakeRecentAuthentications,
   FixedClock,
   InMemoryApiTokens,
@@ -33,6 +34,7 @@ describe('RevokeApiToken', () => {
       new FakeRecentAuthentications('recent'),
       clock,
       new FakeMembershipProofs(),
+      new FakeReauthenticationMethods(),
     ).execute({
       actorUserId: CAMILLE_ID,
       organizationId: ATELIER_NORD,

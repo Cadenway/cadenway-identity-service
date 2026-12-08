@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 import { userTwoStepVerificationChangedV1Schema } from '@cadenway/contracts/events/identity-service';
@@ -977,6 +977,81 @@ describe('identity-service two-step verification', () => {
   });
 
   describe('the authentication policy of an organization', () => {
+    it.each([
+      { name: 'Camille', passwordless: false, twoStep: false, methods: ['password'] },
+      { name: 'Theo', passwordless: false, twoStep: true, methods: ['authenticator-app'] },
+      { name: 'Manon', passwordless: true, twoStep: false, methods: ['email-code'] },
+      {
+        name: 'Lea',
+        passwordless: true,
+        twoStep: true,
+        methods: ['email-code-and-authenticator-app'],
+      },
+    ])(
+      'asks $name, stale, for the methods the re-authentication accepts on the guarded routes of an organization',
+      async ({ name, passwordless, twoStep, methods }) => {
+        const organization = randomUUID();
+        const signedIn = await signIn(await seedAccount(name));
+        const person = twoStep ? await enroll(signedIn) : signedIn;
+        await seedMembership(person.userId, 'admin', organization);
+        const chosen = await call(
+          'put',
+          `/internal/v1/sessions/${person.sessionId}/organization`,
+          user(person.userId),
+          { organizationId: organization },
+        );
+        expect(chosen.status).toBe(200);
+        if (passwordless) {
+          await migrator.query(
+            `insert into federated_account_links
+               (user_id, provider, issuer, subject, identity_hash, status)
+             values ($1, 'github', 'https://github.com', $2, $3, 'active')`,
+            [
+              person.userId,
+              String(734100 + accounts),
+              createHash('sha256').update(`github:${person.userId}`).digest('hex'),
+            ],
+          );
+          await migrator.query('delete from password_credentials where user_id = $1', [
+            person.userId,
+          ]);
+        }
+        await systemQuery(
+          `update sessions set authenticated_at = now() - interval '11 minutes',
+              two_step_authenticated_at = now() - interval '11 minutes' where id = $1`,
+          [person.sessionId],
+        );
+
+        const created = await call(
+          'post',
+          '/internal/v1/api-tokens',
+          user(person.userId, organization),
+          { name: 'Synchronisation GitLab', scopes: ['tasks:read'], sessionId: person.sessionId },
+        );
+        const changed = await call(
+          'patch',
+          `/internal/v1/organization/authentication-policy?sessionId=${person.sessionId}`,
+          user(person.userId, organization),
+          { sessionInactivityTimeoutMinutes: 60 },
+        );
+        const read = await call(
+          'get',
+          `/internal/v1/sessions/${person.sessionId}/recent-authentication`,
+          user(person.userId),
+        );
+
+        for (const refused of [created, changed, read]) {
+          expect(refused.status).toBe(403);
+          expect(refused.body).toMatchObject({ code: 'auth.reauthentication-required' });
+          expect((refused.body as { details: { methods: unknown } }).details.methods).toEqual(
+            methods,
+          );
+        }
+        expect(
+          await systemQuery('select 1 from api_tokens where user_id = $1', [person.userId]),
+        ).toEqual([]);
+      },
+    );
     it('withholds the organization from a member without two-step verification, and keeps it on', async () => {
       const organization = randomUUID();
       const camille = await enroll(await signIn(await seedAccount('Camille')));

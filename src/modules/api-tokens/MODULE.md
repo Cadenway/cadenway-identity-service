@@ -30,6 +30,12 @@ provider that module exports, and `SessionsModule`, binding its `RecentAuthentic
 `CheckOrganizationAccess` (`sessions/public/authentication-policy/check-organization-access`, P2c-2),
 which joins the system transaction of the introspection.
 
+Its `ReauthenticationMethods` port is bound to `accounts/public/authentication/find-reauthentication-methods`.
+The accounts module imports this one, so `ApiTokensModule` cannot import it back: the binding looks
+the exported `FindReauthenticationMethods` provider up through `ModuleRef` (`strict: false`) when a
+refusal needs it. It reads in a read-only system transaction of its own, after the tenant
+transaction of the creation has rolled back.
+
 ## Owned tables
 
 | Table        | Key                       | Organization scoping                                     |
@@ -82,9 +88,11 @@ answers `active: false` for a token whose user is no longer a member of its orga
 - The creation requires a recent authentication of the session of the request, `sessionId` of the
   body (decision 4 of P2c): without `sessionId`, or when its person did not prove who they are in
   the last 10 minutes, `auth.reauthentication-required` with `details.methods`, and nothing is
-  created: `[password]`, or `[authenticator-app]` for an account with two-step verification, whose
-  recent authentication counts only by a second factor (P2c-2); a session that is not an open session of the actor acting on that
-  organization answers `session.not-found`.
+  created. The methods are those the re-authentication route accepts for the account, which the
+  accounts module chooses (`[password]`, `[authenticator-app]`, `[email-code]` or
+  `[email-code-and-authenticator-app]`); with two-step verification, only a second factor counts
+  (P2c-2). A session that is not an open session of the actor acting on that organization answers
+  `session.not-found`.
 - The creation also requires a current membership proof of organization-service for the actor in
   the organization, read before the transaction; the token stores its `apiTokenGeneration`. A
   proof that confirms no membership answers `404 organization.not-found` and creates nothing; an

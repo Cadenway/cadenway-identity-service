@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   FakeApiTokenSecrets,
   FakeMembershipProofs,
+  FakeReauthenticationMethods,
   FakeRecentAuthentications,
   FixedClock,
   InMemoryApiTokens,
@@ -27,6 +28,7 @@ describe('CreateApiToken', () => {
       new FakeRecentAuthentications('recent'),
       new FixedClock('2026-11-08T14:02:00Z'),
       new FakeMembershipProofs(),
+      new FakeReauthenticationMethods(),
     ).execute({
       actorUserId: CAMILLE_ID,
       organizationId: ATELIER_NORD,
@@ -71,15 +73,21 @@ describe('CreateApiToken recent authentication', () => {
    *
    * @param store - The fake tokens.
    * @param sessions - The status of the sessions.
+   * @param methods - The methods of the accounts.
    * @returns The use case.
    */
-  function creation(store: InMemoryApiTokens, sessions: FakeRecentAuthentications): CreateApiToken {
+  function creation(
+    store: InMemoryApiTokens,
+    sessions: FakeRecentAuthentications,
+    methods: FakeReauthenticationMethods = new FakeReauthenticationMethods(),
+  ): CreateApiToken {
     return new CreateApiToken(
       store,
       new FakeApiTokenSecrets(),
       sessions,
       new FixedClock('2026-11-08T14:02:00Z'),
       new FakeMembershipProofs(),
+      methods,
     );
   }
 
@@ -105,14 +113,54 @@ describe('CreateApiToken recent authentication', () => {
     expect(store.rows.size).toBe(0);
   });
 
-  it('asks an account with two-step verification for a code of its app', async () => {
-    const sessions: FakeRecentAuthentications = new FakeRecentAuthentications();
-    sessions.set(CAMILLE_ID, SESSION_ID, 'stale');
-    sessions.twoStepUsers.add(CAMILLE_ID);
+  it.each([
+    [['password']],
+    [['authenticator-app']],
+    [['email-code']],
+    [['email-code-and-authenticator-app']],
+  ] as const)(
+    'refuses a stale session with the methods the accounts module gives the actor: %j',
+    async (expected) => {
+      const sessions: FakeRecentAuthentications = new FakeRecentAuthentications();
+      sessions.set(CAMILLE_ID, SESSION_ID, 'stale');
+      const methods: FakeReauthenticationMethods = new FakeReauthenticationMethods();
+      methods.methods.set(CAMILLE_ID, expected);
 
-    await expect(creation(new InMemoryApiTokens(), sessions).execute(input)).rejects.toMatchObject({
-      twoStepVerificationEnabled: true,
-    });
+      await expect(
+        creation(new InMemoryApiTokens(), sessions, methods).execute(input),
+      ).rejects.toMatchObject({ methods: expected });
+      expect(methods.reads).toBe(1);
+    },
+  );
+
+  it('refuses a request without the session with the methods of the actor', async () => {
+    const methods: FakeReauthenticationMethods = new FakeReauthenticationMethods();
+    methods.methods.set(CAMILLE_ID, ['email-code']);
+
+    await expect(
+      creation(new InMemoryApiTokens(), new FakeRecentAuthentications('recent'), methods).execute({
+        ...input,
+        sessionId: null,
+      }),
+    ).rejects.toMatchObject({ methods: ['email-code'] });
+  });
+
+  it('reads no methods when the creation is not refused for its authentication', async () => {
+    const methods: FakeReauthenticationMethods = new FakeReauthenticationMethods();
+
+    await expect(
+      creation(
+        new InMemoryApiTokens(),
+        new FakeRecentAuthentications('not-found'),
+        methods,
+      ).execute(input),
+    ).rejects.toThrow(SessionNotFound);
+    await expect(
+      creation(new InMemoryApiTokens(), new FakeRecentAuthentications('recent'), methods).execute(
+        input,
+      ),
+    ).resolves.toBeDefined();
+    expect(methods.reads).toBe(0);
   });
 
   it('refuses a session that is not an open session of the actor in the organization', async () => {
@@ -134,6 +182,7 @@ describe('CreateApiToken recent authentication', () => {
       new FakeRecentAuthentications('recent'),
       new FixedClock('2026-11-08T14:02:00Z'),
       proofs,
+      new FakeReauthenticationMethods(),
     ).execute(input);
 
     expect(proofs.reads).toBe(1);
@@ -153,6 +202,7 @@ describe('CreateApiToken recent authentication', () => {
         sessions,
         new FixedClock('2026-11-08T14:02:00Z'),
         proofs,
+        new FakeReauthenticationMethods(),
       ).execute(input),
     ).rejects.toThrow(MembershipNotProven);
     expect(store.rows.size).toBe(0);
@@ -170,6 +220,7 @@ describe('CreateApiToken recent authentication', () => {
         new FakeRecentAuthentications('recent'),
         new FixedClock('2026-11-08T14:02:00Z'),
         { find: () => Promise.reject(unavailable) },
+        new FakeReauthenticationMethods(),
       ).execute(input),
     ).rejects.toBe(unavailable);
     expect(store.rows.size).toBe(0);

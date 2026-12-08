@@ -86,9 +86,14 @@ verified. A value below is changed here first, then in code.
   256 random bits in the cookie `__Host-cw_trusted_device`, only its SHA-256 stored; a change or a
   reset of the password, "Déconnecter les autres", the disabling and the deletion forget every
   device of the account.
-- **Recent authentication with two-step verification** requires the authenticator code for an enrolled
-  account. A passwordless account with an active social link must also prove the code sent to its
-  verified address when it uses this confirmation flow. Neither proof alone refreshes that session.
+- **Recent authentication with two-step verification**: only a proof by a second factor counts (the
+  code of the app, or the answer of a challenge); a password is refused without being checked or
+  counted (`details.methods: [authenticator-app]`). A verified account with an active social link
+  and no password confirms by email instead (`[email-code]`): a password it sends is refused the same
+  way. With two-step verification it proves both the code sent to its verified address and the code
+  of the app (`[email-code-and-authenticator-app]`); either proof alone is refused before it is
+  checked, counted or consumed, and neither alone refreshes the session. Every guarded route answers
+  the methods the re-authentication route accepts for the account.
 
 ## Single sign-on
 

@@ -3,6 +3,7 @@ import type { NextFunction, Request, Response } from 'express';
 
 import { MembershipsModule } from '../memberships/memberships.module.js';
 import { organizationMembersProvider } from './composition/providers/adapters/authentication-policy/organization-members.provider.js';
+import { reauthenticationMethodsProvider } from './composition/providers/adapters/authentication-policy/reauthentication-methods.provider.js';
 import { realtimeTicketAccessProvider } from './composition/providers/adapters/realtime-ticket/realtime-ticket-access.provider.js';
 import { realtimeTicketExpiryHandlerProvider } from './composition/providers/adapters/realtime-ticket/realtime-ticket-expiry-handler.provider.js';
 import { realtimeTicketUnitOfWorkProvider } from './composition/providers/adapters/realtime-ticket/realtime-ticket-unit-of-work.provider.js';
@@ -113,6 +114,7 @@ import { RevokeUserSessions } from './public/session/revoke-user-sessions.js';
     eraseOrganizationSessionDataProvider,
     endOrganizationSessionsProvider,
     organizationMembersProvider,
+    reauthenticationMethodsProvider,
     recordTwoStepVerificationProvider,
     trustDeviceProvider,
     checkTrustedDeviceProvider,

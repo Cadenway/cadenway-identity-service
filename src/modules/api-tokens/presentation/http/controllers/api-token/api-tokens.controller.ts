@@ -154,7 +154,8 @@ export class ApiTokensController {
    * @description
    * `POST /internal/v1/api-tokens`: `201` with the token and its secret, once, and `Location`. The
    * session of the request needs a recent authentication: without one, or without `sessionId`,
-   * `403 auth.reauthentication-required` with `details.methods`; a session that is not an open
+   * `403 auth.reauthentication-required` with `details.methods`, the methods the accounts module
+   * accepts for the actor; a session that is not an open
    * session of the actor, `404 session.not-found`; an actor whose membership organization-service's
    * current proof does not confirm, `404 organization.not-found`.
    *
@@ -186,9 +187,7 @@ export class ApiTokensController {
         throw new ProblemException({
           status: 403,
           code: 'auth.reauthentication-required',
-          details: {
-            methods: error.twoStepVerificationEnabled ? ['authenticator-app'] : ['password'],
-          },
+          details: { methods: error.methods },
         });
       }
       if (error instanceof SessionNotFound) {

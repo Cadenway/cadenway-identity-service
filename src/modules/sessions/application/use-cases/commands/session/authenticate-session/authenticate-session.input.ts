@@ -32,8 +32,10 @@ export interface AuthenticateSessionInput {
    * Property method
    *
    * @description
-   * How the person proved it: `password` (a confirmed or a current password), `two-step` (a code of
-   * the authenticator app, the code that confirms it).
+   * How the person proved it: `password` for a primary proof (a confirmed or a current password, or
+   * the email code of a verified federated account without a password, which the accounts module
+   * records as `password` so that it follows the rules of the proof it stands in for), `two-step`
+   * for a second factor (a code of the authenticator app, the code that confirms it).
    *
    * @type {'password' | 'two-step'}
    * @readonly

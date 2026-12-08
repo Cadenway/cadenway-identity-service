@@ -80,9 +80,7 @@ async function answerPolicyRefusals(
         throw new ProblemException({
           status: 403,
           code: 'auth.reauthentication-required',
-          details: {
-            methods: error.twoStepVerificationEnabled ? ['authenticator-app'] : ['password'],
-          },
+          details: { methods: error.methods },
         });
       case 'session-not-found':
         throw new ProblemException({ status: 404, code: 'session.not-found' });

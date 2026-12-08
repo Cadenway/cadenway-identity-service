@@ -5,6 +5,7 @@ import {
   FakeActiveMemberships,
   FakeApiTokenSecrets,
   FakeMembershipProofs,
+  FakeReauthenticationMethods,
   FakeOrganizationAccess,
   FakeRecentAuthentications,
   FixedClock,
@@ -42,6 +43,7 @@ describe('IntrospectApiToken', () => {
       new FakeRecentAuthentications('recent'),
       clock,
       new FakeMembershipProofs(),
+      new FakeReauthenticationMethods(),
     ).execute({
       actorUserId: CAMILLE_ID,
       organizationId: ATELIER_NORD,
@@ -209,6 +211,7 @@ describe('IntrospectApiToken', () => {
         new FakeRecentAuthentications('recent'),
         clock,
         new FakeMembershipProofs(1),
+        new FakeReauthenticationMethods(),
       ).execute({
         actorUserId: CAMILLE_ID,
         organizationId: ATELIER_NORD,
