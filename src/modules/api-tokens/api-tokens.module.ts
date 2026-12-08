@@ -1,8 +1,11 @@
 import { SystemTransactionRunner, TenantTransactionRunner } from '@cadenway/nest-common/database';
 import { Module } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import type { FactoryProvider } from '@nestjs/common';
 
 import { SystemClock } from '../../infrastructure/system-clock.js';
+import { FindReauthenticationMethods } from '../accounts/public/authentication/find-reauthentication-methods.js';
+import type { FindReauthenticationMethodsOutput } from '../accounts/public/authentication/find-reauthentication-methods.js';
 import { MembershipsModule } from '../memberships/memberships.module.js';
 import { FindActiveMembership } from '../memberships/public/membership/find-active-membership.js';
 import { FindAuthoritativeMembership } from '../memberships/public/membership/find-authoritative-membership.js';
@@ -13,6 +16,8 @@ import { CheckOrganizationSessionAuthentication } from '../sessions/public/sessi
 import type { CheckOrganizationSessionAuthenticationOutput } from '../sessions/public/session/check-organization-session-authentication.js';
 import type { FindActiveMembershipOutput } from '../memberships/public/membership/find-active-membership.js';
 import type { ActiveMembership } from './application/models/api-token/active-membership.model.js';
+import type { ReauthenticationMethod } from './application/models/api-token/reauthentication-method.model.js';
+import type { ReauthenticationMethods } from './application/ports/outbound/accounts/api-token/reauthentication-methods.port.js';
 import type { ActiveMemberships } from './application/ports/outbound/memberships/api-token/active-memberships.port.js';
 import type { ApiTokenSecrets } from './application/ports/outbound/security/api-token/api-token-secrets.port.js';
 import type { OrganizationAccess } from './application/ports/outbound/sessions/api-token/organization-access.port.js';
@@ -57,6 +62,17 @@ const CLOCK: unique symbol = Symbol('ApiTokensClock');
  * @type {unique symbol}
  */
 const RECENT_AUTHENTICATIONS: unique symbol = Symbol('ApiTokensRecentAuthentications');
+
+/**
+ * Constant REAUTHENTICATION_METHODS
+ *
+ * @description
+ * Token of the `ReauthenticationMethods` port, bound to `FindReauthenticationMethods` of the
+ * accounts module.
+ *
+ * @type {unique symbol}
+ */
+const REAUTHENTICATION_METHODS: unique symbol = Symbol('ApiTokensReauthenticationMethods');
 
 /** Identifies the OrganizationAccess port, bound to `CheckOrganizationAccess` of the sessions module. */
 const ORGANIZATION_ACCESS: unique symbol = Symbol('ApiTokensOrganizationAccess');
@@ -113,18 +129,26 @@ const providers: FactoryProvider[] = [
       check: async (
         userId: string,
         sessionId: string,
-      ): Promise<{
-        readonly status: 'recent' | 'stale' | 'not-found';
-        readonly twoStepVerificationEnabled: boolean;
-      }> => {
+      ): Promise<{ readonly status: 'recent' | 'stale' | 'not-found' }> => {
         const checked: CheckOrganizationSessionAuthenticationOutput = await check.execute({
           userId,
           sessionId,
         });
-        return {
-          status: checked.status,
-          twoStepVerificationEnabled: checked.twoStepVerificationEnabled,
-        };
+        return { status: checked.status };
+      },
+    }),
+  },
+  {
+    // The accounts module imports this one, which therefore cannot import it back: its exported
+    // provider is looked up in the application when a refusal needs it, never at start-up.
+    provide: REAUTHENTICATION_METHODS,
+    inject: [ModuleRef],
+    useFactory: (moduleRef: ModuleRef): ReauthenticationMethods => ({
+      find: async (userId: string): Promise<readonly ReauthenticationMethod[]> => {
+        const found: FindReauthenticationMethodsOutput = await moduleRef
+          .get(FindReauthenticationMethods, { strict: false })
+          .execute({ userId });
+        return found.methods;
       },
     }),
   },
@@ -154,6 +178,7 @@ const providers: FactoryProvider[] = [
       RECENT_AUTHENTICATIONS,
       CLOCK,
       FindAuthoritativeMembership,
+      REAUTHENTICATION_METHODS,
     ],
     useFactory: (
       unitOfWork: ApiTokensUnitOfWork,
@@ -161,10 +186,16 @@ const providers: FactoryProvider[] = [
       recentAuthentications: RecentAuthentications,
       clock: Clock,
       authority: FindAuthoritativeMembership,
+      reauthenticationMethods: ReauthenticationMethods,
     ): CreateApiToken =>
-      new CreateApiToken(unitOfWork, secrets, recentAuthentications, clock, {
-        find: (organizationId, userId) => authority.execute({ organizationId, userId }),
-      }),
+      new CreateApiToken(
+        unitOfWork,
+        secrets,
+        recentAuthentications,
+        clock,
+        { find: (organizationId, userId) => authority.execute({ organizationId, userId }) },
+        reauthenticationMethods,
+      ),
   },
   {
     provide: EraseOrganizationApiTokens,

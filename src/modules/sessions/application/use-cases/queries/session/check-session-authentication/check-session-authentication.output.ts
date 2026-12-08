@@ -23,9 +23,9 @@ export interface CheckSessionAuthenticationOutput {
    * Property twoStepVerificationEnabled
    *
    * @description
-   * Whether the account has two-step verification, for the methods of a refusal: `[password]`
-   * without it, `[authenticator-app]` with it. With it, only a window opened by a second factor is
-   * `recent` (P2c-2).
+   * Whether the account has two-step verification. With it, only a window opened by a second factor
+   * is `recent` (P2c-2). The methods of a refusal come from the accounts module, which also knows
+   * whether the account has a password.
    *
    * @type {boolean}
    * @readonly

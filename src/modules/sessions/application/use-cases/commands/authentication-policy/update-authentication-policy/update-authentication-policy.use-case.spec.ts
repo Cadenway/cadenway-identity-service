@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { AuthenticationPolicy } from '../../../../../domain/aggregates/authentication-policy/authentication-policy.aggregate.js';
 import { AuthenticationPolicyRefusal } from '../../../../models/authentication-policy/authentication-policy-refusal.model.js';
 import type { OrganizationMember } from '../../../../models/authentication-policy/organization-member.model.js';
+import type { ReauthenticationMethod } from '../../../../models/authentication-policy/reauthentication-method.model.js';
 import type { OrganizationMembers } from '../../../../ports/outbound/memberships/authentication-policy/organization-members.port.js';
 import type { AuthenticationPolicyView } from '../../../../projections/authentication-policy/authentication-policy-view.projection.js';
 import { GetAuthenticationPolicy } from '../../../queries/authentication-policy/get-authentication-policy/get-authentication-policy.use-case.js';
@@ -80,6 +81,10 @@ describe('UpdateAuthenticationPolicy', () => {
   let store: InMemorySessions;
   let update: UpdateAuthenticationPolicy;
   let get: GetAuthenticationPolicy;
+  /** The methods the accounts module gives each account, [password] for the others. */
+  let methods: Map<string, readonly ReauthenticationMethod[]>;
+  /** How many times the use case read them. */
+  let methodReads: number;
 
   /**
    * Function putSession
@@ -118,14 +123,27 @@ describe('UpdateAuthenticationPolicy', () => {
   beforeEach(() => {
     store = new InMemorySessions();
     const members: FakeOrganizationMembers = new FakeOrganizationMembers();
-    update = new UpdateAuthenticationPolicy(store, members, new FixedClock(NOW.toISOString()), {
-      find: async (organizationId, userId) => {
-        const role = await members.roleOf(organizationId, userId);
-        return role === null
-          ? null
-          : { organizationId, memberId: '019a6b10-0000-7000-8000-000000000001', role };
+    methods = new Map<string, readonly ReauthenticationMethod[]>();
+    methodReads = 0;
+    update = new UpdateAuthenticationPolicy(
+      store,
+      members,
+      new FixedClock(NOW.toISOString()),
+      {
+        find: async (organizationId, userId) => {
+          const role = await members.roleOf(organizationId, userId);
+          return role === null
+            ? null
+            : { organizationId, memberId: '019a6b10-0000-7000-8000-000000000001', role };
+        },
       },
-    });
+      {
+        find: (userId: string): Promise<readonly ReauthenticationMethod[]> => {
+          methodReads += 1;
+          return Promise.resolve(methods.get(userId) ?? ['password']);
+        },
+      },
+    );
     get = new GetAuthenticationPolicy(store, members);
     putSession('two-step');
     store.enrollments.add(CAMILLE_ID);
@@ -202,6 +220,7 @@ describe('UpdateAuthenticationPolicy', () => {
             role: 'member',
           }),
       },
+      { find: () => Promise.resolve(['password']) },
     );
 
     await expect(
@@ -222,6 +241,7 @@ describe('UpdateAuthenticationPolicy', () => {
       new FakeOrganizationMembers(),
       new FixedClock(NOW.toISOString()),
       null,
+      { find: () => Promise.resolve(['password']) },
     );
     await expect(
       current.execute({
@@ -267,6 +287,7 @@ describe('UpdateAuthenticationPolicy', () => {
 
   it('refuses a window opened by a password for an actor with two-step verification', async () => {
     putSession('password');
+    methods.set(CAMILLE_ID, ['authenticator-app']);
 
     const refusal: unknown = await update
       .execute({
@@ -281,10 +302,35 @@ describe('UpdateAuthenticationPolicy', () => {
     expect(refusal).toBeInstanceOf(AuthenticationPolicyRefusal);
     expect(refusal).toMatchObject({
       reason: 'reauthentication-required',
-      twoStepVerificationEnabled: true,
+      methods: ['authenticator-app'],
     });
     expect(store.policies.get(ATELIER_NORD)).toBeUndefined();
   });
+
+  it.each([
+    [['password']],
+    [['authenticator-app']],
+    [['email-code']],
+    [['email-code-and-authenticator-app']],
+  ] as const)(
+    'refuses a stale session with the methods the accounts module gives the actor: %j',
+    async (expected) => {
+      putSession(null);
+      methods.set(CAMILLE_ID, expected);
+
+      await expect(
+        update.execute({
+          actorUserId: CAMILLE_ID,
+          organizationId: ATELIER_NORD,
+          sessionId: SESSION_ID,
+          expectedVersions: null,
+          sessionInactivityTimeoutMinutes: 60,
+        }),
+      ).rejects.toMatchObject({ reason: 'reauthentication-required', methods: expected });
+      expect(methodReads).toBe(1);
+      expect(store.policies.get(ATELIER_NORD)).toBeUndefined();
+    },
+  );
 
   it('answers session-not-found for a session that is not an open session of the actor', async () => {
     store.policies.set(

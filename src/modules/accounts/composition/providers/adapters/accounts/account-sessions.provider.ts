@@ -60,6 +60,9 @@ export const accountSessionsProvider: FactoryProvider<AccountSessions> = {
       sessionId: string,
       method: 'password' | 'email-code' | 'two-step',
     ): Promise<RecentAuthentication | null> => {
+      // A confirmed email code is a primary proof standing in for the password the account lacks:
+      // it opens a `password` window, so two-step verification and its later activation treat it
+      // as they treat a password (see the sessions MODULE.md).
       const recent: AuthenticateSessionOutput | null = await authenticateSession.execute({
         userId,
         sessionId,

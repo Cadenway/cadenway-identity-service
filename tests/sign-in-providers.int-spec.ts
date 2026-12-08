@@ -9,10 +9,12 @@ import {
 import type { SearchMembership } from '@cadenway/contracts/types/internal/organization-service';
 import {
   CompleteOAuthSignInInternalResponse,
+  ConfirmAuthenticatorAppSetupInternalResponse,
   FinishFederatedSignInInternalResponse,
   FinishSignInProviderLinkInternalResponse,
   ListEnabledSignInProvidersInternalResponse,
   ListLinkedSignInProvidersInternalResponse,
+  StartAuthenticatorAppSetupInternalResponse,
   StartSignInProviderLinkInternalResponse,
 } from '@cadenway/contracts/validators/internal/identity-service';
 import { createApplication, InternalTokenSigner, loadConfig } from '@cadenway/nest-common';
@@ -25,6 +27,7 @@ import { SystemTransactionRunner } from '@cadenway/nest-common/database';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { delay, http, HttpResponse, passthrough } from 'msw';
 import { setupServer } from 'msw/node';
+import { generate } from 'otplib';
 import pg from 'pg';
 import request from 'supertest';
 import type { Response } from 'supertest';
@@ -704,6 +707,61 @@ describe('identity-service sign-in providers', () => {
         [nina.userId],
       ),
     ).toEqual([{ redeemed: null }]);
+  });
+
+  it('advertises the proofs required to confirm a stale passwordless GitHub session', async () => {
+    githubUser = { id: 734012, login: 'manon' };
+    const manon = await signedIn('Manon');
+    expect((await finishLink(manon, await linkReceipt(manon))).status).toBe(201);
+    await systemQuery('delete from password_credentials where user_id = $1', [manon.userId]);
+    await systemQuery(
+      "update sessions set authenticated_at = now() - interval '11 minutes' where id = $1",
+      [manon.sessionId],
+    );
+
+    const path = `/internal/v1/sessions/${manon.sessionId}/recent-authentication`;
+    const response = await call('get', path, user(manon.userId));
+
+    expect(response.status).toBe(403);
+    expect(response.body).toMatchObject({
+      code: 'auth.reauthentication-required',
+      details: { methods: ['email-code'] },
+    });
+
+    await systemQuery('update sessions set authenticated_at = now() where id = $1', [
+      manon.sessionId,
+    ]);
+    const setupPath = `/internal/v1/users/${manon.userId}/two-step-verification/authenticator-app/setup`;
+    const setup = await call('post', setupPath, user(manon.userId), {
+      sessionId: manon.sessionId,
+    });
+    expect(setup.status).toBe(200);
+    const { secret, otpauthUri } = StartAuthenticatorAppSetupInternalResponse.parse(setup.body);
+    const code = await generate({ secret });
+    secrets.push(secret, otpauthUri, code);
+    const confirmed = await call('post', `${setupPath}/confirmation`, user(manon.userId), {
+      sessionId: manon.sessionId,
+      code,
+      client,
+    });
+    expect(confirmed.status).toBe(200);
+    secrets.push(
+      ...(ConfirmAuthenticatorAppSetupInternalResponse.parse(confirmed.body).backupCodes?.codes ??
+        []),
+    );
+    await systemQuery(
+      `update sessions set authenticated_at = now() - interval '11 minutes',
+          two_step_authenticated_at = now() - interval '11 minutes' where id = $1`,
+      [manon.sessionId],
+    );
+
+    const withTwoStep = await call('get', path, user(manon.userId));
+
+    expect(withTwoStep.status).toBe(403);
+    expect(withTwoStep.body).toMatchObject({
+      code: 'auth.reauthentication-required',
+      details: { methods: ['email-code-and-authenticator-app'] },
+    });
   });
 
   it('refuses to remove the last sign-in method and removes a link that another method backs', async () => {

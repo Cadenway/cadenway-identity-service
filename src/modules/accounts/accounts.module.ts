@@ -41,6 +41,7 @@ import { getNotificationRecipientProvider } from './composition/providers/use-ca
 import { getUserProvider } from './composition/providers/use-cases/accounts/get-user.provider.js';
 import { inspectPasswordResetLinkProvider } from './composition/providers/use-cases/accounts/inspect-password-reset-link.provider.js';
 import { getAccountRecentAuthenticationProvider } from './composition/providers/use-cases/accounts/get-account-recent-authentication.provider.js';
+import { findReauthenticationMethodsProvider } from './composition/providers/use-cases/accounts/find-reauthentication-methods.provider.js';
 import { reauthenticateProvider } from './composition/providers/use-cases/accounts/reauthenticate.provider.js';
 import {
   reauthenticateWithEmailCodeProvider,
@@ -79,6 +80,7 @@ import { VerifiedEmailController } from './presentation/http/controllers/account
 import { UsersController } from './presentation/http/controllers/accounts/users.controller.js';
 import { AuthController } from './presentation/http/controllers/authentication/auth.controller.js';
 import { EraseOrganizationSamlData } from './public/federated-sign-in/erase-organization-saml-data.js';
+import { FindReauthenticationMethods } from './public/authentication/find-reauthentication-methods.js';
 import { FederatedSignInController } from './presentation/http/controllers/authentication/federated-sign-in.controller.js';
 import { FederatedSignUpController } from './presentation/http/controllers/authentication/federated-sign-up.controller.js';
 import { EnabledSignInProvidersController } from './presentation/http/controllers/federated-sign-in/enabled-sign-in-providers.controller.js';
@@ -109,7 +111,8 @@ import { TwoStepVerificationController } from './presentation/http/controllers/t
  * one of them joins the system transaction of the use case. The job producer, scheduler and worker
  * registry come from the global `JobsRuntimeModule` of `src/app.module.ts`. It exports
  * `EraseOrganizationSamlData`, which the organization-deletions module calls at the final deletion of
- * an organization.
+ * an organization, and `FindReauthenticationMethods`, which the api-tokens and sessions modules look
+ * up for the methods of their `auth.reauthentication-required`.
  */
 @Module({
   imports: [SessionsModule, ApiTokensModule, MembershipsModule],
@@ -175,6 +178,7 @@ import { TwoStepVerificationController } from './presentation/http/controllers/t
     reauthenticateWithEmailCodeProvider,
     requestReauthenticationEmailCodeProvider,
     getAccountRecentAuthenticationProvider,
+    findReauthenticationMethodsProvider,
     changePasswordProvider,
     requestPasswordResetProvider,
     inspectPasswordResetLinkProvider,
@@ -200,7 +204,7 @@ import { TwoStepVerificationController } from './presentation/http/controllers/t
     startAuthenticatorAppSetupProvider,
     startSecurityKeyRegistrationProvider,
   ],
-  exports: [EraseOrganizationSamlData],
+  exports: [EraseOrganizationSamlData, FindReauthenticationMethods],
 })
 export class AccountsModule implements NestModule {
   // #region Methods

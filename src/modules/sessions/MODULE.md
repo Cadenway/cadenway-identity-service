@@ -89,6 +89,14 @@ personal API token. `AuthenticateSession` takes the method of the recent authent
 `CheckSessionAuthentication` and `CheckOrganizationSessionAuthentication` say whether the account
 has two-step verification.
 
+The change of the authentication policy reads the methods of its `auth.reauthentication-required`
+through its `ReauthenticationMethods` port, bound to
+`accounts/public/authentication/find-reauthentication-methods`. The accounts module imports this one,
+so `SessionsModule` cannot import it back: the binding looks the exported
+`FindReauthenticationMethods` provider up through `ModuleRef` (`strict: false`) when a refusal needs
+it. It reads in a read-only system transaction of its own, after the tenant transaction of the
+change has rolled back.
+
 For the deletion of an organization, `SessionsModule` exports `ClearOrganizationSessions`, which
 makes at most a batch of the sessions open at that instant and acting on the organization leave it
 (a session already ended by the inactivity of the organization is left as it is, since leaving
@@ -205,7 +213,8 @@ or change it (`organization.role-forbidden`). `PATCH` is a JSON Merge Patch with
 (`412 request.version-mismatch` with the current version), refused when it would require two-step
 verification for the role of the actor, who has none (`409 auth.two-step-not-enabled`), and
 without a recent authentication of the session that counts for the actor
-(`403 auth.reauthentication-required` with `details.methods`). `PUT .../organization` also answers
+(`403 auth.reauthentication-required` with `details.methods`, the methods the re-authentication route
+accepts for the account, as the accounts module chooses them). `PUT .../organization` also answers
 `403 organization.mfa-required` with `details.organizationId` when the policy of the organization
 requires two-step verification for the role of the person, who has none; the introspection of a
 session acting on such an organization answers `withheldOrganization` with no organization.
@@ -311,6 +320,14 @@ accounts module.
   person confirms the password or changes it from this session; a change of the password ends it
   in the other open sessions, a reset in all of them. It is recent for 10 minutes; it is not a
   change of version.
+- A window has one of two kinds, `password` (a primary proof) or `two-step` (a second factor).
+  The email code that confirms a verified federated account without a password, without two-step
+  verification, opens a `password` window: the accounts module maps `email-code` to `password`
+  when it calls `AuthenticateSession` (`account-sessions.provider.ts`). It is a primary proof
+  like the password it stands in for, so it follows the same rules: it counts only for an account
+  without two-step verification, turning two-step verification on ends it in the other sessions
+  (`password-windows`), and no new kind or column is needed. With two-step verification, the
+  email code and the app code together open a `two-step` window.
 - A membership records at most one window of activity per five-minute UTC window, whatever the
   number of its requests, sessions and tabs, and only from a marked introspection that answers its
   organization; its window never moves back, and each new window takes the next version of its

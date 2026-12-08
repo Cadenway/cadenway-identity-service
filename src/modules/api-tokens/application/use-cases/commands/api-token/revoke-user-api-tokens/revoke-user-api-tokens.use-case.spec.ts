@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   FakeApiTokenSecrets,
   FakeMembershipProofs,
+  FakeReauthenticationMethods,
   FakeRecentAuthentications,
   FixedClock,
   InMemoryApiTokens,
@@ -65,6 +66,7 @@ describe('RevokeUserApiTokens', () => {
       new FakeRecentAuthentications('recent'),
       clock,
       new FakeMembershipProofs(),
+      new FakeReauthenticationMethods(),
     );
     ids = [];
     for (const [userId, organizationId] of [

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   FakeApiTokenSecrets,
   FakeMembershipProofs,
+  FakeReauthenticationMethods,
   FakeRecentAuthentications,
   FixedClock,
   InMemoryApiTokens,
@@ -39,6 +40,7 @@ describe('EraseUserApiTokens', () => {
       new FakeRecentAuthentications('recent'),
       new FixedClock('2026-11-08T14:02:00Z'),
       new FakeMembershipProofs(),
+      new FakeReauthenticationMethods(),
     );
     for (const [userId, organizationId] of [
       [CAMILLE_ID, '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b2f'],

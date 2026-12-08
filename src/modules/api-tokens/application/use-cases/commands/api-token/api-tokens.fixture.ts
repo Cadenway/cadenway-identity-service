@@ -9,6 +9,8 @@ import type { ActiveMemberships } from '../../../ports/outbound/memberships/api-
 import type { ApiTokenRepository } from '../../../ports/outbound/persistence/api-token/api-token-repository.port.js';
 import type { ApiTokenSecrets } from '../../../ports/outbound/security/api-token/api-token-secrets.port.js';
 import type { RecentAuthentications } from '../../../ports/outbound/sessions/api-token/recent-authentications.port.js';
+import type { ReauthenticationMethods } from '../../../ports/outbound/accounts/api-token/reauthentication-methods.port.js';
+import type { ReauthenticationMethod } from '../../../models/api-token/reauthentication-method.model.js';
 import type { Clock } from '../../../ports/outbound/time/api-token/clock.port.js';
 import type { ApiTokensUnitOfWork } from '../../../ports/outbound/transactions/api-token/api-tokens-unit-of-work.port.js';
 
@@ -420,17 +422,6 @@ export class FakeRecentAuthentications implements RecentAuthentications {
   public checks: number = 0;
 
   /**
-   * Property twoStepUsers
-   *
-   * @description
-   * The accounts with two-step verification.
-   *
-   * @type {Set<string>}
-   * @readonly
-   */
-  public readonly twoStepUsers: Set<string>;
-
-  /**
    * Property fallback
    *
    * @description
@@ -453,7 +444,6 @@ export class FakeRecentAuthentications implements RecentAuthentications {
    * @constructor
    */
   public constructor(fallback: 'recent' | 'stale' | 'not-found' = 'not-found') {
-    this.twoStepUsers = new Set<string>();
     this.fallback = fallback;
   }
   // #endregion
@@ -481,21 +471,63 @@ export class FakeRecentAuthentications implements RecentAuthentications {
    *
    * @param {string} userId - The person.
    * @param {string} sessionId - The session.
-   * @returns {Promise<{ readonly status: 'recent' | 'stale' | 'not-found'; readonly twoStepVerificationEnabled: boolean }>}
-   * Its status; the account has two-step verification when `twoStepUsers` holds it.
+   * @returns {Promise<{ readonly status: 'recent' | 'stale' | 'not-found' }>} Its status.
    */
   public check(
     userId: string,
     sessionId: string,
-  ): Promise<{
-    readonly status: 'recent' | 'stale' | 'not-found';
-    readonly twoStepVerificationEnabled: boolean;
-  }> {
+  ): Promise<{ readonly status: 'recent' | 'stale' | 'not-found' }> {
     this.checks += 1;
     return Promise.resolve({
       status: this.statuses.get(`${userId}/${sessionId}`) ?? this.fallback,
-      twoStepVerificationEnabled: this.twoStepUsers.has(userId),
     });
+  }
+  // #endregion
+}
+
+/**
+ * Class FakeReauthenticationMethods
+ *
+ * @description
+ * The methods of the accounts, set by the spec, `[password]` for the others.
+ */
+export class FakeReauthenticationMethods implements ReauthenticationMethods {
+  // #region Properties
+  /**
+   * Property methods
+   *
+   * @description
+   * The methods by account.
+   *
+   * @type {Map<string, readonly ReauthenticationMethod[]>}
+   * @readonly
+   */
+  public readonly methods = new Map<string, readonly ReauthenticationMethod[]>();
+
+  /**
+   * Property reads
+   *
+   * @description
+   * How many reads ran.
+   *
+   * @type {number}
+   */
+  public reads: number = 0;
+  // #endregion
+
+  // #region Methods
+  /**
+   * Method find
+   *
+   * @description
+   * The methods of an account.
+   *
+   * @param {string} userId - The account.
+   * @returns {Promise<readonly ReauthenticationMethod[]>} Its methods.
+   */
+  public find(userId: string): Promise<readonly ReauthenticationMethod[]> {
+    this.reads += 1;
+    return Promise.resolve(this.methods.get(userId) ?? ['password']);
   }
   // #endregion
 }

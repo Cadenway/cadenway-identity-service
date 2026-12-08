@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   FakeApiTokenSecrets,
   FakeMembershipProofs,
+  FakeReauthenticationMethods,
   FakeRecentAuthentications,
   FixedClock,
   InMemoryApiTokens,
@@ -59,6 +60,7 @@ describe('ListApiTokens', () => {
       new FakeRecentAuthentications('recent'),
       clock,
       new FakeMembershipProofs(),
+      new FakeReauthenticationMethods(),
     );
     list = new ListApiTokens(store, clock);
   });
