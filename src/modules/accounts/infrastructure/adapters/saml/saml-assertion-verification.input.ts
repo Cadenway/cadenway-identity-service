@@ -16,6 +16,12 @@ export interface SamlAssertionVerificationInput {
   /** The HTTP-POST response value after form decoding. */
   readonly samlResponse: string;
 
+  /**
+   * For a re-authentication, the issue of its `AuthnRequest`: an `AuthnStatement` must state an
+   * `AuthnInstant` no earlier than this, within the accepted clock skew. Absent for a sign-in.
+   */
+  readonly notAuthenticatedBefore?: Date;
+
   /** A trusted server-side binding, loaded independently of the provider response. */
   readonly binding: {
     readonly connection: SamlConnection;

@@ -31,5 +31,11 @@ export interface CheckSessionAuthenticationOutput {
    * @readonly
    */
   readonly twoStepVerificationEnabled: boolean;
+
+  /**
+   * The SAML link a SAML sign-in opened the session through, which a re-authentication at the
+   * company SSO targets first; `null` without one or when the session is not found.
+   */
+  readonly samlLinkId: string | null;
   // #endregion
 }

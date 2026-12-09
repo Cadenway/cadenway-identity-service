@@ -100,6 +100,13 @@ export interface SessionState {
   readonly samlMembership?: SessionMembership | null;
 
   /**
+   * The SAML link a SAML sign-in opened the session through, which a re-authentication at the
+   * company SSO targets first; `null` for another sign-in and for a session opened before it was
+   * recorded.
+   */
+  readonly samlLinkId?: string | null;
+
+  /**
    * Property version
    *
    * @description

@@ -163,6 +163,7 @@ export class DrizzleSessionRepository implements SessionRepository {
         memberId: start.memberId,
         samlOrganizationId: start.samlMembership?.organizationId ?? null,
         samlMemberId: start.samlMembership?.memberId ?? null,
+        samlLinkId: start.samlLinkId ?? null,
         lastActiveAt: start.lastActiveAt,
         expiresAt: start.expiresAt,
         signedInAt: start.signedInAt,

@@ -33,7 +33,8 @@ import {
  * `authenticated_at` alone, never passes for one. The inactivity of a session follows the
  * policy of the organization it names (`authentication_policies`), 12 hours without one.
  * `saml_organization_id` and `saml_member_id` bind a SAML sign-in to the exact membership that
- * vouched for it, independently of the organization selected later. The partial index on
+ * vouched for it, independently of the organization selected later; `saml_link_id` (migration
+ * 0021) names the SAML link of that sign-in, `null` for sessions opened before. The partial index on
  * `organization_id` (migration 0014) finds the sessions acting on an organization whose deletion
  * was scheduled.
  * `browser`, `operating_system` and `device_type` are written for the record only: the list reads the
@@ -57,6 +58,7 @@ export default pgTable(
     memberId: uuid('member_id'),
     samlOrganizationId: uuid('saml_organization_id'),
     samlMemberId: uuid('saml_member_id'),
+    samlLinkId: uuid('saml_link_id'),
     lastActiveAt: timestamp('last_active_at', { withTimezone: true }).notNull(),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),

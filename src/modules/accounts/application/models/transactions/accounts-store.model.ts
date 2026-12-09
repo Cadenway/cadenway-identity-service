@@ -3,6 +3,7 @@ import type { PendingTwoStepRepository } from '../../ports/outbound/persistence/
 import type { SecurityKeyRepository } from '../../ports/outbound/persistence/two-step/security-key-repository.port.js';
 import type { SignInChallengeRepository } from '../../ports/outbound/persistence/two-step/sign-in-challenge-repository.port.js';
 import type { FederatedChallengeBinding } from '../../../domain/value-objects/federated-sign-in/federated-challenge-binding.value-object.js';
+import type { CompanySso } from '../federated-sign-in/company-sso.model.js';
 import type { TwoStepVerificationRepository } from '../../ports/outbound/persistence/two-step/two-step-verification-repository.port.js';
 import type { AccountDeletionQueue } from '../../ports/outbound/jobs/accounts/account-deletion-queue.port.js';
 import type { AccountEvents } from '../../ports/outbound/messaging/accounts/account-events.port.js';
@@ -199,5 +200,12 @@ export interface AccountsStore {
 
   /** Whether the locked account has an active linked social sign-in provider. */
   hasLinkedSocialProvider(userId: string): Promise<boolean>;
+
+  /**
+   * The qualifying SAML links of an account of the company SSO only, read from the local copy of
+   * the memberships without locking it, or `null` when the account is not one (an active link whose
+   * OAuth provider is configured, or no qualifying SAML link). The password is not checked here.
+   */
+  companySso(userId: string): Promise<CompanySso | null>;
   // #endregion
 }

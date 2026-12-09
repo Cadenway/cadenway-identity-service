@@ -45,7 +45,7 @@ export class StartSamlSignIn {
     });
 
     try {
-      const url = await authority.authorizationUrl(samlRequestId(flow.id), issued.state);
+      const { url } = await authority.authorizationUrl(samlRequestId(flow.id), issued.state);
       return {
         kind: 'started',
         authorizationUrl: url.href,

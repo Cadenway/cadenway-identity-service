@@ -135,18 +135,21 @@ describe('CheckSessionAuthentication', () => {
         {
           status: 'recent',
           twoStepVerificationEnabled: false,
+          samlLinkId: null,
         },
       );
       await expect(check.execute({ userId: CAMILLE_ID, sessionId: sessionId(2) })).resolves.toEqual(
         {
           status: 'stale',
           twoStepVerificationEnabled: false,
+          samlLinkId: null,
         },
       );
       await expect(check.execute({ userId: CAMILLE_ID, sessionId: sessionId(3) })).resolves.toEqual(
         {
           status: 'stale',
           twoStepVerificationEnabled: false,
+          samlLinkId: null,
         },
       );
     }
@@ -161,9 +164,37 @@ describe('CheckSessionAuthentication', () => {
         await expect(check.execute({ userId: CAMILLE_ID, sessionId: id })).resolves.toEqual({
           status: 'not-found',
           twoStepVerificationEnabled: false,
+          samlLinkId: null,
         });
       }
     }
+  });
+
+  it('names the SAML link a SAML sign-in opened the session through', async () => {
+    put(store, sessionId(6), CAMILLE_ID, {
+      samlMembership: {
+        organizationId: '01938f6e-6d1a-7c3e-9a51-2f0c4b8d7e10',
+        memberId: '01938f6e-0000-7000-8000-000000000078',
+      },
+      samlLinkId: '01938f6e-0000-7000-8000-000000000091',
+    });
+
+    await expect(
+      new CheckSessionAuthentication(store, clock).execute({
+        userId: CAMILLE_ID,
+        sessionId: sessionId(6),
+      }),
+    ).resolves.toEqual({
+      status: 'recent',
+      twoStepVerificationEnabled: false,
+      samlLinkId: '01938f6e-0000-7000-8000-000000000091',
+    });
+    await expect(
+      new CheckSessionAuthentication(store, clock).execute({
+        userId: LEA_ID,
+        sessionId: sessionId(6),
+      }),
+    ).resolves.toMatchObject({ status: 'not-found', samlLinkId: null });
   });
 
   it('answers not found for a session idle for 12 hours', async () => {
@@ -174,6 +205,10 @@ describe('CheckSessionAuthentication', () => {
         userId: CAMILLE_ID,
         sessionId: sessionId(1),
       }),
-    ).resolves.toEqual({ status: 'not-found', twoStepVerificationEnabled: false });
+    ).resolves.toEqual({
+      status: 'not-found',
+      twoStepVerificationEnabled: false,
+      samlLinkId: null,
+    });
   });
 });

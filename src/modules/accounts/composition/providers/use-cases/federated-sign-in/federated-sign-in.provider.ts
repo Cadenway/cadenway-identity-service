@@ -25,6 +25,14 @@ import { CompleteSamlSignIn } from '../../../../application/use-cases/commands/f
 import { CompleteSocialSignIn } from '../../../../application/use-cases/commands/federated-sign-in/complete-social-sign-in/complete-social-sign-in.use-case.js';
 import { StartSamlSignIn } from '../../../../application/use-cases/commands/federated-sign-in/start-saml-sign-in/start-saml-sign-in.use-case.js';
 import { StartSocialSignIn } from '../../../../application/use-cases/commands/federated-sign-in/start-social-sign-in/start-social-sign-in.use-case.js';
+import { FinishSsoReauthentication } from '../../../../application/use-cases/commands/federated-sign-in/finish-sso-reauthentication/finish-sso-reauthentication.use-case.js';
+import { StartSsoReauthentication } from '../../../../application/use-cases/commands/federated-sign-in/start-sso-reauthentication/start-sso-reauthentication.use-case.js';
+import type { AuthenticatorAppSecrets } from '../../../../application/ports/outbound/security/two-step/authenticator-app-secrets.port.js';
+import type { Totp } from '../../../../application/ports/outbound/security/two-step/totp.port.js';
+import type { SsoReauthenticationUnitOfWork } from '../../../../application/ports/outbound/transactions/federation/sso-reauthentication-unit-of-work.port.js';
+import { SystemSsoReauthenticationUnitOfWork } from '../../../../infrastructure/persistence/drizzle/transactions/federated-sign-in/system-sso-reauthentication.unit-of-work.js';
+import { AUTHENTICATOR_APP_SECRETS } from '../../../tokens/two-step/authenticator-app-secrets.token.js';
+import { TOTP } from '../../../tokens/two-step/totp.token.js';
 import { isConfiguredSocialLink } from '../../../../application/services/federated-sign-in/configured-provider.service.js';
 import type { FederatedConnection } from '../../../../domain/value-objects/federated-sign-in/federated-connection.value-object.js';
 import type { LinkedFederatedAccount } from '../../../../domain/value-objects/federated-sign-in/linked-federated-account.value-object.js';
@@ -46,6 +54,7 @@ import { createSocialSignInRuntime } from '../../adapters/federated-sign-in/soci
 const federationRuntime = Symbol('FederationRuntime');
 const federationWork = Symbol('FederationWork');
 const signInProviderWork = Symbol('SignInProviderWork');
+const ssoReauthenticationWork = Symbol('SsoReauthenticationWork');
 
 /** The social authorities of a deployment without `SOCIAL_SIGN_IN_CONFIG`: none. */
 const noSocialProviders: SocialProviderCatalog = { find: () => null };
@@ -239,6 +248,66 @@ export const federatedSignInProviders: readonly FactoryProvider[] = [
       authority: FederationAuthority,
     ): SignInProviderUnitOfWork =>
       new SystemSignInProviderUnitOfWork(runner, accounts, outbox, relay, authority),
+  },
+  {
+    provide: ssoReauthenticationWork,
+    inject: [SystemTransactionRunner, UNIT_OF_WORK, federationRuntime, FEDERATED_SIGN_IN_AUTHORITY],
+    useFactory: (
+      runner: SystemTransactionRunner,
+      accounts: AccountsUnitOfWork,
+      { saml }: FederationRuntime,
+      authority: FederationAuthority,
+    ): SsoReauthenticationUnitOfWork =>
+      new SystemSsoReauthenticationUnitOfWork(runner, accounts, {
+        activeMembershipId: authority.activeMembershipId,
+        isConnectionConfigured: (connection) =>
+          (saml?.findByConnection(connection) ?? null) !== null,
+      }),
+  },
+  {
+    provide: StartSsoReauthentication,
+    inject: [
+      federationRuntime,
+      ssoReauthenticationWork,
+      ACCOUNT_SESSIONS,
+      FEDERATED_MEMBERSHIP_AUTHORITY,
+      CLOCK,
+    ],
+    useFactory: (
+      { saml }: FederationRuntime,
+      work: SsoReauthenticationUnitOfWork,
+      sessions: AccountSessions,
+      memberships: FederatedMembershipAuthority | null,
+      clock: Clock,
+    ) => new StartSsoReauthentication(work, sessions, saml, memberships, samlCredentials, clock),
+  },
+  {
+    provide: FinishSsoReauthentication,
+    inject: [
+      ssoReauthenticationWork,
+      ACCOUNT_SESSIONS,
+      FEDERATED_MEMBERSHIP_AUTHORITY,
+      AUTHENTICATOR_APP_SECRETS,
+      TOTP,
+      CLOCK,
+    ],
+    useFactory: (
+      work: SsoReauthenticationUnitOfWork,
+      sessions: AccountSessions,
+      memberships: FederatedMembershipAuthority | null,
+      appSecrets: AuthenticatorAppSecrets,
+      totp: Totp,
+      clock: Clock,
+    ) =>
+      new FinishSsoReauthentication(
+        work,
+        sessions,
+        memberships,
+        { digest: digestFederatedCredential },
+        appSecrets,
+        totp,
+        clock,
+      ),
   },
   {
     provide: ListEnabledSignInProviders,

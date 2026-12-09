@@ -168,10 +168,19 @@ function allowsAudience(conditions: Element, audience: string): boolean {
   );
 }
 
-function isCurrentAuthentication(statement: Element, now: number): boolean {
+function isCurrentAuthentication(
+  statement: Element,
+  input: SamlAssertionVerificationInput,
+  now: number,
+): boolean {
   const expiresAt = attribute(statement, 'SessionNotOnOrAfter');
+  const authenticatedAt = timestamp(statement.getAttribute('AuthnInstant'));
+  // A re-authentication requires the person to have authenticated after its request was issued,
+  // never an earlier session of the identity provider.
+  const notBefore = input.notAuthenticatedBefore?.getTime();
   return (
-    timestamp(statement.getAttribute('AuthnInstant')) <= now + samlClockSkewMs &&
+    authenticatedAt <= now + samlClockSkewMs &&
+    (notBefore === undefined || authenticatedAt >= notBefore - samlClockSkewMs) &&
     (expiresAt === null || timestamp(expiresAt) > now - samlClockSkewMs)
   );
 }
@@ -189,7 +198,7 @@ function readAssertionSubject(
     node.getAttribute('Version') !== '2.0' ||
     textValue(onlyChild(node, 'Issuer', assertion)) !== input.connection.issuer ||
     !hasValidBearerConfirmation(subject, input, now) ||
-    !statements.some((statement) => isCurrentAuthentication(statement, now)) ||
+    !statements.some((statement) => isCurrentAuthentication(statement, input, now)) ||
     !allowsAudience(conditions, input.binding.serviceProviderEntityId) ||
     children(conditions).some(
       (condition) =>

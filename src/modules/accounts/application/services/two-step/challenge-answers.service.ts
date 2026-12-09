@@ -194,5 +194,8 @@ export async function finishChallenge(
     'two-step',
     trusted,
     authority.samlMembership,
+    challenge.snapshot.federatedBinding?.connection.provider === 'saml'
+      ? challenge.snapshot.federatedBinding.linkId
+      : null,
   );
 }

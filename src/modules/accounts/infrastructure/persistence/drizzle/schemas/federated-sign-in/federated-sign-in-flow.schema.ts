@@ -49,6 +49,10 @@ export const federatedSignInFlows = pgTable(
     uniqueIndex('federated_sign_in_flows_state_hash_unique').on(table.stateHash),
     uniqueIndex('federated_sign_in_flows_receipt_hash_unique').on(table.receiptHash),
     index('federated_sign_in_flows_expires_at_index').on(table.expiresAt, table.id),
+    // The re-authentication flows of a session, which a new start replaces.
+    index('federated_sign_in_flows_reauthentication_session_index')
+      .on(sql`(${table.state} -> 'reauthentication' ->> 'sessionId')`)
+      .where(sql`jsonb_exists(${table.state}, 'reauthentication')`),
     check('federated_sign_in_flows_state_hash_check', sql`${table.stateHash} ~ '^[0-9a-f]{64}$'`),
     check(
       'federated_sign_in_flows_receipt_hash_check',

@@ -31,6 +31,7 @@ describe('appConfigSchema', () => {
       AUTHENTICATION_COUNTER_RETENTION_ENABLED: false,
       IDENTITY_ORGANIZATION_DELETION_ENABLED: false,
       IDENTITY_MEMBER_ACTIVITY_ENABLED: false,
+      IDENTITY_SSO_REAUTHENTICATION_ENABLED: false,
       DATABASE_URL: 'postgres://identity_app:identity_app@localhost:5432/identity',
       DATABASE_TRANSACTION_MAX_ATTEMPTS: 3,
       NATS_URL: 'nats://localhost:4222',
@@ -95,6 +96,16 @@ describe('appConfigSchema', () => {
     expect(() =>
       loadConfig(appConfigSchema, { ...complete, IDENTITY_MEMBER_ACTIVITY_ENABLED: '1' }),
     ).toThrow(/IDENTITY_MEMBER_ACTIVITY_ENABLED/u);
+  });
+
+  it('requires an explicit opt-in for the re-authentication through the company SSO', () => {
+    expect(
+      loadConfig(appConfigSchema, { ...complete, IDENTITY_SSO_REAUTHENTICATION_ENABLED: 'true' })
+        .IDENTITY_SSO_REAUTHENTICATION_ENABLED,
+    ).toBe(true);
+    expect(() =>
+      loadConfig(appConfigSchema, { ...complete, IDENTITY_SSO_REAUTHENTICATION_ENABLED: 'yes' }),
+    ).toThrow(/IDENTITY_SSO_REAUTHENTICATION_ENABLED/u);
   });
 
   it('accepts one transaction attempt to disable retries', () => {

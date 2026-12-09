@@ -21,7 +21,10 @@ import {
   lockoutRefusal,
   refuseWrongAnswer,
 } from '../../../../services/two-step/challenge-answers.service.js';
-import { reauthenticationRequired } from '../../../../services/two-step/recent-authentication.service.js';
+import {
+  confirmsWith,
+  reauthenticationRequired,
+} from '../../../../services/two-step/recent-authentication.service.js';
 import type { ReauthenticateInput } from './reauthenticate.input.js';
 
 /**
@@ -206,10 +209,7 @@ export class Reauthenticate {
         if ((await store.twoStep.find(user.id)) !== null) {
           return reauthenticationRequired(store, user.id);
         }
-        if (
-          (await store.credentials.findHash(user.id)) === null &&
-          (await store.hasLinkedSocialProvider(user.id))
-        ) {
+        if (!(await confirmsWith(store, user.id, ['password']))) {
           return reauthenticationRequired(store, user.id);
         }
         const counted: PasswordFailure | Refusal = await countPasswordAttempt(
@@ -292,12 +292,7 @@ export class Reauthenticate {
         if (verification === null) {
           return { reason: 'two-step-not-enabled' };
         }
-        if (
-          user.isVerified &&
-          user.deleteAt === null &&
-          (await store.credentials.findHash(user.id)) === null &&
-          (await store.hasLinkedSocialProvider(user.id))
-        ) {
+        if (!(await confirmsWith(store, user.id, ['authenticator-app']))) {
           return reauthenticationRequired(store, user.id);
         }
         const locked: Refusal | null = lockoutRefusal(verification, now);

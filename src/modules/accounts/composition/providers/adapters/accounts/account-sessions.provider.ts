@@ -55,18 +55,26 @@ export const accountSessionsProvider: FactoryProvider<AccountSessions> = {
       });
       return checked.status;
     },
+    originatingSamlLink: async (userId: string, sessionId: string): Promise<string | null> => {
+      const checked: CheckSessionAuthenticationOutput = await checkSessionAuthentication.execute({
+        userId,
+        sessionId,
+      });
+      return checked.samlLinkId;
+    },
     authenticate: async (
       userId: string,
       sessionId: string,
-      method: 'password' | 'email-code' | 'two-step',
+      method: 'password' | 'email-code' | 'sso' | 'two-step',
     ): Promise<RecentAuthentication | null> => {
-      // A confirmed email code is a primary proof standing in for the password the account lacks:
-      // it opens a `password` window, so two-step verification and its later activation treat it
-      // as they treat a password (see the sessions MODULE.md).
+      // A confirmed email code, or an assertion of the company SSO without an authenticator code, is
+      // a primary proof standing in for the password the account lacks: it opens a `password`
+      // window, so two-step verification and its later activation treat it as they treat a
+      // password (see the sessions MODULE.md).
       const recent: AuthenticateSessionOutput | null = await authenticateSession.execute({
         userId,
         sessionId,
-        method: method === 'email-code' ? 'password' : method,
+        method: method === 'two-step' ? 'two-step' : 'password',
       });
       return recent === null
         ? null

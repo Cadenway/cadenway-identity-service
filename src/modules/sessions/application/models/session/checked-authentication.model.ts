@@ -30,5 +30,11 @@ export interface CheckedAuthentication {
    * @readonly
    */
   readonly twoStepVerificationEnabled: boolean;
+
+  /**
+   * The SAML link a SAML sign-in opened the session through, `null` without one or when the
+   * session is not found.
+   */
+  readonly samlLinkId: string | null;
   // #endregion
 }

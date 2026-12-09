@@ -169,6 +169,12 @@ pre-migration records cannot be classified reliably. Disable SAML before rolling
 that ignores the source membership. A fresh sign-in also replaces any SAML MFA challenge the old
 binary cannot read.
 
+Migration 0021 adds nullable `saml_link_id`, the SAML link a SAML sign-in opened the session
+through, written with the source membership when the session opens and fixed afterwards; sessions
+opened before it keep `null`. `CheckSessionAuthentication` returns it (`samlLinkId`) so that the
+accounts module targets that link first when the session re-authenticates at the company SSO. An
+older binary neither reads nor writes it.
+
 Release 0014 adds the partial index on `sessions.organization_id` (rows with one), which finds the
 sessions acting on an organization whose deletion was scheduled, and the index on
 `organization_choices.organization_id`, which the erasure of an organization reads. Both are
@@ -327,7 +333,9 @@ accounts module.
   like the password it stands in for, so it follows the same rules: it counts only for an account
   without two-step verification, turning two-step verification on ends it in the other sessions
   (`password-windows`), and no new kind or column is needed. With two-step verification, the
-  email code and the app code together open a `two-step` window.
+  email code and the app code together open a `two-step` window. The assertion of the company SSO
+  that confirms an account of the company SSO only (`sso`) is mapped to `password` the same way;
+  with the authenticator code (`sso-and-authenticator-app`) it opens a `two-step` window.
 - A membership records at most one window of activity per five-minute UTC window, whatever the
   number of its requests, sessions and tabs, and only from a marked introspection that answers its
   organization; its window never moves back, and each new window takes the next version of its

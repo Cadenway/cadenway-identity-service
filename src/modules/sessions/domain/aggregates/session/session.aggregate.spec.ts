@@ -166,6 +166,7 @@ describe('Session', () => {
       null,
       null,
       ATELIER_NORD_MEMBERSHIP,
+      '019a6b10-0000-7000-8000-000000000071',
     );
     const session = Session.restore({ ...existing.snapshot, ...start });
     const selected = { organizationId: 'studio-sud', memberId: 'studio-sud-member' };
@@ -174,6 +175,7 @@ describe('Session', () => {
     expect(switched.snapshot).toMatchObject({
       ...selected,
       samlMembership: ATELIER_NORD_MEMBERSHIP,
+      samlLinkId: '019a6b10-0000-7000-8000-000000000071',
     });
   });
 

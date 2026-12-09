@@ -89,8 +89,9 @@ answers `active: false` for a token whose user is no longer a member of its orga
   body (decision 4 of P2c): without `sessionId`, or when its person did not prove who they are in
   the last 10 minutes, `auth.reauthentication-required` with `details.methods`, and nothing is
   created. The methods are those the re-authentication route accepts for the account, which the
-  accounts module chooses (`[password]`, `[authenticator-app]`, `[email-code]` or
-  `[email-code-and-authenticator-app]`); with two-step verification, only a second factor counts
+  accounts module chooses (`[password]`, `[authenticator-app]`, `[email-code]`,
+  `[email-code-and-authenticator-app]`, `[sso]` or `[sso-and-authenticator-app]`); with two-step
+  verification, only a second factor counts
   (P2c-2). A session that is not an open session of the actor acting on that organization answers
   `session.not-found`.
 - The creation also requires a current membership proof of organization-service for the actor in

@@ -7,8 +7,10 @@ import {
   CompleteOAuthSignInInternalResponse,
   CompleteSamlSignInInternalResponse,
   FinishFederatedSignInInternalResponse,
+  FinishSsoReauthenticationInternalResponse,
   InspectSignInChallengeInternalResponse,
   StartFederatedSignInInternalResponse,
+  StartSsoReauthenticationInternalResponse,
 } from '@cadenway/contracts/validators/internal/identity-service';
 import { createApplication, InternalTokenSigner, loadConfig } from '@cadenway/nest-common';
 import type {
@@ -578,6 +580,7 @@ describe('identity-service authentication flows', () => {
     vi.stubEnv('PASSWORD_PEPPER', pepper);
     vi.stubEnv('WEBAUTHN_RP_ID', 'app.cadenway.localhost');
     vi.stubEnv('WEBAUTHN_ORIGINS', 'http://app.cadenway.localhost');
+    vi.stubEnv('IDENTITY_SSO_REAUTHENTICATION_ENABLED', 'true');
     const oidcClientSecret = randomBytes(32).toString('base64url');
     const stateKey = randomBytes(32).toString('base64url');
     secrets.push(oidcClientSecret, stateKey);
@@ -853,6 +856,149 @@ describe('identity-service authentication flows', () => {
         await systemQuery('select used_at from backup_codes where user_id = $1', [accountId]),
       ).toEqual([{ used_at: null }]);
       expect(await federatedSessionCount(accountId)).toBe(1);
+    });
+
+    it('re-authenticates a session of the company SSO at its identity provider, once, for the bound link only', async () => {
+      const employee = `Employee.${randomUUID()}`;
+      const accountId = await linkedAccount({ ...samlConnection, subject: employee });
+      const memberId = randomUUID();
+      liveMemberships.set(`${samlConnection.organizationId}/${accountId}`, {
+        memberId,
+        role: 'member',
+        version: 1,
+      });
+      await systemQuery(
+        `insert into memberships (id, organization_id, user_id, role, version)
+         values ($1, $2, $3, 'member', 1)`,
+        [memberId, samlConnection.organizationId, accountId],
+      );
+      /** Answers the AuthnRequest of a redirect, as the identity provider would. */
+      const answer = (redirect: URL, browserBinding: string, authnInstant: Date) => {
+        const relayState = redirect.searchParams.get('RelayState');
+        const samlRequest = redirect.searchParams.get('SAMLRequest');
+        if (relayState === null || samlRequest === null) throw new Error('Expected SAML state.');
+        const xml = inflateRawSync(Buffer.from(samlRequest, 'base64')).toString('utf8');
+        const requestId = /\bID="([^"]+)"/u.exec(xml)?.[1];
+        if (requestId === undefined) throw new Error('Expected a SAML AuthnRequest ID.');
+        const samlResponse = signedPost(samlIdp, {
+          request: requestId,
+          assertion: `_${randomUUID()}`,
+          subject: employee,
+          authnInstant: authnInstant.toISOString(),
+        });
+        secrets.push(relayState, samlResponse);
+        return { xml, callback: { browserBinding, relayState, samlResponse } };
+      };
+      const signIn = await startFederated({
+        provider: 'saml',
+        email: 'camille@atelier.example.test',
+      });
+      const signedIn = answer(signIn.redirect, signIn.browserBinding, new Date());
+      expect(signedIn.xml).not.toContain('ForceAuthn');
+      const completed = await post(`${federationBase}/saml/callback`, signedIn.callback);
+      expect(completed.status).toBe(200);
+      expect(completed.body).not.toHaveProperty('purpose');
+      const session = await finishFederated(
+        CompleteSamlSignInInternalResponse.parse(completed.body as unknown).receipt,
+        accountId,
+        false,
+      );
+      const [used] = await systemQuery<{ id: string; last_used_at: Date | null }>(
+        'select id, last_used_at from saml_account_links where user_id = $1',
+        [accountId],
+      );
+      expect(used?.last_used_at).toBeInstanceOf(Date);
+      // The session names the link it was opened through, which the start targets first.
+      expect(
+        await systemQuery('select saml_link_id from sessions where id = $1', [session.session.id]),
+      ).toEqual([{ saml_link_id: used?.id }]);
+      const base = `/internal/v1/sessions/${session.session.id}/reauthentication/sso`;
+
+      /** Starts a re-authentication and returns the callback its identity provider answers. */
+      const reauthenticate = async (authnInstant?: Date) => {
+        const started = await post(base, {}, user(accountId));
+        expect(started.status).toBe(200);
+        expect(started.headers['cache-control']).toBe('private, no-store');
+        const flow = StartSsoReauthenticationInternalResponse.parse(started.body as unknown);
+        secrets.push(flow.browserBinding);
+        const answered = answer(
+          new URL(flow.authorizationUrl),
+          flow.browserBinding,
+          authnInstant ?? new Date(),
+        );
+        expect(answered.xml).toContain('ForceAuthn="true"');
+        // The flow is issued at the very IssueInstant of its request and binds the member.
+        const issueInstant = /\bIssueInstant="([^"]+)"/u.exec(answered.xml)?.[1] ?? '';
+        const [stored] = await systemQuery<{ issued: string; member: string | null }>(
+          `select state ->> 'issuedAtMs' as issued,
+                  state -> 'reauthentication' ->> 'memberId' as member
+             from federated_sign_in_flows
+            where jsonb_exists(state, 'reauthentication')
+              and state -> 'reauthentication' ->> 'sessionId' = $1`,
+          [session.session.id],
+        );
+        expect(Number(stored?.issued)).toBe(Date.parse(issueInstant));
+        expect(stored?.member?.length).toBeGreaterThan(0);
+        const callback = await post(`${federationBase}/saml/callback`, answered.callback);
+        expect(callback.status).toBe(200);
+        const receipt = CompleteSamlSignInInternalResponse.parse(callback.body as unknown);
+        expect(receipt.purpose).toBe('reauthentication');
+        secrets.push(receipt.receipt);
+        return receipt.receipt;
+      };
+
+      const stale = await reauthenticate(new Date(Date.now() - 10 * 60_000));
+      const refused = await post(`${base}/finish`, { receipt: stale }, user(accountId));
+      expect(refused.status).toBe(422);
+      expect(refused.body).toMatchObject({ code: 'auth.sso-reauthentication-failed' });
+
+      const receipt = await reauthenticate();
+      const atSignIn = await post(`${federationBase}/finish`, { receipt, client });
+      expect(atSignIn.status).toBe(422);
+      expect(atSignIn.body).toMatchObject({ code: 'auth.federated-sign-in-refused' });
+      const finished = await post(`${base}/finish`, { receipt }, user(accountId));
+      expect(finished.status).toBe(200);
+      expect(finished.headers['cache-control']).toBe('private, no-store');
+      FinishSsoReauthenticationInternalResponse.parse(finished.body as unknown);
+      const replay = await post(`${base}/finish`, { receipt }, user(accountId));
+      expect(replay.status).toBe(422);
+      expect(replay.body).toMatchObject({ code: 'auth.sso-reauthentication-expired' });
+      expect(await federatedSessionCount(accountId)).toBe(1);
+
+      // A SAML sign-in answered with a second factor names its link as well.
+      const backupCode = await enrollFederatedAccount(accountId);
+      const again = await startFederated({
+        provider: 'saml',
+        email: 'camille@atelier.example.test',
+      });
+      const twoStep = await post(
+        `${federationBase}/saml/callback`,
+        answer(again.redirect, again.browserBinding, new Date()).callback,
+      );
+      expect(twoStep.status).toBe(200);
+      const twoStepReceipt = CompleteSamlSignInInternalResponse.parse(twoStep.body as unknown);
+      secrets.push(twoStepReceipt.receipt);
+      const challenged = await post(`${federationBase}/finish`, {
+        receipt: twoStepReceipt.receipt,
+        client,
+      });
+      expect(challenged.status).toBe(202);
+      const challenge = InspectSignInChallengeInternalResponse.parse(challenged.body as unknown);
+      secrets.push(challenge.token);
+      const answered = issued(
+        await post('/internal/v1/auth/sign-in/challenge/backup-code', {
+          token: challenge.token,
+          code: backupCode,
+          client,
+        }),
+      );
+      expect(answered.status).toBe(200);
+      const secondFactor = FinishFederatedSignInInternalResponse.parse(answered.body as unknown);
+      expect(
+        await systemQuery('select saml_link_id from sessions where id = $1', [
+          secondFactor.session.id,
+        ]),
+      ).toEqual([{ saml_link_id: used?.id }]);
     });
 
     it('serializes two SAML flows of one identity on the account, without a deadlock', async () => {

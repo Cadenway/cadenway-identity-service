@@ -38,6 +38,7 @@ export function toSession(row: SessionRow): Session {
       row.samlOrganizationId === null || row.samlMemberId === null
         ? null
         : { organizationId: row.samlOrganizationId, memberId: row.samlMemberId },
+    samlLinkId: row.samlLinkId,
     version: row.version,
     signedInAt: row.signedInAt,
     authenticatedAt: row.authenticatedAt,

@@ -1,3 +1,7 @@
+import type {
+  FederatedSignInFlow,
+  FederatedSignInFlowState,
+} from '../../../../../domain/aggregates/federated-sign-in/federated-sign-in-flow.aggregate.js';
 import { FederatedSignInRefusedError } from '../../../../../domain/errors/federated-sign-in/federated-sign-in-refused.error.js';
 import type { Clock } from '../../../../ports/outbound/clock/accounts/clock.port.js';
 import type { SamlSignInCatalog } from '../../../../ports/outbound/federation/saml/saml-sign-in-catalog.port.js';
@@ -8,7 +12,13 @@ import { samlRequestId } from '../../../../services/federated-sign-in/saml-reque
 import type { CompleteSocialSignInOutput } from '../complete-social-sign-in/complete-social-sign-in.output.js';
 import type { CompleteSamlSignInInput } from './complete-saml-sign-in.input.js';
 
-/** Claims the SAML callback before verification and issues a receipt only for its current account link. */
+/**
+ * Claims the SAML callback before verification and issues a receipt only for its current account
+ * link. A re-authentication flow (`purpose: reauthentication`) is verified against the connection
+ * bound to it, with an authentication no earlier than its `AuthnRequest`; once its RelayState and
+ * browser binding match it always issues a receipt, recording whether the assertion resolved to the
+ * bound link of the bound account, never why not. The finish verifies the membership.
+ */
 export class CompleteSamlSignIn {
   // #region Constructor
   /** Binds the original authority catalog, credential hashing, clock and flow transactions. */
@@ -41,6 +51,9 @@ export class CompleteSamlSignIn {
       }
     });
     if (claimed?.connection.provider !== 'saml') return { kind: 'refused' };
+    if (claimed.reauthentication !== undefined) {
+      return this.completeReauthentication(claimed, stateHash, input.samlResponse);
+    }
 
     const authority = this.catalog.findByConnection(claimed.connection);
     if (authority === null) return { kind: 'refused' };
@@ -97,6 +110,64 @@ export class CompleteSamlSignIn {
           return { kind: 'refused' };
         }
         return { kind: 'issued', receipt, expiresAt: new Date(phase.continuation.expiresAtMs) };
+      } catch (error) {
+        if (error instanceof FederatedSignInRefusedError) return { kind: 'refused' };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * Verifies the response of a claimed re-authentication flow and records its outcome on a receipt
+   * of `purpose: reauthentication`. The link is read without a lock: the finish locks and checks it
+   * again before opening any window.
+   */
+  private async completeReauthentication(
+    claimed: FederatedSignInFlowState,
+    stateHash: string,
+    samlResponse: string,
+  ): Promise<CompleteSocialSignInOutput> {
+    const { connection } = claimed;
+    let response: Parameters<FederatedSignInFlow['completeReauthentication']>[0] = {
+      kind: 'failed',
+    };
+    const authority =
+      connection.provider === 'saml' ? this.catalog.findByConnection(connection) : null;
+    if (authority !== null) {
+      const verification = await authority.verify({
+        requestId: samlRequestId(claimed.id),
+        requestIssuedAt: new Date(claimed.issuedAtMs),
+        samlResponse,
+        notAuthenticatedBefore: new Date(claimed.issuedAtMs),
+      });
+      if (verification.kind === 'verified') {
+        const { proof } = verification;
+        const link = await this.work.run((store) =>
+          store.readLink({ ...connection, subject: proof.subject }),
+        );
+        response = { kind: 'verified', proof, link };
+      }
+    }
+    const receipt = this.credentials.receipt();
+    return this.work.run(async (store) => {
+      const record = await store.findByStateHash(stateHash);
+      if (record === null) return { kind: 'refused' };
+      try {
+        const flow = record.flow.completeReauthentication(
+          response,
+          this.credentials.digest(receipt),
+          this.clock.now(),
+        );
+        const phase = flow.snapshot.phase;
+        if (phase.kind !== 'complete' || !(await store.save(flow, record.version))) {
+          return { kind: 'refused' };
+        }
+        return {
+          kind: 'issued',
+          receipt,
+          expiresAt: new Date(phase.continuation.expiresAtMs),
+          purpose: 'reauthentication',
+        };
       } catch (error) {
         if (error instanceof FederatedSignInRefusedError) return { kind: 'refused' };
         throw error;

@@ -120,6 +120,48 @@ describe('passwordless email reauthentication', () => {
     expect(accounts.state.codeRequests.size).toBe(0);
   });
 
+  it('keeps email codes for an account of the company SSO only until the setting gives it the SSO', async () => {
+    accounts.state.socialProviders.delete(user.id);
+    const nord = {
+      id: 'link-nord',
+      connection: {
+        provider: 'saml',
+        issuer: 'https://idp.ateliernord.example',
+        organizationId: '01938f6e-0000-7000-8000-000000000071',
+        connectionId: 'directory',
+      },
+    } as const;
+    accounts.state.companySso.set(user.id, { enabled: false, links: [nord] });
+    await expect(
+      request.execute({ actorUserId: user.id, sessionId: SESSION }),
+    ).resolves.toMatchObject({ email: user.email.value });
+
+    accounts.state.companySso.set(user.id, { enabled: true, links: [nord] });
+    await expect(
+      confirm.execute({
+        actorUserId: user.id,
+        sessionId: SESSION,
+        emailCode: '482913',
+        code: null,
+      }),
+    ).rejects.toMatchObject({ refusal: { reason: 'reauthentication-required', methods: ['sso'] } });
+    await expect(
+      request.execute({ actorUserId: user.id, sessionId: OTHER_SESSION }),
+    ).rejects.toMatchObject({ refusal: { reason: 'reauthentication-required', methods: ['sso'] } });
+    const legacy: Reauthenticate = new Reauthenticate(
+      accounts,
+      new FakePasswordHasher(),
+      sessions,
+      new FakeAuthenticatorAppSecrets(),
+      new FakeTotp(),
+      clock,
+    );
+    await expect(
+      legacy.execute({ actorUserId: user.id, sessionId: SESSION, password: 'unused', code: null }),
+    ).rejects.toMatchObject({ refusal: { reason: 'reauthentication-required', methods: ['sso'] } });
+    await expect(sessions.check(user.id, SESSION)).resolves.toBe('stale');
+  });
+
   it('refuses issuance without taking a resend slot when the address changes before the account lock', async () => {
     const changed = user.changeEmail(EmailAddress.of('new@ateliernord.fr'), clock.now());
     accounts.state.users.set(user.id, changed);

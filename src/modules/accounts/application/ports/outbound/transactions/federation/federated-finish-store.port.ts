@@ -42,5 +42,8 @@ export interface FederatedFinishStore extends AccountsStore {
    * `lastUsedAt`, and its display label as the callback captured it (`undefined`: kept).
    */
   recordLinkUse(linkId: string, accountLabel: string | null | undefined, now: Date): Promise<void>;
+
+  /** Records a sign-in through an active SAML link that opened a session or a challenge. */
+  recordSamlLinkUse(linkId: string, now: Date): Promise<void>;
   // #endregion
 }

@@ -19,6 +19,8 @@ import type {
   TestIdp,
 } from '../../../../../../tests/support/federated-saml.fixture.js';
 
+import { FederatedSignInFlow } from '../../../domain/aggregates/federated-sign-in/federated-sign-in-flow.aggregate.js';
+import { samlRequestId } from '../../../application/services/federated-sign-in/saml-request-id.service.js';
 import type { SocialFlowStore } from '../../../application/ports/outbound/transactions/federation/social-flow-store.port.js';
 import type { SocialFlowUnitOfWork } from '../../../application/ports/outbound/transactions/federation/social-flow-unit-of-work.port.js';
 import { CompleteSamlSignIn } from '../../../application/use-cases/commands/federated-sign-in/complete-saml-sign-in/complete-saml-sign-in.use-case.js';
@@ -50,6 +52,13 @@ function replayCache(...requests: string[]) {
       return Promise.resolve(true);
     }),
   } satisfies SamlAssertionVerificationInput['cache'];
+}
+
+/** The XML of the `AuthnRequest` a redirect URL carries. */
+function authnRequest(authorizationUrl: string): string {
+  const request = new URL(authorizationUrl).searchParams.get('SAMLRequest');
+  if (request === null) throw new Error('Expected a SAML AuthnRequest.');
+  return inflateRawSync(Buffer.from(request, 'base64')).toString('utf8');
 }
 
 describe('SamlAssertionVerifier', () => {
@@ -142,6 +151,27 @@ describe('SamlAssertionVerifier', () => {
         verifier.verify(input({ issueTime: new Date(issue).toISOString() })),
       ).resolves.toEqual({ kind: 'refused' });
     }
+  });
+
+  it('refuses a re-authentication whose AuthnInstant precedes its request, beyond the clock skew', async () => {
+    const requestedAt = new Date(Date.now() - 60_000);
+    const stale = new Date(requestedAt.getTime() - 3 * 60_000).toISOString();
+    await expect(
+      verifier.verify({ ...input({ authnInstant: stale }), notAuthenticatedBefore: requestedAt }),
+    ).resolves.toEqual({ kind: 'refused' });
+    await expect(
+      verifier.verify({
+        ...input({ authnInstant: new Date(requestedAt.getTime() + 1_000).toISOString() }),
+        notAuthenticatedBefore: requestedAt,
+      }),
+    ).resolves.toMatchObject({ kind: 'verified' });
+  });
+
+  it('keeps accepting an earlier AuthnInstant at sign-in, which bounds no authentication time', async () => {
+    const earlier = new Date(Date.now() - 4 * 60_000).toISOString();
+    await expect(verifier.verify(input({ authnInstant: earlier }))).resolves.toMatchObject({
+      kind: 'verified',
+    });
   });
 
   it('refuses an expired bearer confirmation', async () => {
@@ -363,6 +393,103 @@ describe('configured SAML sign-in', () => {
     });
     await expect(complete.execute(callback)).resolves.toEqual({ kind: 'refused' });
     expect(claim).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for a fresh authentication and records a stale or foreign assertion of a re-authentication as failed', async () => {
+    const { start, complete, store, credentials, samlConnection, readLink, findLink, isEligible } =
+      setup();
+    const signIn = await start.execute({ email: 'person@atelier.example.test' });
+    if (signIn.kind !== 'started') throw new Error('The SAML authority did not start.');
+    expect(authnRequest(signIn.authorizationUrl)).not.toContain('ForceAuthn');
+
+    const catalog = new ConfiguredSamlSignInCatalog([setup().config], { claim: vi.fn() });
+    const authority = catalog.findByConnection(samlConnection);
+    if (authority === null) throw new Error('Expected the configured connection.');
+    const reauthentication = async (id: string, requestedAt: Date) => {
+      const issued = credentials.issue();
+      await store.insert(
+        FederatedSignInFlow.issue(
+          {
+            id,
+            connection: samlConnection,
+            stateHash: credentials.digest(issued.state),
+            browserBindingHash: credentials.digest(issued.browserBinding),
+            persistent: false,
+            reauthentication: {
+              userId: 'linked-user',
+              sessionId: '019a6a2e-4b1c-7d3e-8f5a-2c9b7e1d4a60',
+              linkId: 'linked-account',
+              memberId: 'linked-member',
+            },
+          },
+          requestedAt,
+        ),
+      );
+      const { url, issuedAt } = await authority.authorizationUrl(samlRequestId(id), issued.state, {
+        forceAuthn: true,
+      });
+      return { url, issuedAt, issued };
+    };
+    const outcome = async (relayState: string) => {
+      const record = await store.findByStateHash(credentials.digest(relayState));
+      const phase = record?.flow.snapshot.phase;
+      return phase?.kind === 'complete' && 'reauthentication' in phase.continuation
+        ? phase.continuation.reauthentication
+        : null;
+    };
+
+    const fresh = await reauthentication('flow-fresh', new Date(Date.now() - 60_000));
+    expect(authnRequest(fresh.url.href)).toContain('ForceAuthn="true"');
+    // The instant handed back is the very IssueInstant the identity provider receives.
+    expect(authnRequest(fresh.url.href)).toContain(
+      `IssueInstant="${fresh.issuedAt.toISOString()}"`,
+    );
+    await expect(
+      complete.execute({
+        samlResponse: signedPost(idp, { request: '_flow-fresh' }),
+        relayState: fresh.issued.state,
+        browserBinding: fresh.issued.browserBinding,
+      }),
+    ).resolves.toMatchObject({ kind: 'issued', purpose: 'reauthentication' });
+    await expect(outcome(fresh.issued.state)).resolves.toBe('verified');
+    // A re-authentication neither locks the link nor checks sign-in eligibility at the callback.
+    expect(readLink).toHaveBeenCalledWith({ ...samlConnection, subject });
+    expect(findLink).not.toHaveBeenCalled();
+    expect(isEligible).not.toHaveBeenCalled();
+
+    const stale = await reauthentication('flow-stale', new Date(Date.now() - 60_000));
+    await expect(
+      complete.execute({
+        samlResponse: signedPost(idp, {
+          request: '_flow-stale',
+          assertion: '_stale-assertion',
+          authnInstant: new Date(Date.now() - 5 * 60_000).toISOString(),
+        }),
+        relayState: stale.issued.state,
+        browserBinding: stale.issued.browserBinding,
+      }),
+    ).resolves.toMatchObject({ kind: 'issued', purpose: 'reauthentication' });
+    await expect(outcome(stale.issued.state)).resolves.toBe('failed');
+
+    const foreign = await reauthentication('flow-foreign', new Date(Date.now() - 60_000));
+    readLink.mockResolvedValueOnce({
+      identity: { ...samlConnection, subject: 'Employee.Other-7' },
+      status: 'active',
+      id: 'another-link',
+      userId: 'another-user',
+    });
+    await expect(
+      complete.execute({
+        samlResponse: signedPost(idp, {
+          request: '_flow-foreign',
+          assertion: '_foreign-assertion',
+          subject: 'Employee.Other-7',
+        }),
+        relayState: foreign.issued.state,
+        browserBinding: foreign.issued.browserBinding,
+      }),
+    ).resolves.toMatchObject({ kind: 'issued', purpose: 'reauthentication' });
+    await expect(outcome(foreign.issued.state)).resolves.toBe('failed');
   });
 
   it('rejects SAML configuration that assigns the same domain to another organization', () => {

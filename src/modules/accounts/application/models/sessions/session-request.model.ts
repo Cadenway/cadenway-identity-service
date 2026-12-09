@@ -71,5 +71,11 @@ export interface SessionRequest {
 
   /** Membership on which SAML authentication depends, if applicable. */
   readonly samlMembership?: SamlMembership | null;
+
+  /**
+   * The SAML link of that sign-in, which a re-authentication at the company SSO targets first.
+   * Kept only with `samlMembership`.
+   */
+  readonly samlLinkId?: string | null;
   // #endregion
 }

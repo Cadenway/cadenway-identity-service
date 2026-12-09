@@ -115,7 +115,7 @@ export class FederatedSignInController {
     };
   }
 
-  /** Claims and verifies an SP-initiated SAML response. */
+  /** Claims and verifies an SP-initiated SAML response, of a sign-in or a re-authentication. */
   @Post('saml/callback')
   @HttpCode(200)
   @Header('Cache-Control', 'private, no-store')
@@ -127,7 +127,13 @@ export class FederatedSignInController {
     if (this.completeSaml === null) return this.refuse('unavailable');
     const result = await this.completeSaml.execute(body).catch(federationProblem);
     if (result.kind !== 'issued') return this.refuse(result.kind);
-    return { receipt: result.receipt, expiresAt: result.expiresAt.toISOString() };
+    // Only a re-authentication receipt names its purpose: a sign-in receipt stays what a gateway
+    // before it reads, and only the gateway that started a re-authentication receives one.
+    return {
+      receipt: result.receipt,
+      expiresAt: result.expiresAt.toISOString(),
+      ...(result.purpose === undefined ? {} : { purpose: result.purpose }),
+    };
   }
 
   /** Redeems a receipt through the usual session and two-step policy. */
