@@ -191,8 +191,9 @@ export class ReauthenticationController {
   /**
    * `POST .../{sessionId}/reauthentication/sso`: the identity provider URL of a SAML
    * `AuthnRequest` with `ForceAuthn="true"` and the browser binding of the flow;
-   * `403 auth.reauthentication-required`, `404 session.not-found`, `503 organization.unavailable`
-   * or `auth.federated-unavailable`.
+   * `403 auth.reauthentication-required`, `404 session.not-found`,
+   * `422 auth.sso-reauthentication-failed` when no SAML link passed the membership check of
+   * organization-service, `503 organization.unavailable` or `auth.federated-unavailable`.
    *
    * @param path - The session of the request.
    * @param response - The response, for `Retry-After`.

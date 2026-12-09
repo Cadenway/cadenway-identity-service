@@ -965,6 +965,26 @@ describe('identity-service authentication flows', () => {
       expect(replay.body).toMatchObject({ code: 'auth.sso-reauthentication-expired' });
       expect(await federatedSessionCount(accountId)).toBe(1);
 
+      // organization-service no longer has the member while the local copy still does, so the
+      // account still confirms with SSO: the start refuses with 422 and creates no flow.
+      const membershipKey = `${samlConnection.organizationId}/${accountId}`;
+      const liveMember = liveMemberships.get(membershipKey);
+      const sessionFlows = () =>
+        systemQuery<{ id: string }>(
+          `select id from federated_sign_in_flows
+            where jsonb_exists(state, 'reauthentication')
+              and state -> 'reauthentication' ->> 'sessionId' = $1
+            order by id`,
+          [session.session.id],
+        );
+      const flowsBefore = await sessionFlows();
+      liveMemberships.delete(membershipKey);
+      const lagging = await post(base, {}, user(accountId));
+      expect(lagging.status).toBe(422);
+      expect(lagging.body).toMatchObject({ code: 'auth.sso-reauthentication-failed' });
+      expect(await sessionFlows()).toEqual(flowsBefore);
+      if (liveMember !== undefined) liveMemberships.set(membershipKey, liveMember);
+
       // A SAML sign-in answered with a second factor names its link as well.
       const backupCode = await enrollFederatedAccount(accountId);
       const again = await startFederated({
