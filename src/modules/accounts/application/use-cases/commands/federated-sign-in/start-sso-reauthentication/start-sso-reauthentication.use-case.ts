@@ -63,8 +63,11 @@ interface Attempt {
  * session, that link and the confirmed member, with only digests of its RelayState and browser
  * binding. The `AuthnRequest` carries `ForceAuthn="true"`, is named by the flow and is built before
  * the flow is issued at its very `IssueInstant`, the instant the callback's freshness check starts
- * from; when it cannot be built, nothing is replaced (`unavailable`). Starting neither opens nor
- * extends the window.
+ * from; when it cannot be built, nothing is replaced (`unavailable`). When no link holds, the start
+ * answers `auth.sso-reauthentication-failed` while the account still confirms with `sso` or
+ * `sso-and-authenticator-app` (the local copy of the memberships has not caught up with
+ * organization-service yet), and `auth.reauthentication-required` with the current methods when they
+ * changed meanwhile. Starting neither opens nor extends the window.
  */
 export class StartSsoReauthentication {
   // #region Constructor
@@ -84,7 +87,8 @@ export class StartSsoReauthentication {
    * Commits the open flow and returns the redirect, or `unavailable`, nothing replaced, when the
    * authority of the selected link cannot build its request.
    *
-   * @throws {AccountRefusal} `session.not-found` or `auth.reauthentication-required`.
+   * @throws {AccountRefusal} `session.not-found`, `auth.reauthentication-required` or, when no
+   * link passed the authoritative check, `auth.sso-reauthentication-failed`.
    * @throws {MembershipUnverifiable} When the membership of the selected link cannot be read.
    */
   public async execute(input: StartSsoReauthenticationInput): Promise<StartSocialSignInOutput> {
@@ -118,11 +122,15 @@ export class StartSsoReauthentication {
         throw error;
       }
     }
+    // No link passed the authoritative check: the methods only when they changed meanwhile,
+    // otherwise a refusal the client can act on without starting the SSO again at once.
     throw new AccountRefusal(
-      await this.unitOfWork.run(async (store) => {
-        const refusal = await this.refusal(store, input.actorUserId, sessionId, false);
-        return refusal ?? reauthenticationRequired(store, input.actorUserId);
-      }),
+      await this.unitOfWork.run(
+        async (store): Promise<Refusal> =>
+          (await this.refusal(store, input.actorUserId, sessionId, false)) ?? {
+            reason: 'sso-reauthentication-failed',
+          },
+      ),
     );
   }
 

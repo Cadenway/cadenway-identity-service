@@ -238,14 +238,39 @@ describe('StartSsoReauthentication', () => {
     expect(flows.flowsOf(OTHER_SESSION)[0]?.reauthentication?.linkId).toBe('link-sud');
   });
 
-  it('refuses without a flow when no link holds under the locks', async () => {
+  it('answers that the SSO confirmation failed, without a flow, when every link fails the authoritative check', async () => {
+    flows.seedLink({ id: 'link-sud', userId: user.id, connection: SUD }, 'member-sud');
+    find.mockResolvedValue(null);
+
+    await expect(start.execute({ actorUserId: user.id, sessionId: SESSION })).rejects.toMatchObject(
+      { refusal: { reason: 'sso-reauthentication-failed' } },
+    );
+    expect(find).toHaveBeenCalledTimes(2);
+    expect(flows.state.flows).toHaveLength(0);
+  });
+
+  it('answers that the SSO confirmation failed when the confirmed member no longer holds under the locks', async () => {
     find.mockResolvedValueOnce({ organizationId: NORD.organizationId, memberId: 'new-member' });
 
     await expect(start.execute({ actorUserId: user.id, sessionId: SESSION })).rejects.toMatchObject(
-      {
-        refusal: { reason: 'reauthentication-required', methods: ['sso'] },
-      },
+      { refusal: { reason: 'sso-reauthentication-failed' } },
     );
+    expect(flows.state.flows).toHaveLength(0);
+  });
+
+  it('answers the current methods when they changed while the links were checked', async () => {
+    find.mockImplementationOnce(() => {
+      // The link is revoked meanwhile: the account no longer confirms at its company SSO.
+      flows.revoke('link-nord');
+      return Promise.resolve(null);
+    });
+
+    const refused: unknown = await start
+      .execute({ actorUserId: user.id, sessionId: SESSION })
+      .catch((error: unknown) => error);
+
+    expect(refused).toMatchObject({ refusal: { reason: 'reauthentication-required' } });
+    expect(refused).not.toMatchObject({ refusal: { methods: ['sso'] } });
     expect(flows.state.flows).toHaveLength(0);
   });
 
