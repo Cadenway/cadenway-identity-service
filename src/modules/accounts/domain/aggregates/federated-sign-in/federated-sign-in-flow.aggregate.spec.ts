@@ -552,7 +552,7 @@ function restore(flow: FederatedSignInFlow): FederatedSignInFlow {
 
 describe('FederatedSignInFlow of a re-authentication', () => {
   const binding = { userId: camilleId, sessionId: '019a6a2e-4b1c-7d3e-8f5a-2c9b7e1d4a60' };
-  const reauthentication = { ...binding, linkId: 'link' };
+  const reauthentication = { ...binding, linkId: 'link', memberId: 'member' };
   const claimInput = { provider: 'saml', stateHash, browserBindingHash } as const;
 
   function startReauthentication(): FederatedSignInFlow {
@@ -590,6 +590,7 @@ describe('FederatedSignInFlow of a re-authentication', () => {
     expect(answered().redeemReauthentication(receiptHash, binding, checkedAt)).toMatchObject({
       outcome: 'verified',
       linkId: 'link',
+      memberId: 'member',
     });
     for (const flow of [
       answered({ ...linkedAccount(saml), id: 'another-link' }),
@@ -632,6 +633,7 @@ describe('FederatedSignInFlow of a re-authentication', () => {
       FederatedSignInRefusedError,
     );
   });
+
   it('never serves a re-authentication receipt at the sign-in or link finish, nor theirs here', () => {
     const flow = answered();
     expect(flow.reauthentication).toEqual(reauthentication);
@@ -664,6 +666,7 @@ describe('FederatedSignInFlow of a re-authentication', () => {
       { ...state, persistent: true },
       { ...state, link: binding },
       { ...state, reauthentication: { ...reauthentication, linkId: ' ' } },
+      { ...state, reauthentication: { ...reauthentication, memberId: ' ' } },
     ]) {
       expect(() => FederatedSignInFlow.restore(invalid)).toThrow(FederatedSignInRefusedError);
     }

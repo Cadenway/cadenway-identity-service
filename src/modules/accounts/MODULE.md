@@ -260,14 +260,14 @@ Migration 0021 adds, under a 5-second lock timeout and without a table scan, nul
 `saml_link_id` to `sessions` (sessions module), the link a SAML sign-in opened the session through.
 The partial index `federated_sign_in_flows_reauthentication_session_index` on the session of the
 re-authentication flows is declared in the schema and built by `src/migrate.ts` with
-`CREATE INDEX CONCURRENTLY` once the migration committed. A re-authentication flow stores its binding in
-`federated_sign_in_flows.state.reauthentication`; an earlier release refuses such a flow at its
-callback and finish, so rolling identity-service back needs no wait. The SAML callback is shared
-with sign-in and answers a re-authentication receipt with `purpose`, which a gateway that predates
-it would treat as a sign-in receipt (the sign-in finish refuses it). Keep
-`IDENTITY_SSO_REAUTHENTICATION_ENABLED` off until every API gateway instance that serves the
-callback reads `purpose`. To roll a gateway back, turn the setting off on every identity-service
-replica first; the drain starts once the last replica has it off and lasts the flow lifetime (10
+`CREATE INDEX CONCURRENTLY` once the migration committed. A re-authentication flow stores its binding (account, session, link and the member confirmed at
+the start) in `federated_sign_in_flows.state.reauthentication`; an earlier release that receives the
+callback of such a flow, or a replay of a completed one, reads an identity it never recorded and
+fails with `500`. The SAML callback is shared with sign-in and answers a re-authentication receipt
+with `purpose`, which a gateway that predates it would treat as a sign-in receipt (the sign-in
+finish refuses it). Keep `IDENTITY_SSO_REAUTHENTICATION_ENABLED` off until every API gateway
+instance that serves the callback reads `purpose`. To roll a gateway or identity-service back, turn
+the setting off on every identity-service replica first; the drain starts once the last replica has it off and lasts the flow lifetime (10
 minutes), the callback completion window (2 minutes) and the receipt lifetime (2 minutes): wait at
 least 15 minutes, or until no re-authentication flow remains unexpired
 (`federated_sign_in_flows` rows with a `reauthentication` key and `expires_at > now()`, see
@@ -386,10 +386,12 @@ first (`saml_account_links.last_used_at`), only for a session that names no link
 local copy, its member removed or replaced according to organization-service, or failing the checks
 under the locks. Each membership is confirmed with organization-service outside any transaction;
 when it cannot be read the start answers `503 organization.unavailable` and never falls back. It
-commits a flow bound to the account, the session and that link, which replaces the previous
-re-authentication flows of the session. Its `AuthnRequest` carries
-`ForceAuthn="true"`. The SAML callback verifies the response as for a sign-in and additionally
-requires an `AuthnInstant` no earlier than the request, within the clock skew; it issues a
+commits a flow bound to the account, the session, that link and the member organization-service
+confirmed, which replaces the previous re-authentication flows of the session. Its `AuthnRequest`
+carries `ForceAuthn="true"` and is built before the flow is issued, at the very `IssueInstant` the
+request states (read back from the request); when it cannot be built nothing is replaced. The SAML
+callback verifies the response as for a sign-in and additionally requires an `AuthnInstant` no
+earlier than that instant, within the clock skew; it issues a
 two-minute receipt with `purpose: reauthentication` whatever the outcome, `verified` only when the
 subject resolves to the bound link of the bound account. The finish consumes an unexpired, unused
 re-authentication receipt once, on every outcome, and commits that before anything else: redeemed in
@@ -397,9 +399,9 @@ another session or by another account it answers `auth.sso-reauthentication-expi
 unknown, used or expired receipt does; it then reads the membership from organization-service,
 answering `503 organization.unavailable` with the receipt consumed when it cannot, and answers
 `auth.sso-reauthentication-failed` unless the assertion verified, the bound link is still
-active in its connection, the connection still configured and the member organization-service
-confirms is the active one of the local copy. Another qualifying link never stands in for the bound
-one. The sign-in finish refuses a re-authentication receipt. The window is recorded as a primary
+active in its connection, the connection still configured, and organization-service and the local
+copy both still name the member bound at the start (a person removed and added again is another
+member). Another qualifying link never stands in for the bound one. The sign-in finish refuses a re-authentication receipt. The window is recorded as a primary
 proof (`sso`, stored like a password window) or a two-step proof with the authenticator code.
 
 `409 account.organization-owner` and `409 auth.mfa-required-by-organization` carry

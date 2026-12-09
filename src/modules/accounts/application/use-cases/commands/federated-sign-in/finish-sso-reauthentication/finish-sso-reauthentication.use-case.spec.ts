@@ -142,7 +142,11 @@ describe('FinishSsoReauthentication', () => {
         findByVerifiedDomain: () => null,
         findByConnection: (connection) => ({
           connection,
-          authorizationUrl: () => Promise.resolve(new URL('https://idp.ateliernord.example/sso')),
+          authorizationUrl: () =>
+            Promise.resolve({
+              url: new URL('https://idp.ateliernord.example/sso'),
+              issuedAt: clock.now(),
+            }),
           verify: () => Promise.resolve({ kind: 'unavailable' }),
         }),
       },
@@ -210,6 +214,7 @@ describe('FinishSsoReauthentication', () => {
     // Only the two starts read a membership: no finish got past the binding.
     expect(find).toHaveBeenCalledTimes(2);
   });
+
   it('refuses and consumes a receipt whose assertion named another account or link', async () => {
     const receipt = await callback(SESSION, { linkId: 'link-nord', userId: 'someone-else' });
 
@@ -262,6 +267,30 @@ describe('FinishSsoReauthentication', () => {
     ).rejects.toMatchObject({ refusal: { reason: 'sso-reauthentication-failed' } });
   });
 
+  it('refuses a person removed and added again since the start, even when both sources agree', async () => {
+    const receipt = await callback(SESSION);
+    flows.state.memberships.set(`${NORD.organizationId}/${user.id}`, 'member-rejoined');
+    find.mockResolvedValueOnce({
+      organizationId: NORD.organizationId,
+      memberId: 'member-rejoined',
+    });
+
+    await expect(
+      finish.execute({ actorUserId: user.id, sessionId: SESSION, receipt, code: null }),
+    ).rejects.toMatchObject({ refusal: { reason: 'sso-reauthentication-failed' } });
+    expect(flows.flowsOf(SESSION)[0]?.reauthentication?.memberId).toBe('member-nord');
+    await expect(sessions.check(user.id, SESSION)).resolves.toBe('stale');
+  });
+
+  it('refuses when only the local copy of the memberships names another member', async () => {
+    const receipt = await callback(SESSION);
+    flows.state.memberships.set(`${NORD.organizationId}/${user.id}`, 'member-rejoined');
+
+    await expect(
+      finish.execute({ actorUserId: user.id, sessionId: SESSION, receipt, code: null }),
+    ).rejects.toMatchObject({ refusal: { reason: 'sso-reauthentication-failed' } });
+  });
+
   it('consumes the receipt before failing closed when the membership cannot be read', async () => {
     const receipt = await callback(SESSION);
     find.mockRejectedValueOnce(new Error('organization-service is down'));
@@ -274,6 +303,7 @@ describe('FinishSsoReauthentication', () => {
     ).rejects.toMatchObject({ refusal: { reason: 'sso-reauthentication-expired' } });
     await expect(sessions.check(user.id, SESSION)).resolves.toBe('stale');
   });
+
   it('refuses once the setting is turned off, with the email methods', async () => {
     const receipt = await callback(SESSION);
     flows.enabled = false;

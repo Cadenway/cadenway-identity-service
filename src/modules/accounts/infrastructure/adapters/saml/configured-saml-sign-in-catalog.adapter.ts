@@ -1,6 +1,8 @@
 import { X509Certificate } from 'node:crypto';
+import { inflateRawSync } from 'node:zlib';
 
 import { SAML, ValidateInResponseTo } from '@node-saml/node-saml';
+import { DOMParser } from '@xmldom/xmldom';
 
 import type { SamlAssertionReplayGuard } from '../../../application/ports/outbound/federation/saml/saml-assertion-replay-guard.port.js';
 import type { SamlSignInCatalog } from '../../../application/ports/outbound/federation/saml/saml-sign-in-catalog.port.js';
@@ -83,6 +85,30 @@ function claimedRequestCache(
   };
 }
 
+/**
+ * Reads back the `IssueInstant` of the `AuthnRequest` the redirect carries (HTTP-Redirect binding:
+ * raw DEFLATE, then base64), which node-saml generates itself, so that the flow persists the very
+ * instant the identity provider receives. Refuses a request of another ID or an unreadable instant.
+ */
+function requestIssueInstant(authorizationUrl: URL, requestId: string): Date {
+  const encoded = authorizationUrl.searchParams.get('SAMLRequest');
+  if (encoded === null) throw new TypeError('The SAML redirect carries no AuthnRequest.');
+  const xml = inflateRawSync(Buffer.from(encoded, 'base64')).toString('utf8');
+  const request = new DOMParser().parseFromString(xml, 'text/xml').documentElement;
+  const instant = request.getAttribute('IssueInstant') ?? '';
+  const issuedAtMs = Date.parse(instant);
+  if (
+    request.localName !== 'AuthnRequest' ||
+    request.namespaceURI !== 'urn:oasis:names:tc:SAML:2.0:protocol' ||
+    request.getAttribute('ID') !== requestId ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/u.test(instant) ||
+    !Number.isFinite(issuedAtMs)
+  ) {
+    throw new TypeError('The SAML AuthnRequest has no readable IssueInstant.');
+  }
+  return new Date(issuedAtMs);
+}
+
 function bindAuthority(
   config: SamlSignInConnectionConfig,
   replay: SamlAssertionReplayGuard,
@@ -124,7 +150,7 @@ function bindAuthority(
       });
       const authorizationUrl = new URL(await sender.getAuthorizeUrlAsync(relayState, {}));
       if (authorizationUrl.href.length > 8192) throw new TypeError('SAML redirect is too long.');
-      return authorizationUrl;
+      return { url: authorizationUrl, issuedAt: requestIssueInstant(authorizationUrl, requestId) };
     },
     verify: ({ requestId, requestIssuedAt, samlResponse, notAuthenticatedBefore }) =>
       verifier.verify({

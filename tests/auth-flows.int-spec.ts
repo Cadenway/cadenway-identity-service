@@ -927,6 +927,18 @@ describe('identity-service authentication flows', () => {
           authnInstant ?? new Date(),
         );
         expect(answered.xml).toContain('ForceAuthn="true"');
+        // The flow is issued at the very IssueInstant of its request and binds the member.
+        const issueInstant = /\bIssueInstant="([^"]+)"/u.exec(answered.xml)?.[1] ?? '';
+        const [stored] = await systemQuery<{ issued: string; member: string | null }>(
+          `select state ->> 'issuedAtMs' as issued,
+                  state -> 'reauthentication' ->> 'memberId' as member
+             from federated_sign_in_flows
+            where jsonb_exists(state, 'reauthentication')
+              and state -> 'reauthentication' ->> 'sessionId' = $1`,
+          [session.session.id],
+        );
+        expect(Number(stored?.issued)).toBe(Date.parse(issueInstant));
+        expect(stored?.member?.length).toBeGreaterThan(0);
         const callback = await post(`${federationBase}/saml/callback`, answered.callback);
         expect(callback.status).toBe(200);
         const receipt = CompleteSamlSignInInternalResponse.parse(callback.body as unknown);

@@ -58,11 +58,12 @@ describe('StartSsoReauthentication', () => {
     flows.seedLink({ id: 'link-nord', userId: user.id, connection: NORD }, 'member-nord');
     authorizationUrl = vi.fn<SamlSignInConnection['authorizationUrl']>(
       (requestId, relayState, options) =>
-        Promise.resolve(
-          new URL(
+        Promise.resolve({
+          url: new URL(
             `https://idp.ateliernord.example/sso?id=${requestId}&relay=${relayState}&force=${String(options?.forceAuthn)}`,
           ),
-        ),
+          issuedAt: clock.now(),
+        }),
     );
     find = vi.fn((organizationId: string) =>
       Promise.resolve<SamlMembership | null>({
@@ -102,6 +103,7 @@ describe('StartSsoReauthentication', () => {
       userId: user.id,
       sessionId: SESSION,
       linkId: 'link-nord',
+      memberId: 'member-nord',
     });
     expect(flow?.snapshot).toMatchObject({
       connection: NORD,
@@ -247,11 +249,54 @@ describe('StartSsoReauthentication', () => {
     expect(flows.state.flows).toHaveLength(0);
   });
 
-  it('answers unavailable when the identity provider request cannot be built', async () => {
+  it('answers unavailable and replaces nothing when the identity provider request cannot be built', async () => {
+    await start.execute({ actorUserId: user.id, sessionId: SESSION });
     authorizationUrl.mockRejectedValueOnce(new Error('metadata unavailable'));
 
     await expect(start.execute({ actorUserId: user.id, sessionId: SESSION })).resolves.toEqual({
       kind: 'unavailable',
     });
+    expect(flows.flowsOf(SESSION).map((flow) => flow.snapshot.stateHash)).toEqual([
+      digest('state-1'),
+    ]);
+  });
+
+  it('issues the flow at the IssueInstant of its AuthnRequest, whatever the insert takes', async () => {
+    const requestedAt = new Date('2026-12-09T10:00:02.345Z');
+    authorizationUrl.mockImplementationOnce((requestId) => {
+      // The request is built 2.345 seconds after the locks, then three more seconds pass.
+      clock.advance(2_345);
+      const built = {
+        url: new URL(`https://idp.ateliernord.example/sso?id=${requestId}`),
+        issuedAt: clock.now(),
+      };
+      clock.advance(3_000);
+      return Promise.resolve(built);
+    });
+
+    const started = await start.execute({ actorUserId: user.id, sessionId: SESSION });
+
+    const [flow] = flows.flowsOf(SESSION);
+    expect(flow?.snapshot.issuedAtMs).toBe(requestedAt.getTime());
+    expect(started).toMatchObject({
+      kind: 'started',
+      expiresAt: new Date(requestedAt.getTime() + 10 * 60_000),
+    });
+  });
+
+  it('refuses to persist an IssueInstant outside the build of its request', async () => {
+    for (const shift of [-1, 1]) {
+      authorizationUrl.mockImplementationOnce((requestId) =>
+        Promise.resolve({
+          url: new URL(`https://idp.ateliernord.example/sso?id=${requestId}`),
+          issuedAt: new Date(clock.now().getTime() + shift),
+        }),
+      );
+
+      await expect(start.execute({ actorUserId: user.id, sessionId: SESSION })).resolves.toEqual({
+        kind: 'unavailable',
+      });
+    }
+    expect(flows.state.flows).toHaveLength(0);
   });
 });

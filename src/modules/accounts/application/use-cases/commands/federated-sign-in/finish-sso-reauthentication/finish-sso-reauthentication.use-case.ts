@@ -30,6 +30,9 @@ interface Verified {
 
   /** The SAML link bound at the start, which the finish rechecks. */
   readonly linkId: string;
+
+  /** The originating member confirmed at the start, which the finish requires again. */
+  readonly memberId: string;
   // #endregion
 }
 
@@ -138,14 +141,14 @@ export class FinishSsoReauthentication {
     if (redemption.outcome === 'failed') return { reason: 'sso-reauthentication-failed' };
     const connection = located.flow.snapshot.connection;
     if (connection.provider !== 'saml') throw new Error('A re-authentication flow is always SAML.');
-    return { connection, linkId: redemption.linkId };
+    return { connection, linkId: redemption.linkId, memberId: redemption.memberId };
   }
 
   /**
    * Under the locks of the account and the session, then of the bound link and the local
-   * membership, checks that link against the member organization-service confirmed, then the
-   * method of the account and its authenticator code, and opens the window. A wrong code is
-   * committed with its count.
+   * membership, requires organization-service and the local copy to both name the member bound at
+   * the start, then checks the method of the account and its authenticator code, and opens the
+   * window. A wrong code is committed with its count.
    */
   private async recheck(
     store: SsoReauthenticationStore,
@@ -159,14 +162,15 @@ export class FinishSsoReauthentication {
       throw new AccountRefusal({ reason: 'session-not-found' });
     }
     const failed: Refusal = { reason: 'sso-reauthentication-failed' };
-    if (memberId === null) return failed;
+    // The member confirmed at the start: a member removed and added again is another member.
+    if (memberId !== verified.memberId) return failed;
     // That very link, in the connection the flow was bound to: another link never stands in for it.
     const link = await store.lockSamlLink(input.actorUserId, verified.linkId, verified.connection);
     if (
       link === null ||
       !store.isConnectionConfigured(link.connection) ||
       (await store.activeMembershipId(input.actorUserId, verified.connection.organizationId)) !==
-        memberId
+        verified.memberId
     ) {
       return failed;
     }

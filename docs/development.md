@@ -127,18 +127,19 @@ SAML callback shared with sign-in, with `purpose: reauthentication`:
 1. Roll out: deploy this release, then every API gateway instance that serves the SAML callback
    with a release that reads `purpose`, then the web application; only then set the setting to
    `true`.
-2. Roll back a gateway: set the setting to `false` on every identity-service replica first. The
-   drain starts once the last replica has it off and lasts the flow lifetime (10 minutes), the
-   callback completion window (2 minutes) and the receipt lifetime (2 minutes): wait at least 15
-   minutes, or until no re-authentication flow or receipt remains open, then deploy the earlier
-   gateway release. The check, run as the migrator role, must return `0`:
+2. Roll back a gateway or identity-service: set the setting to `false` on every identity-service
+   replica first. The drain starts once the last replica has it off and lasts the flow lifetime
+   (10 minutes), the callback completion window (2 minutes) and the receipt lifetime (2 minutes):
+   wait at least 15 minutes, or until no re-authentication flow or receipt remains open, then
+   deploy the earlier release. The check, run as the migrator role, must return `0`:
 
    ```sql
    select count(*) from federated_sign_in_flows where jsonb_exists(state, 'reauthentication') and expires_at > now();
    ```
 
-   Rolling back identity-service alone needs no wait: an earlier release refuses a
-   re-authentication flow at its callback and finish.
+   identity-service needs the same drain as a gateway: an earlier release that receives the
+   callback of an outstanding re-authentication flow, or a replay of a completed one, reads an
+   identity it never recorded and fails with `500`.
 
 ### Calling the service locally
 

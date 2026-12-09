@@ -12,15 +12,16 @@ export interface SamlSignInConnection {
 
   // #region Methods
   /**
-   * Builds the HTTPS destination for the browser carrying the original request ID and RelayState.
-   * With `forceAuthn`, the `AuthnRequest` carries `ForceAuthn="true"` so the identity provider
-   * authenticates the person again instead of reusing its session; it is never passive.
+   * Builds the HTTPS destination for the browser carrying the original request ID and RelayState,
+   * with the `IssueInstant` the built `AuthnRequest` states, so that a caller can persist that very
+   * instant. With `forceAuthn`, the `AuthnRequest` carries `ForceAuthn="true"` so the identity
+   * provider authenticates the person again instead of reusing its session; it is never passive.
    */
   authorizationUrl(
     requestId: string,
     relayState: string,
     options?: { readonly forceAuthn?: boolean },
-  ): Promise<URL>;
+  ): Promise<{ readonly url: URL; readonly issuedAt: Date }>;
 
   /**
    * Verifies the response only for the request selected by the durably claimed flow. With

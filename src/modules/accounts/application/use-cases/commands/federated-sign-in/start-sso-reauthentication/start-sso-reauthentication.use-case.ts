@@ -6,6 +6,7 @@ import { MembershipUnverifiable } from '../../../../models/federated-sign-in/mem
 import type { SamlLinkRecord } from '../../../../models/federated-sign-in/saml-link-record.model.js';
 import type { Clock } from '../../../../ports/outbound/clock/accounts/clock.port.js';
 import type { SamlSignInCatalog } from '../../../../ports/outbound/federation/saml/saml-sign-in-catalog.port.js';
+import type { SamlSignInConnection } from '../../../../ports/outbound/federation/saml/saml-sign-in-connection.port.js';
 import type { FederatedMembershipAuthority } from '../../../../ports/outbound/identity/memberships/federated-membership-authority.port.js';
 import type { AccountSessions } from '../../../../ports/outbound/identity/sessions/account-sessions.port.js';
 import type { SocialFlowCredentials } from '../../../../ports/outbound/security/federation/social-flow-credentials.port.js';
@@ -25,6 +26,26 @@ const ssoMethods = ['sso', 'sso-and-authenticator-app'] as const;
 /** Rolls back an attempt whose link no longer holds under the locks, so that nothing is replaced. */
 class LinkNoLongerQualifies extends Error {}
 
+/** Rolls back an attempt whose `AuthnRequest` cannot be built, so that nothing is replaced. */
+class RequestUnavailable extends Error {}
+
+/** One attempt to open a flow for a candidate link: the actor, the session and what it binds. */
+interface Attempt {
+  // #region Properties
+  /** The account of the request. */
+  readonly userId: string;
+
+  /** The session of the request, in lower case. */
+  readonly sessionId: string;
+
+  /** The member organization-service confirmed for the candidate link. */
+  readonly memberId: string;
+
+  /** The RelayState and browser binding of the flow, of which only digests are kept. */
+  readonly issued: { readonly state: string; readonly browserBinding: string };
+  // #endregion
+}
+
 /**
  * Starts the re-authentication of a session at the company SSO
  * (`startSsoReauthenticationInternal`, "Re-authentication through the company SSO"). After the
@@ -39,8 +60,10 @@ class LinkNoLongerQualifies extends Error {}
  * member moves on to the next link. Every check then runs again under the locks, the link counting
  * only when the locked local active membership is the confirmed one. The first that holds deletes
  * the previous re-authentication flows of the session and commits a flow bound to the account, the
- * session and that link, with only digests of its RelayState and browser binding. The
- * `AuthnRequest` carries `ForceAuthn="true"` and is named by the flow. Starting neither opens nor
+ * session, that link and the confirmed member, with only digests of its RelayState and browser
+ * binding. The `AuthnRequest` carries `ForceAuthn="true"`, is named by the flow and is built before
+ * the flow is issued at its very `IssueInstant`, the instant the callback's freshness check starts
+ * from; when it cannot be built, nothing is replaced (`unavailable`). Starting neither opens nor
  * extends the window.
  */
 export class StartSsoReauthentication {
@@ -58,8 +81,8 @@ export class StartSsoReauthentication {
 
   // #region Methods
   /**
-   * Commits the open flow and returns the redirect, or `unavailable` when the authority of the
-   * committed flow cannot build it.
+   * Commits the open flow and returns the redirect, or `unavailable`, nothing replaced, when the
+   * authority of the selected link cannot build its request.
    *
    * @throws {AccountRefusal} `session.not-found` or `auth.reauthentication-required`.
    * @throws {MembershipUnverifiable} When the membership of the selected link cannot be read.
@@ -77,17 +100,23 @@ export class StartSsoReauthentication {
       const memberId = await this.liveMemberId(link.connection.organizationId, input.actorUserId);
       // Confirmed ineligible: the next link may stand in, the session's own link first.
       if (memberId === null) continue;
+      const authority = this.catalog?.findByConnection(link.connection) ?? null;
+      if (authority === null) return { kind: 'unavailable' };
       const issued = this.credentials.issue();
-      let flow: FederatedSignInFlow;
       try {
-        flow = await this.unitOfWork.run((store) =>
-          this.open(store, input.actorUserId, sessionId, link, memberId, issued),
+        return await this.unitOfWork.run((store) =>
+          this.open(
+            store,
+            { userId: input.actorUserId, sessionId, memberId, issued },
+            link,
+            authority,
+          ),
         );
       } catch (error) {
+        if (error instanceof RequestUnavailable) return { kind: 'unavailable' };
         if (error instanceof LinkNoLongerQualifies) continue;
         throw error;
       }
-      return this.redirect(flow, link, issued);
     }
     throw new AccountRefusal(
       await this.unitOfWork.run(async (store) => {
@@ -122,17 +151,19 @@ export class StartSsoReauthentication {
 
   /**
    * Under the locks of the account, the session, the flows of the session, the link and the
-   * membership, in that order, checks the link again and commits the flow that replaces the
-   * previous ones of the session.
+   * membership, in that order, checks the link again, builds its `AuthnRequest` with
+   * `ForceAuthn="true"` and commits the flow that replaces the previous ones of the session. The
+   * flow is issued at the `IssueInstant` the request states, so that the freshness the callback
+   * requires starts at that very instant whatever the insert takes, and it binds the member
+   * confirmed by organization-service.
    */
   private async open(
     store: SsoReauthenticationStore,
-    userId: string,
-    sessionId: string,
+    attempt: Attempt,
     candidate: SamlLinkRecord,
-    memberId: string,
-    issued: { readonly state: string; readonly browserBinding: string },
-  ): Promise<FederatedSignInFlow> {
+    authority: SamlSignInConnection,
+  ): Promise<StartSocialSignInOutput> {
+    const { userId, sessionId, memberId, issued } = attempt;
     const refusal = await this.refusal(store, userId, sessionId, true);
     if (refusal !== null) throw new AccountRefusal(refusal);
     // The flows are locked before the link, as the callback and the finish take them.
@@ -147,48 +178,46 @@ export class StartSsoReauthentication {
     ) {
       throw new LinkNoLongerQualifies();
     }
+    const id = await store.nextFlowId();
+    const before = this.clock.now().getTime();
+    let request: Awaited<ReturnType<SamlSignInConnection['authorizationUrl']>>;
     try {
-      const flow = FederatedSignInFlow.issue(
+      // Built locally, without any call to the identity provider.
+      request = await authority.authorizationUrl(samlRequestId(id), issued.state, {
+        forceAuthn: true,
+      });
+    } catch {
+      throw new RequestUnavailable();
+    }
+    const issuedAtMs = request.issuedAt.getTime();
+    // An instant outside the build would move the freshness bound: never persist one.
+    if (issuedAtMs < before || issuedAtMs > this.clock.now().getTime()) {
+      throw new RequestUnavailable();
+    }
+    let flow: FederatedSignInFlow;
+    try {
+      flow = FederatedSignInFlow.issue(
         {
-          id: await store.nextFlowId(),
+          id,
           connection: link.connection,
           stateHash: this.credentials.digest(issued.state),
           browserBindingHash: this.credentials.digest(issued.browserBinding),
           persistent: false,
-          reauthentication: { userId, sessionId, linkId: link.id },
+          reauthentication: { userId, sessionId, linkId: link.id, memberId },
         },
-        this.clock.now(),
+        request.issuedAt,
       );
-      await store.insertFlow(flow);
-      return flow;
     } catch (error) {
       if (error instanceof FederatedSignInRefusedError) throw new LinkNoLongerQualifies();
       throw error;
     }
-  }
-
-  /** Builds the `AuthnRequest` of the committed flow, with `ForceAuthn="true"`. */
-  private async redirect(
-    flow: FederatedSignInFlow,
-    link: SamlLinkRecord,
-    issued: { readonly state: string; readonly browserBinding: string },
-  ): Promise<StartSocialSignInOutput> {
-    const authority = this.catalog?.findByConnection(link.connection) ?? null;
-    if (authority === null) return { kind: 'unavailable' };
-    const { id, expiresAtMs } = flow.snapshot;
-    try {
-      const url = await authority.authorizationUrl(samlRequestId(id), issued.state, {
-        forceAuthn: true,
-      });
-      return {
-        kind: 'started',
-        authorizationUrl: url.href,
-        browserBinding: issued.browserBinding,
-        expiresAt: new Date(expiresAtMs),
-      };
-    } catch {
-      return { kind: 'unavailable' };
-    }
+    await store.insertFlow(flow);
+    return {
+      kind: 'started',
+      authorizationUrl: request.url.href,
+      browserBinding: issued.browserBinding,
+      expiresAt: new Date(flow.snapshot.expiresAtMs),
+    };
   }
 
   /**

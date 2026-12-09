@@ -157,6 +157,9 @@ interface FederatedReauthenticationRedemption {
 
   /** The SAML link the finish rechecks, bound at the start. */
   readonly linkId: string;
+
+  /** The originating member confirmed at the start, which the finish requires again. */
+  readonly memberId: string;
   // #endregion
 }
 
@@ -423,7 +426,8 @@ export class FederatedSignInFlow {
           persistent ||
           reauthentication.userId.trim().length === 0 ||
           reauthentication.sessionId.trim().length === 0 ||
-          reauthentication.linkId.trim().length === 0)) ||
+          reauthentication.linkId.trim().length === 0 ||
+          reauthentication.memberId.trim().length === 0)) ||
       id.trim().length === 0 ||
       !sha256Hex.test(stateHash) ||
       !sha256Hex.test(browserBindingHash) ||
@@ -480,6 +484,7 @@ export class FederatedSignInFlow {
               userId: reauthentication.userId,
               sessionId: reauthentication.sessionId,
               linkId: reauthentication.linkId,
+              memberId: reauthentication.memberId,
             },
           }),
       issuedAtMs,
@@ -676,7 +681,7 @@ export class FederatedSignInFlow {
   /**
    * Consumes an unexpired, unused re-authentication receipt once, on every outcome
    * (`finishSsoReauthenticationInternal`: "Consumes the unexpired receipt once, on every outcome"),
-   * and returns its recorded outcome and bound link; redeemed by another account or session than
+   * and returns its recorded outcome, bound link and originating member; redeemed by another account or session than
    * the one that started the flow, it is consumed all the same and answers `foreign`. A sign-in or
    * link receipt, or a used, unknown or expired receipt, is refused and nothing is consumed.
    */
@@ -709,6 +714,7 @@ export class FederatedSignInFlow {
       flow,
       outcome: bound ? receipt.reauthentication : 'foreign',
       linkId: reauthentication.linkId,
+      memberId: reauthentication.memberId,
     };
   }
 

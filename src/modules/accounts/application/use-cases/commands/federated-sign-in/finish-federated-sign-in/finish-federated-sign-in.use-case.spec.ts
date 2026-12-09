@@ -55,7 +55,14 @@ function fixture(saml = false, intent: 'sign-in' | 'link' | 'reauthentication' =
       persistent: intent !== 'reauthentication',
       ...(intent === 'link' ? { link: { userId: user.id, sessionId: 'session' } } : {}),
       ...(intent === 'reauthentication'
-        ? { reauthentication: { userId: user.id, sessionId: 'session', linkId: 'link' } }
+        ? {
+            reauthentication: {
+              userId: user.id,
+              sessionId: 'session',
+              linkId: 'link',
+              memberId: 'member',
+            },
+          }
         : {}),
     },
     clock.now(),

@@ -419,15 +419,16 @@ describe('configured SAML sign-in', () => {
               userId: 'linked-user',
               sessionId: '019a6a2e-4b1c-7d3e-8f5a-2c9b7e1d4a60',
               linkId: 'linked-account',
+              memberId: 'linked-member',
             },
           },
           requestedAt,
         ),
       );
-      const url = await authority.authorizationUrl(samlRequestId(id), issued.state, {
+      const { url, issuedAt } = await authority.authorizationUrl(samlRequestId(id), issued.state, {
         forceAuthn: true,
       });
-      return { url, issued };
+      return { url, issuedAt, issued };
     };
     const outcome = async (relayState: string) => {
       const record = await store.findByStateHash(credentials.digest(relayState));
@@ -439,6 +440,10 @@ describe('configured SAML sign-in', () => {
 
     const fresh = await reauthentication('flow-fresh', new Date(Date.now() - 60_000));
     expect(authnRequest(fresh.url.href)).toContain('ForceAuthn="true"');
+    // The instant handed back is the very IssueInstant the identity provider receives.
+    expect(authnRequest(fresh.url.href)).toContain(
+      `IssueInstant="${fresh.issuedAt.toISOString()}"`,
+    );
     await expect(
       complete.execute({
         samlResponse: signedPost(idp, { request: '_flow-fresh' }),
