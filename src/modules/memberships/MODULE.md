@@ -29,7 +29,7 @@ the sessions.
 | Entry point                                        | Consumers                                              |
 | -------------------------------------------------- | ------------------------------------------------------ |
 | `memberships.module`                               | sessions, api-tokens, accounts, organization-deletions |
-| `public/membership/find-active-membership`         | sessions, api-tokens                                   |
+| `public/membership/find-active-membership`         | sessions, api-tokens, accounts                         |
 | `public/membership/check-organization-deleted`     | sessions                                               |
 | `public/membership/find-authoritative-membership`  | accounts, sessions, api-tokens                         |
 | `public/membership/lock-active-membership`         | accounts, sessions                                     |

@@ -1,0 +1,2 @@
+ALTER TABLE "saml_account_links" ADD COLUMN "last_used_at" timestamp with time zone;--> statement-breakpoint
+CREATE INDEX "federated_sign_in_flows_reauthentication_session_index" ON "federated_sign_in_flows" USING btree (("state" -> 'reauthentication' ->> 'sessionId')) WHERE jsonb_exists("federated_sign_in_flows"."state", 'reauthentication');

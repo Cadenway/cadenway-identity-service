@@ -59,6 +59,11 @@ import { socialSignInConfigShape, type SocialSignInConfig } from './social-sign-
  *   rollback floor, since older releases do not erase the windows with an account or organization.
  *   Requires `IDENTITY_ORGANIZATION_DELETION_ENABLED`: without the deletion consumer, no tombstone
  *   would stop the writes of a deleted organization and no erasure would delete its windows.
+ * - `IDENTITY_SSO_REAUTHENTICATION_ENABLED`: gives an account of the company SSO only the methods
+ *   `sso` and `sso-and-authenticator-app` and serves their start. Defaults to false, which keeps
+ *   `email-code` for such an account. It stays off until every API gateway instance that serves the
+ *   SAML callback reads its `purpose` and the web application offers the method; to roll a gateway
+ *   back, it is turned off first and the outstanding flows left to expire (10 minutes).
  * - `WEBAUTHN_RP_ID` and `WEBAUTHN_ORIGINS`: `webAuthnConfigShape`, the relying party of the
  *   security keys and the exact origins a key may answer from.
  *
@@ -77,6 +82,7 @@ export type AppConfig = BaseConfig &
     readonly AUTHENTICATION_COUNTER_RETENTION_ENABLED: boolean;
     readonly IDENTITY_ORGANIZATION_DELETION_ENABLED: boolean;
     readonly IDENTITY_MEMBER_ACTIVITY_ENABLED: boolean;
+    readonly IDENTITY_SSO_REAUTHENTICATION_ENABLED: boolean;
     readonly ORGANIZATION_SERVICE_URL?: string;
     readonly IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK?: InternalTokenSignerConfig['INTERNAL_TOKEN_PRIVATE_JWK'];
   };
@@ -294,6 +300,10 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
       .default('false')
       .transform((value) => value === 'true'),
     IDENTITY_MEMBER_ACTIVITY_ENABLED: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((value) => value === 'true'),
+    IDENTITY_SSO_REAUTHENTICATION_ENABLED: z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),

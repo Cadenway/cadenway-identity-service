@@ -1,3 +1,4 @@
+import type { CompanySso } from '../federated-sign-in/company-sso.model.js';
 import type { UserRegistration } from '../../../domain/aggregates/account/user-registration.aggregate.js';
 import { User } from '../../../domain/aggregates/account/user.aggregate.js';
 import type { OneTimeCodeIssue } from '../../../domain/aggregates/one-time-codes/one-time-code-issue.aggregate.js';
@@ -142,6 +143,9 @@ interface AccountsState {
 
   /** Accounts with a linked social sign-in provider. */
   readonly socialProviders: Set<string>;
+
+  /** Accounts of the company SSO only, with their standing. */
+  readonly companySso: Map<string, CompanySso>;
 
   /**
    * Property codes
@@ -332,6 +336,7 @@ function copyState(state: AccountsState): AccountsState {
     users: new Map(state.users),
     credentials: new Map(state.credentials),
     socialProviders: new Set(state.socialProviders),
+    companySso: new Map(state.companySso),
     codes: [...state.codes],
     codeRequests: new Map(state.codeRequests),
     lockouts: new Map(state.lockouts),
@@ -385,6 +390,7 @@ export class InMemoryAccounts implements AccountsUnitOfWork {
     users: new Map(),
     credentials: new Map(),
     socialProviders: new Set(),
+    companySso: new Map(),
     codes: [],
     codeRequests: new Map(),
     lockouts: new Map(),
@@ -1058,6 +1064,7 @@ export class InMemoryAccounts implements AccountsUnitOfWork {
       mayFinishFederatedChallenge: () => Promise.resolve(false),
       hasLinkedSocialProvider: (userId: string) =>
         Promise.resolve(draft.socialProviders.has(userId)),
+      companySso: (userId: string) => Promise.resolve(draft.companySso.get(userId) ?? null),
     };
   }
   // #endregion
@@ -1466,7 +1473,7 @@ export class FakeAccountSessions implements AccountSessions, TwoStepEnrollments 
       userId: string;
       open: boolean;
       authenticatedAt: Date | null;
-      method: 'password' | 'email-code' | 'two-step' | null;
+      method: 'password' | 'email-code' | 'sso' | 'two-step' | null;
     }
   >();
 
@@ -1534,7 +1541,7 @@ export class FakeAccountSessions implements AccountSessions, TwoStepEnrollments 
     id: string,
     userId: string,
     authenticatedAt: Date | null,
-    method: 'password' | 'email-code' | 'two-step' | null = authenticatedAt === null
+    method: 'password' | 'email-code' | 'sso' | 'two-step' | null = authenticatedAt === null
       ? null
       : 'password',
   ): void {
@@ -1576,7 +1583,7 @@ export class FakeAccountSessions implements AccountSessions, TwoStepEnrollments 
           userId: string;
           open: boolean;
           authenticatedAt: Date | null;
-          method: 'password' | 'email-code' | 'two-step' | null;
+          method: 'password' | 'email-code' | 'sso' | 'two-step' | null;
         }
       | undefined = this.sessions.get(sessionId);
     if (session?.userId !== userId || !session.open) {
@@ -1597,13 +1604,13 @@ export class FakeAccountSessions implements AccountSessions, TwoStepEnrollments 
    *
    * @param {string} userId - The person.
    * @param {string} sessionId - The session.
-   * @param {'password' | 'email-code' | 'two-step'} method - How.
+   * @param {'password' | 'email-code' | 'sso' | 'two-step'} method - How.
    * @returns {Promise<RecentAuthentication | null>} The window, or `null`.
    */
   public async authenticate(
     userId: string,
     sessionId: string,
-    method: 'password' | 'email-code' | 'two-step',
+    method: 'password' | 'email-code' | 'sso' | 'two-step',
   ): Promise<RecentAuthentication | null> {
     if ((await this.check(userId, sessionId)) === 'not-found') {
       return null;

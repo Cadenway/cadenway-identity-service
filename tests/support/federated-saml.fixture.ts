@@ -58,6 +58,9 @@ export interface PostOptions {
   /** UTC issue time of the response and assertion. */
   readonly issueTime?: string;
 
+  /** UTC time the identity provider authenticated the subject, the issue time by default. */
+  readonly authnInstant?: string;
+
   /** UTC expiration of the bearer confirmation. */
   readonly confirmationExpiry?: string;
 
@@ -153,7 +156,7 @@ export function signedPost(idp: TestIdp, options: PostOptions = {}): string {
     <saml:Conditions NotBefore="${issueTime}" NotOnOrAfter="${expiry}">
       <saml:AudienceRestriction><saml:Audience>${options.audience ?? serviceProvider}</saml:Audience></saml:AudienceRestriction>
     </saml:Conditions>
-    <saml:AuthnStatement AuthnInstant="${issueTime}">
+    <saml:AuthnStatement AuthnInstant="${options.authnInstant ?? issueTime}">
       <saml:AuthnContext><saml:AuthnContextClassRef>${saml2}:ac:classes:PasswordProtectedTransport</saml:AuthnContextClassRef></saml:AuthnContext>
     </saml:AuthnStatement>
     <saml:AttributeStatement><saml:Attribute Name="email"><saml:AttributeValue>person@example.test</saml:AttributeValue></saml:Attribute></saml:AttributeStatement>

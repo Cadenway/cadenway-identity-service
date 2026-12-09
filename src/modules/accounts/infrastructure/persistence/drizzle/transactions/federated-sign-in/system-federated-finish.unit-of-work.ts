@@ -37,6 +37,7 @@ export class SystemFederatedFinishUnitOfWork implements FederatedFinishUnitOfWor
           activeMembershipId: (userId, organizationId) =>
             this.authority.activeMembershipId(userId, organizationId),
           recordLinkUse: (linkId, accountLabel, now) => links.recordUse(linkId, accountLabel, now),
+          recordSamlLinkUse: (linkId, now) => links.recordSamlUse(linkId, now),
         });
       }),
     );

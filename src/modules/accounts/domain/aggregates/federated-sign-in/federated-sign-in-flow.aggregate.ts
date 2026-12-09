@@ -5,14 +5,16 @@ import type { FederatedFinishAuthority } from '../../value-objects/federated-sig
 import type { FederatedIdentity } from '../../value-objects/federated-sign-in/federated-identity.value-object.js';
 import type { FederatedLinkBinding } from '../../value-objects/federated-sign-in/federated-link-binding.value-object.js';
 import type { FederatedLinkOutcome } from '../../value-objects/federated-sign-in/federated-link-outcome.value-object.js';
+import type { FederatedReauthenticationBinding } from '../../value-objects/federated-sign-in/federated-reauthentication-binding.value-object.js';
 import type { FederatedSignInDecision } from '../../value-objects/federated-sign-in/federated-sign-in-decision.value-object.js';
 import type { LinkedFederatedAccount } from '../../value-objects/federated-sign-in/linked-federated-account.value-object.js';
 import type { VerifiedFederatedIdentity } from '../../value-objects/federated-sign-in/verified-federated-identity.value-object.js';
 
 const flowLifetimeMs = 10 * 60_000;
 const receiptLifetimeMs = 2 * 60_000;
-// A link flow claimed just before its deadline still records its outcome on a receipt within this.
-const linkCompletionWindowMs = 2 * 60_000;
+// A link or re-authentication flow claimed just before its deadline still records its outcome on a
+// receipt within this.
+const outcomeCompletionWindowMs = 2 * 60_000;
 const sha256Hex = /^[\da-f]{64}$/u;
 const supportedProviders: readonly FederatedConnection['provider'][] = [
   'google',
@@ -22,6 +24,7 @@ const supportedProviders: readonly FederatedConnection['provider'][] = [
   'saml',
 ];
 const linkOutcomeKinds: readonly FederatedLinkOutcome['kind'][] = ['verified', 'denied', 'failed'];
+const reauthenticationOutcomes: readonly ('verified' | 'failed')[] = ['verified', 'failed'];
 const twoStepDecisions: readonly FederatedFinishAuthority['twoStep'][] = [
   'not-required',
   'trusted-device',
@@ -43,6 +46,12 @@ interface FederatedFlowIssue {
    * Absent for a sign-in flow, as every flow stored before linking existed.
    */
   readonly link?: FederatedLinkBinding;
+
+  /**
+   * Present only for a SAML re-authentication flow, bound to the account, the session and the SAML
+   * link that started it. Absent for a sign-in or link flow, as every flow stored before it existed.
+   */
+  readonly reauthentication?: FederatedReauthenticationBinding;
   // #endregion
 }
 
@@ -85,7 +94,17 @@ interface LinkContinuation extends ReceiptLifetime {
   // #endregion
 }
 
-type Continuation = SignInContinuation | LinkContinuation;
+interface ReauthenticationContinuation extends ReceiptLifetime {
+  // #region Properties
+  /**
+   * Whether the callback verified a current authentication of the bound link and account, without
+   * a reason: the finish reports only `verified` or `failed`.
+   */
+  readonly reauthentication: 'verified' | 'failed';
+  // #endregion
+}
+
+type Continuation = SignInContinuation | LinkContinuation | ReauthenticationContinuation;
 
 type FlowPhase =
   | { readonly kind: 'open' }
@@ -124,6 +143,27 @@ interface FederatedLinkRedemption {
   // #endregion
 }
 
+/** The consumed re-authentication receipt to save and the outcome its finish reports. */
+interface FederatedReauthenticationRedemption {
+  // #region Properties
+  /** The state to persist whatever the finish answers. */
+  readonly flow: FederatedSignInFlow;
+  readonly outcome: 'verified' | 'failed';
+
+  /** The SAML link the finish rechecks, bound at the start. */
+  readonly linkId: string;
+  // #endregion
+}
+
+/** What a re-authentication callback learned, before it is recorded on the receipt. */
+type FederatedReauthenticationResponse =
+  | {
+      readonly kind: 'verified';
+      readonly proof: VerifiedFederatedIdentity;
+      readonly link: LinkedFederatedAccount | null;
+    }
+  | { readonly kind: 'failed' };
+
 /** What a link callback learned from the provider, before it is recorded on the receipt. */
 type FederatedLinkResponse =
   | { readonly kind: 'verified'; readonly proof: VerifiedFederatedIdentity }
@@ -138,19 +178,31 @@ function isLinkContinuation(continuation: Continuation): continuation is LinkCon
   return 'outcome' in continuation;
 }
 
+function isReauthenticationContinuation(
+  continuation: Continuation,
+): continuation is ReauthenticationContinuation {
+  return 'reauthentication' in continuation;
+}
+
+/** Whether the callback issues a receipt whatever the provider answered: link and re-authentication. */
+function issuesEveryOutcome(state: FederatedFlowIssue): boolean {
+  return state.link !== undefined || state.reauthentication !== undefined;
+}
+
 /**
- * The end of the receipt issuance of a claimed flow: its deadline, or for a flow of intent `link`,
- * at least two minutes after the claim, so a callback that claimed it just before the deadline still
- * issues the receipt its link finish reports (`completeOAuthSignInInternal`).
+ * The end of the receipt issuance of a claimed flow: its deadline, or for a flow that issues a
+ * receipt on every outcome (intent `link`, re-authentication), at least two minutes after the claim,
+ * so a callback that claimed it just before the deadline still issues the receipt its finish reports
+ * (`completeOAuthSignInInternal`, `completeSamlSignInInternal`).
  */
 function completionDeadline(
-  link: FederatedLinkBinding | undefined,
+  everyOutcome: boolean,
   expiresAtMs: number,
   claimedAtMs: number,
 ): number {
-  return link === undefined
-    ? expiresAtMs
-    : Math.max(expiresAtMs, claimedAtMs + linkCompletionWindowMs);
+  return everyOutcome
+    ? Math.max(expiresAtMs, claimedAtMs + outcomeCompletionWindowMs)
+    : expiresAtMs;
 }
 
 function timeWithin(value: number, start: number, end: number): boolean {
@@ -208,6 +260,13 @@ function persistedPhase(phase: FlowPhase): FlowPhase {
   if (phase.kind === 'claimed') return { kind: 'claimed', claimedAtMs };
   const { receiptHash, issuedAtMs, expiresAtMs, redeemedAtMs } = phase.continuation;
   const lifetime = { receiptHash, issuedAtMs, expiresAtMs, redeemedAtMs };
+  if (isReauthenticationContinuation(phase.continuation)) {
+    return {
+      kind: 'complete',
+      claimedAtMs,
+      continuation: { reauthentication: phase.continuation.reauthentication, ...lifetime },
+    };
+  }
   if (isLinkContinuation(phase.continuation)) {
     const { outcome } = phase.continuation;
     return {
@@ -243,8 +302,16 @@ function persistedPhase(phase: FlowPhase): FlowPhase {
 function isValidContinuation(
   connection: FederatedConnection,
   link: FederatedLinkBinding | undefined,
+  reauthentication: FederatedReauthenticationBinding | undefined,
   continuation: Continuation,
 ): boolean {
+  if (isReauthenticationContinuation(continuation)) {
+    return (
+      reauthentication !== undefined &&
+      reauthenticationOutcomes.includes(continuation.reauthentication)
+    );
+  }
+  if (reauthentication !== undefined) return false;
   if (isLinkContinuation(continuation)) {
     const { outcome } = continuation;
     if (link === undefined || !linkOutcomeKinds.includes(outcome.kind)) return false;
@@ -284,14 +351,26 @@ export class FederatedSignInFlow {
   }
 
   /**
+   * The re-authentication binding of a flow started by
+   * `POST /internal/v1/sessions/{sessionId}/reauthentication/sso`, or `null` for a sign-in or link
+   * flow. Its receipt carries `purpose: reauthentication` and only its own finish accepts it.
+   */
+  public get reauthentication(): FederatedReauthenticationBinding | null {
+    const binding = this.state.reauthentication;
+    return binding === undefined ? null : { ...binding };
+  }
+
+  /**
    * Until when the flow must be kept, in milliseconds since the epoch, for the expiry cleanup: its
    * deadline while open, the end of its receipt issuance once claimed, then the later of its deadline
    * and the end of its receipt.
    */
   public get retainUntilMs(): number {
-    const { phase, expiresAtMs, link } = this.state;
+    const { phase, expiresAtMs } = this.state;
     if (phase.kind === 'open') return expiresAtMs;
-    if (phase.kind === 'claimed') return completionDeadline(link, expiresAtMs, phase.claimedAtMs);
+    if (phase.kind === 'claimed') {
+      return completionDeadline(issuesEveryOutcome(this.state), expiresAtMs, phase.claimedAtMs);
+    }
     return Math.max(expiresAtMs, phase.continuation.expiresAtMs);
   }
   // #endregion
@@ -325,6 +404,7 @@ export class FederatedSignInFlow {
       browserBindingHash,
       persistent,
       link,
+      reauthentication,
     } = state;
     const { provider, issuer } = connection;
     if (
@@ -332,6 +412,13 @@ export class FederatedSignInFlow {
         (provider === 'saml' ||
           link.userId.trim().length === 0 ||
           link.sessionId.trim().length === 0)) ||
+      (reauthentication !== undefined &&
+        (provider !== 'saml' ||
+          link !== undefined ||
+          persistent ||
+          reauthentication.userId.trim().length === 0 ||
+          reauthentication.sessionId.trim().length === 0 ||
+          reauthentication.linkId.trim().length === 0)) ||
       id.trim().length === 0 ||
       !sha256Hex.test(stateHash) ||
       !sha256Hex.test(browserBindingHash) ||
@@ -353,11 +440,11 @@ export class FederatedSignInFlow {
         !sha256Hex.test(receipt.receiptHash) ||
         receipt.receiptHash === stateHash ||
         receipt.receiptHash === browserBindingHash ||
-        !isValidContinuation(connection, link, receipt) ||
+        !isValidContinuation(connection, link, reauthentication, receipt) ||
         !timeWithin(
           receipt.issuedAtMs,
           phase.claimedAtMs,
-          completionDeadline(link, expiresAtMs, phase.claimedAtMs),
+          completionDeadline(issuesEveryOutcome(state), expiresAtMs, phase.claimedAtMs),
         ) ||
         !validLifetime(receipt.issuedAtMs, receipt.expiresAtMs, receiptLifetimeMs) ||
         (receipt.redeemedAtMs !== null &&
@@ -381,6 +468,15 @@ export class FederatedSignInFlow {
       browserBindingHash,
       persistent,
       ...(link === undefined ? {} : { link: { userId: link.userId, sessionId: link.sessionId } }),
+      ...(reauthentication === undefined
+        ? {}
+        : {
+            reauthentication: {
+              userId: reauthentication.userId,
+              sessionId: reauthentication.sessionId,
+              linkId: reauthentication.linkId,
+            },
+          }),
       issuedAtMs,
       expiresAtMs,
       phase: persistedPhase(phase),
@@ -416,7 +512,7 @@ export class FederatedSignInFlow {
     const issuedAtMs = now.getTime();
     const identity = identityOf(connection, proof.subject);
     if (
-      this.state.link !== undefined ||
+      issuesEveryOutcome(this.state) ||
       phase.kind !== 'claimed' ||
       !timeWithin(issuedAtMs, phase.claimedAtMs, expiresAtMs) ||
       !isSameConnection(connection, proof.connection) ||
@@ -463,7 +559,7 @@ export class FederatedSignInFlow {
       !timeWithin(
         issuedAtMs,
         phase.claimedAtMs,
-        completionDeadline(link, expiresAtMs, phase.claimedAtMs),
+        completionDeadline(true, expiresAtMs, phase.claimedAtMs),
       ) ||
       (response.kind === 'verified' && !isSameConnection(connection, response.proof.connection))
     ) {
@@ -524,6 +620,86 @@ export class FederatedSignInFlow {
     return { flow, outcome: receipt.outcome };
   }
 
+  /**
+   * Issues the two-minute receipt of a claimed re-authentication flow whatever the callback learned
+   * (`completeSamlSignInInternal`, "Re-authentication through the company SSO"). It records
+   * `verified` only for a proof of the flow's connection whose issuer and subject resolve to the
+   * very SAML link bound at the start, still active, of the account bound at the start; anything
+   * else, including a response that did not verify or a stale authentication, is recorded as
+   * `failed`, without a reason. The receipt opens no window by itself.
+   */
+  public completeReauthentication(
+    response: FederatedReauthenticationResponse,
+    receiptHash: string,
+    now: Date,
+  ): FederatedSignInFlow {
+    const { connection, phase, expiresAtMs, reauthentication } = this.state;
+    const issuedAtMs = now.getTime();
+    if (
+      reauthentication === undefined ||
+      phase.kind !== 'claimed' ||
+      !timeWithin(
+        issuedAtMs,
+        phase.claimedAtMs,
+        completionDeadline(true, expiresAtMs, phase.claimedAtMs),
+      )
+    ) {
+      throw new FederatedSignInRefusedError();
+    }
+    const verified =
+      response.kind === 'verified' &&
+      isSameConnection(connection, response.proof.connection) &&
+      isExistingLink(response.link, identityOf(connection, response.proof.subject)) &&
+      response.link.id === reauthentication.linkId &&
+      response.link.userId === reauthentication.userId;
+    return FederatedSignInFlow.restore({
+      ...this.state,
+      phase: {
+        kind: 'complete',
+        claimedAtMs: phase.claimedAtMs,
+        continuation: {
+          reauthentication: verified ? 'verified' : 'failed',
+          receiptHash,
+          issuedAtMs,
+          expiresAtMs: issuedAtMs + receiptLifetimeMs,
+          redeemedAtMs: null,
+        },
+      },
+    });
+  }
+
+  /**
+   * Consumes an unexpired re-authentication receipt once for the account and session that started
+   * the flow and returns its recorded outcome and bound link
+   * (`finishSsoReauthenticationInternal`). A sign-in or link receipt, another account or session, or
+   * a used, unknown or expired receipt is refused without consuming it.
+   */
+  public redeemReauthentication(
+    receiptHash: string,
+    binding: FederatedLinkBinding,
+    now: Date,
+  ): FederatedReauthenticationRedemption {
+    const { phase, reauthentication } = this.state;
+    const redeemedAtMs = now.getTime();
+    if (
+      reauthentication?.userId !== binding.userId ||
+      reauthentication.sessionId !== binding.sessionId ||
+      phase.kind !== 'complete' ||
+      !isReauthenticationContinuation(phase.continuation) ||
+      phase.continuation.receiptHash !== receiptHash ||
+      phase.continuation.redeemedAtMs !== null ||
+      !timeWithin(redeemedAtMs, phase.continuation.issuedAtMs, phase.continuation.expiresAtMs)
+    ) {
+      throw new FederatedSignInRefusedError();
+    }
+    const receipt = phase.continuation;
+    const flow = FederatedSignInFlow.restore({
+      ...this.state,
+      phase: { ...phase, continuation: { ...receipt, redeemedAtMs } },
+    });
+    return { flow, outcome: receipt.reauthentication, linkId: reauthentication.linkId };
+  }
+
   /** Consumes a matching receipt once, including when current account policy returns a refusal. */
   public redeem(
     receiptHash: string,
@@ -535,6 +711,7 @@ export class FederatedSignInFlow {
     if (
       phase.kind !== 'complete' ||
       isLinkContinuation(phase.continuation) ||
+      isReauthenticationContinuation(phase.continuation) ||
       phase.continuation.receiptHash !== receiptHash ||
       phase.continuation.redeemedAtMs !== null ||
       !timeWithin(redeemedAtMs, phase.continuation.issuedAtMs, phase.continuation.expiresAtMs)

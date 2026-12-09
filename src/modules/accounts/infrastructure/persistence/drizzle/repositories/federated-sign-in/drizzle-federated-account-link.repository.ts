@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import type { TransactionScope } from '@cadenway/nest-common/database';
-import { and, asc, eq, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, ne, sql } from 'drizzle-orm';
 
 import type { SamlLinkRecord } from '../../../../../application/models/federated-sign-in/saml-link-record.model.js';
 import type { SocialLinkRecord } from '../../../../../application/models/federated-sign-in/social-link-record.model.js';
@@ -240,6 +240,39 @@ export class DrizzleFederatedAccountLinkRepository {
         connectionId: row.connectionId,
       },
     }));
+  }
+
+  /**
+   * Lists the active SAML links of an account through `saml_account_links_user_id_index`, the one
+   * whose SAML sign-in was recorded last first, then the most recently made.
+   */
+  public async listActiveSamlRecentFirst(userId: string): Promise<readonly SamlLinkRecord[]> {
+    const rows = await this.scope.db
+      .select()
+      .from(samlAccountLinks)
+      .where(and(eq(samlAccountLinks.userId, userId), eq(samlAccountLinks.status, 'active')))
+      .orderBy(
+        sql`${samlAccountLinks.lastUsedAt} desc nulls last`,
+        desc(samlAccountLinks.createdAt),
+        desc(samlAccountLinks.id),
+      );
+    return rows.map((row) => ({
+      id: row.id,
+      connection: {
+        provider: 'saml',
+        issuer: row.issuer,
+        organizationId: row.organizationId,
+        connectionId: row.connectionId,
+      },
+    }));
+  }
+
+  /** Records a SAML sign-in through an active link that opened a session or a challenge. */
+  public async recordSamlUse(id: string, now: Date): Promise<void> {
+    await this.scope.db
+      .update(samlAccountLinks)
+      .set({ lastUsedAt: now, updatedAt: sql`now()` })
+      .where(and(eq(samlAccountLinks.id, id), eq(samlAccountLinks.status, 'active')));
   }
 
   /** Locks the active link of this exact social identity and returns its account, if any. */

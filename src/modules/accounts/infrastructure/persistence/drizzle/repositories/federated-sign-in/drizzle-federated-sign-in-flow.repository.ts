@@ -98,6 +98,41 @@ export class DrizzleFederatedSignInFlowRepository {
   }
 
   /**
+   * Locks a re-authentication flow selected by its receipt digest. A sign-in or link flow is never
+   * selected, so this finish takes no lock another finish could wait on.
+   */
+  public async findReauthenticationByReceiptHash(receiptHash: string): Promise<StoredFlow | null> {
+    const rows = await this.scope.db
+      .select()
+      .from(federatedSignInFlows)
+      .where(
+        and(
+          eq(federatedSignInFlows.receiptHash, receiptHash),
+          sql`jsonb_exists(${federatedSignInFlows.state}, 'reauthentication')`,
+        ),
+      )
+      .limit(1)
+      .for('update');
+    return this.restore(rows[0]);
+  }
+
+  /**
+   * Deletes the re-authentication flows of a session, through
+   * `federated_sign_in_flows_reauthentication_session_index`, waiting for a callback or finish that
+   * holds one of them.
+   */
+  public async deleteReauthenticationFlows(sessionId: string): Promise<void> {
+    await this.scope.db
+      .delete(federatedSignInFlows)
+      .where(
+        and(
+          sql`jsonb_exists(${federatedSignInFlows.state}, 'reauthentication')`,
+          sql`(${federatedSignInFlows.state} -> 'reauthentication' ->> 'sessionId') = ${sessionId}`,
+        ),
+      );
+  }
+
+  /**
    * Advances one phase with compare-and-swap, leaving competing attempts unable to overwrite it.
    * A given `accountLabel` or `clientId` is written beside the state, never in it: the previous
    * release restores and compares the state whole.

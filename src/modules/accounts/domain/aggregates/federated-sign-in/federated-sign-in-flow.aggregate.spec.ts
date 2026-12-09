@@ -160,7 +160,7 @@ describe('FederatedSignInFlow', () => {
 
   it('refuses to restore a legacy SAML receipt whose link identity has no authority scope', () => {
     const state = complete(saml).snapshot;
-    if (state.phase.kind !== 'complete' || 'outcome' in state.phase.continuation) {
+    if (state.phase.kind !== 'complete' || !('identity' in state.phase.continuation)) {
       throw new Error('Expected a SAML continuation.');
     }
     Reflect.deleteProperty(state.phase.continuation.identity, 'organizationId');
@@ -495,7 +495,7 @@ function previousReleaseCopy(state: FederatedSignInFlowState): unknown {
       ? { kind: 'open' }
       : phase.kind === 'claimed'
         ? { kind: 'claimed', claimedAtMs: phase.claimedAtMs }
-        : 'outcome' in phase.continuation
+        : !('identity' in phase.continuation)
           ? null
           : {
               kind: 'complete',
@@ -549,3 +549,120 @@ function previousReleaseCopy(state: FederatedSignInFlowState): unknown {
 function restore(flow: FederatedSignInFlow): FederatedSignInFlow {
   return FederatedSignInFlow.restore(flow.snapshot);
 }
+
+describe('FederatedSignInFlow of a re-authentication', () => {
+  const binding = { userId: camilleId, sessionId: '019a6a2e-4b1c-7d3e-8f5a-2c9b7e1d4a60' };
+  const reauthentication = { ...binding, linkId: 'link' };
+  const claimInput = { provider: 'saml', stateHash, browserBindingHash } as const;
+
+  function startReauthentication(): FederatedSignInFlow {
+    return FederatedSignInFlow.issue(
+      {
+        id: flowId,
+        connection: saml,
+        stateHash,
+        browserBindingHash,
+        persistent: false,
+        reauthentication,
+      },
+      startedAt,
+    );
+  }
+
+  function answered(
+    link: LinkedFederatedAccount = linkedAccount(saml),
+    proofSubject: string = subject,
+  ): FederatedSignInFlow {
+    return startReauthentication()
+      .claim(claimInput, checkedAt)
+      .completeReauthentication(
+        {
+          kind: 'verified',
+          proof: { connection: saml, subject: proofSubject, accountLabel: null },
+          link,
+        },
+        receiptHash,
+        checkedAt,
+      );
+  }
+
+  it('records verified only for the bound link of the bound account', () => {
+    expect(answered().redeemReauthentication(receiptHash, binding, checkedAt)).toMatchObject({
+      outcome: 'verified',
+      linkId: 'link',
+    });
+    for (const flow of [
+      answered({ ...linkedAccount(saml), id: 'another-link' }),
+      answered({ ...linkedAccount(saml), userId: 'another-account' }),
+      answered(linkedAccount(saml), 'another-subject'),
+      answered({ ...linkedAccount(saml), status: 'revoked' }),
+      startReauthentication()
+        .claim(claimInput, checkedAt)
+        .completeReauthentication({ kind: 'failed' }, receiptHash, checkedAt),
+    ]) {
+      expect(flow.redeemReauthentication(receiptHash, binding, checkedAt).outcome).toBe('failed');
+    }
+  });
+
+  it('redeems once, only for the account and session that started it and before its deadline', () => {
+    const flow = restore(answered());
+    for (const other of [
+      { ...binding, userId: 'another-account' },
+      { ...binding, sessionId: 'another-session' },
+    ]) {
+      expect(() => flow.redeemReauthentication(receiptHash, other, checkedAt)).toThrow(
+        FederatedSignInRefusedError,
+      );
+    }
+    expect(() => flow.redeemReauthentication('e'.repeat(64), binding, checkedAt)).toThrow(
+      FederatedSignInRefusedError,
+    );
+    expect(() =>
+      flow.redeemReauthentication(receiptHash, binding, new Date('2026-11-21T12:03:00Z')),
+    ).toThrow(FederatedSignInRefusedError);
+    const { flow: consumed } = flow.redeemReauthentication(receiptHash, binding, checkedAt);
+    expect(() => restore(consumed).redeemReauthentication(receiptHash, binding, checkedAt)).toThrow(
+      FederatedSignInRefusedError,
+    );
+  });
+
+  it('never serves a re-authentication receipt at the sign-in or link finish, nor theirs here', () => {
+    const flow = answered();
+    expect(flow.reauthentication).toEqual(reauthentication);
+    expect(() => flow.redeem(receiptHash, authority(saml), checkedAt)).toThrow(
+      FederatedSignInRefusedError,
+    );
+    expect(() => flow.redeemLink(receiptHash, binding, checkedAt)).toThrow(
+      FederatedSignInRefusedError,
+    );
+    expect(() => complete(saml).redeemReauthentication(receiptHash, binding, checkedAt)).toThrow(
+      FederatedSignInRefusedError,
+    );
+    expect(() =>
+      startReauthentication()
+        .claim(claimInput, checkedAt)
+        .complete(
+          { connection: saml, subject },
+          linkedAccount(saml),
+          receiptHash,
+          checkedAt,
+          memberId,
+        ),
+    ).toThrow(FederatedSignInRefusedError);
+  });
+
+  it('refuses to restore a re-authentication of a social provider, persistent or bound to a link flow', () => {
+    const state = startReauthentication().snapshot;
+    for (const invalid of [
+      { ...state, connection: google },
+      { ...state, persistent: true },
+      { ...state, link: binding },
+      { ...state, reauthentication: { ...reauthentication, linkId: ' ' } },
+    ]) {
+      expect(() => FederatedSignInFlow.restore(invalid)).toThrow(FederatedSignInRefusedError);
+    }
+    const receipt = answered().snapshot;
+    Reflect.deleteProperty(receipt, 'reauthentication');
+    expect(() => FederatedSignInFlow.restore(receipt)).toThrow(FederatedSignInRefusedError);
+  });
+});

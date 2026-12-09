@@ -2,6 +2,7 @@ import type { SystemTransactionRunner, TransactionScope } from '@cadenway/nest-c
 import type { OutboxRelay, OutboxWriter } from '@cadenway/nest-messaging/outbox';
 import type { JobProducer } from '@cadenway/nest-jobs/runtime';
 
+import type { CompanySso } from '../../../../../application/models/federated-sign-in/company-sso.model.js';
 import type { AccountsStore } from '../../../../../application/models/transactions/accounts-store.model.js';
 import type { UnitOfWorkOptions } from '../../../../../application/models/transactions/unit-of-work-options.model.js';
 import type { AccountsUnitOfWork } from '../../../../../application/ports/outbound/transactions/accounts/accounts-unit-of-work.port.js';
@@ -23,6 +24,19 @@ import { DrizzlePendingTwoStepRepository } from '../../repositories/two-step/dri
 import { DrizzleSecurityKeyRepository } from '../../repositories/two-step/drizzle-security-key.repository.js';
 import { DrizzleSignInChallengeRepository } from '../../repositories/two-step/drizzle-sign-in-challenge.repository.js';
 import { DrizzleTwoStepVerificationRepository } from '../../repositories/two-step/drizzle-two-step-verification.repository.js';
+
+/** The deployment setting of the `sso` methods and the unlocked read of the memberships copy. */
+interface CompanySsoAuthority {
+  // #region Properties
+  /** `IDENTITY_SSO_REAUTHENTICATION_ENABLED`. */
+  readonly enabled: boolean;
+  // #endregion
+
+  // #region Methods
+  /** The id of the active membership in the local copy, read without a lock, or `null`. */
+  findActiveMembershipId(userId: string, organizationId: string): Promise<string | null>;
+  // #endregion
+}
 
 /**
  * Class SystemAccountsUnitOfWork
@@ -102,6 +116,7 @@ export class SystemAccountsUnitOfWork implements AccountsUnitOfWork {
    * @param {OutboxRelay} relay - The outbox relay.
    * @param {JobProducer} jobs - The job producer.
    * @param {Pick<FederatedFinishStore, 'isAllowed' | 'isLinkConfigured' | 'activeMembershipId'>} federation - The current federated sign-in authority, if available.
+   * @param {CompanySsoAuthority} companySso - The deployment setting of the `sso` methods and the unlocked read of the local copy of the memberships, if available.
    * @constructor
    */
   public constructor(
@@ -113,6 +128,7 @@ export class SystemAccountsUnitOfWork implements AccountsUnitOfWork {
       FederatedFinishStore,
       'isAllowed' | 'isLinkConfigured' | 'activeMembershipId'
     >,
+    private readonly companySsoAuthority?: CompanySsoAuthority,
   ) {
     this.runner = runner;
     this.outbox = outbox;
@@ -161,6 +177,7 @@ export class SystemAccountsUnitOfWork implements AccountsUnitOfWork {
             ).listActiveSocial(userId);
             return links.length > 0;
           },
+          companySso: (userId) => this.companySso(transaction, userId),
           deletionQueue: new JobsAccountDeletionQueue(transaction, this.jobs),
           events: new OutboxAccountEvents(transaction, this.outbox, (): void => {
             appends.count += 1;
@@ -172,6 +189,40 @@ export class SystemAccountsUnitOfWork implements AccountsUnitOfWork {
       this.relay.wake();
     }
     return result;
+  }
+
+  /**
+   * The standing of an account of the company SSO only: `null` with an active link whose OAuth
+   * provider is configured, otherwise its active SAML links whose connection is configured and
+   * whose membership is active in the local copy, read without a lock, the most recently used first
+   * (`null` when there are none).
+   */
+  private async companySso(
+    transaction: TransactionScope,
+    userId: string,
+  ): Promise<CompanySso | null> {
+    const federation = this.federation;
+    const authority = this.companySsoAuthority;
+    if (federation === undefined || authority === undefined) return null;
+    const links = new DrizzleFederatedAccountLinkRepository(transaction);
+    const social = await links.listActiveSocial(userId);
+    if (
+      social.some(({ id, identity, clientId }) =>
+        federation.isLinkConfigured({ id, userId, identity, clientId, status: 'active' }),
+      )
+    ) {
+      return null;
+    }
+    const qualifying: CompanySso['links'][number][] = [];
+    for (const link of await links.listActiveSamlRecentFirst(userId)) {
+      if (
+        (await federation.isAllowed(userId, link.connection)) &&
+        (await authority.findActiveMembershipId(userId, link.connection.organizationId)) !== null
+      ) {
+        qualifying.push(link);
+      }
+    }
+    return qualifying.length === 0 ? null : { enabled: authority.enabled, links: qualifying };
   }
 
   /**

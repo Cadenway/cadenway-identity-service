@@ -108,7 +108,7 @@ function bindAuthority(
 
   return {
     connection,
-    authorizationUrl: async (requestId, relayState) => {
+    authorizationUrl: async (requestId, relayState, options) => {
       const sender = new SAML({
         entryPoint,
         issuer: serviceProviderEntityId,
@@ -119,16 +119,19 @@ function bindAuthority(
         identifierFormat: 'urn:oasis:names:tc:SAML:2.0:nameid-format:persistent',
         allowCreate: false,
         disableRequestedAuthnContext: true,
+        // A re-authentication must not be satisfied by the identity provider's existing session.
+        forceAuthn: options?.forceAuthn === true,
       });
       const authorizationUrl = new URL(await sender.getAuthorizeUrlAsync(relayState, {}));
       if (authorizationUrl.href.length > 8192) throw new TypeError('SAML redirect is too long.');
       return authorizationUrl;
     },
-    verify: ({ requestId, requestIssuedAt, samlResponse }) =>
+    verify: ({ requestId, requestIssuedAt, samlResponse, notAuthenticatedBefore }) =>
       verifier.verify({
         connection,
         requestId,
         samlResponse,
+        ...(notAuthenticatedBefore === undefined ? {} : { notAuthenticatedBefore }),
         binding,
         cache: claimedRequestCache(requestId, requestIssuedAt, (key, expiresAt) =>
           replay.claim(connection, key, expiresAt),

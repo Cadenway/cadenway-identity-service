@@ -35,14 +35,14 @@ export interface AccountSessions {
    *
    * @param {string} userId - The person, the actor.
    * @param {string} sessionId - The session of the request.
-   * @param {'password' | 'email-code' | 'two-step'} method - How the person proved it.
+   * @param {'password' | 'email-code' | 'sso' | 'two-step'} method - How the person proved it.
    * @returns {Promise<RecentAuthentication | null>} The window, or `null` when the session is not
    * an open session of the person.
    */
   authenticate(
     userId: string,
     sessionId: string,
-    method: 'password' | 'email-code' | 'two-step',
+    method: 'password' | 'email-code' | 'sso' | 'two-step',
   ): Promise<RecentAuthentication | null>;
 
   /**

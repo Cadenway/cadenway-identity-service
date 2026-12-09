@@ -11,7 +11,10 @@ import type { OneTimeCodeSecrets } from '../../../../ports/outbound/security/aut
 import type { AccountsUnitOfWork } from '../../../../ports/outbound/transactions/accounts/accounts-unit-of-work.port.js';
 import type { CodeSentView } from '../../../../projections/authentication/code-sent-view.projection.js';
 import { acceptCodeRequest } from '../../../../services/authentication/one-time-codes.service.js';
-import { reauthenticationRequired } from '../../../../services/two-step/recent-authentication.service.js';
+import {
+  confirmsWith,
+  reauthenticationRequired,
+} from '../../../../services/two-step/recent-authentication.service.js';
 import type { RequestReauthenticationEmailCodeInput } from './request-reauthentication-email-code.input.js';
 
 /** Issues a session-bound confirmation code to a verified passwordless account. */
@@ -48,8 +51,7 @@ export class RequestReauthenticationEmailCode {
         !user.email.equals(observed.email) ||
         user.deleteAt !== null ||
         !user.isVerified ||
-        (await store.credentials.findHash(user.id)) !== null ||
-        !(await store.hasLinkedSocialProvider(user.id))
+        !(await confirmsWith(store, user.id, ['email-code', 'email-code-and-authenticator-app']))
       ) {
         throw new AccountRefusal(await reauthenticationRequired(store, user.id));
       }

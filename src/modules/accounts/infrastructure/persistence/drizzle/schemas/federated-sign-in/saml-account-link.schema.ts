@@ -20,6 +20,12 @@ export const samlAccountLinks = pgTable(
     subject: text('subject').notNull(),
     identityHash: text('identity_hash').notNull(),
     status: text('status').$type<'active' | 'revoked'>().notNull(),
+    /**
+     * The last SAML sign-in through the link that opened a session or a challenge, `null` before
+     * the first one this release records. A re-authentication targets the qualifying link used most
+     * recently.
+     */
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },

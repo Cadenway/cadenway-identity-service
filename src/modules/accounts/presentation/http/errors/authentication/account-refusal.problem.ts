@@ -112,6 +112,9 @@ function shapeOf(refusal: Refusal): ProblemShape {
       return { status: 404, code: 'sign-in-provider.not-found' };
     case 'provider-link-expired':
       return { status: 422, code: 'auth.provider-link-expired' };
+    case 'sso-reauthentication-expired':
+    case 'sso-reauthentication-failed':
+      return { status: 422, code: `auth.${refusal.reason}` };
     case 'provider-link-cancelled':
     case 'provider-link-failed':
       return {

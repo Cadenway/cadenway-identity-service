@@ -16,7 +16,10 @@ import {
   lockoutRefusal,
   refuseWrongAnswer,
 } from '../../../../services/two-step/challenge-answers.service.js';
-import { reauthenticationRequired } from '../../../../services/two-step/recent-authentication.service.js';
+import {
+  confirmsWith,
+  reauthenticationRequired,
+} from '../../../../services/two-step/recent-authentication.service.js';
 import type { ReauthenticateWithEmailCodeInput } from './reauthenticate-with-email-code.input.js';
 
 /** Confirms a passwordless account in the session that requested its email code. */
@@ -50,8 +53,10 @@ export class ReauthenticateWithEmailCode {
         if (
           user.deleteAt !== null ||
           !user.isVerified ||
-          (await store.credentials.findHash(user.id)) !== null ||
-          !(await store.hasLinkedSocialProvider(user.id)) ||
+          !(await confirmsWith(store, user.id, [
+            'email-code',
+            'email-code-and-authenticator-app',
+          ])) ||
           (verification !== null && input.code === null) ||
           (verification === null && input.code !== null)
         ) {

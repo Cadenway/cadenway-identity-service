@@ -36,8 +36,13 @@ export class FinishFederatedSignIn {
     const selected = await this.work.run((store) => store.findByReceiptHash(receiptHash));
     if (selected === null) throw new FederatedFinishRefusal();
     const selectedState = selected.flow.snapshot;
-    // A receipt of intent `link` belongs to the link finish: it opens no session here.
-    if (selectedState.phase.kind !== 'complete' || 'outcome' in selectedState.phase.continuation) {
+    // A receipt of intent `link` belongs to the link finish, a receipt of `purpose:
+    // reauthentication` to its own finish: neither opens a session here.
+    if (
+      selected.flow.reauthentication !== null ||
+      selectedState.phase.kind !== 'complete' ||
+      !('userId' in selectedState.phase.continuation)
+    ) {
       throw new FederatedFinishRefusal();
     }
     const selectedContinuation = selectedState.phase.continuation;
@@ -60,8 +65,9 @@ export class FinishFederatedSignIn {
       if (record === null) return null;
       const { phase, connection } = record.flow.snapshot;
       if (
+        record.flow.reauthentication !== null ||
         phase.kind !== 'complete' ||
-        'outcome' in phase.continuation ||
+        !('userId' in phase.continuation) ||
         phase.continuation.redeemedAtMs !== null
       ) {
         return null;
@@ -117,7 +123,10 @@ export class FinishFederatedSignIn {
         throw new Error('The locked federated flow changed during receipt redemption.');
       }
       if (redemption.decision.kind === 'refused' || user === null) return null;
-      if (connection.provider !== 'saml') {
+      if (connection.provider === 'saml') {
+        // The SAML link used most recently is the one a re-authentication of the session targets.
+        await store.recordSamlLinkUse(redemption.decision.audit.linkId, this.clock.now());
+      } else {
         await store.recordLinkUse(
           redemption.decision.audit.linkId,
           record.accountLabel,

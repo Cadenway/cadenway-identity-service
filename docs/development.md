@@ -112,12 +112,24 @@ operation. Ops supplies the Billing keys to Identity before Billing enables its 
 gateway record member activity (`member_activity_windows` and `user.activity-recorded.v1`).
 It requires `IDENTITY_ORGANIZATION_DELETION_ENABLED=true`: the start-up refuses it otherwise, since
 the tombstone and the erasure of a deleted organization are what stop and delete its windows.
-Deploy the release that brings it to every replica of the environment first, then turn it on,
-and only then let the gateway send the marker. From the first recorded window, that release is
-the rollback floor: an older release would leave the windows of a deleted account or organization
-behind, since its erasures do not know the table. To roll back below it, turn the variable off,
-roll back, and delete the rows of `member_activity_windows` of the accounts and organizations
-erased since.
+
+`IDENTITY_SSO_REAUTHENTICATION_ENABLED` (default `false`) gives an account of the company SSO only
+the re-authentication methods `sso` and `sso-and-authenticator-app` and serves their start; while
+it is off, such an account keeps `email-code`. A re-authentication receipt comes back through the
+SAML callback shared with sign-in, with `purpose: reauthentication`:
+
+1. Roll out: deploy this release, then every API gateway instance that serves the SAML callback
+   with a release that reads `purpose`, then the web application; only then set the setting to
+   `true`.
+2. Roll back a gateway: set the setting to `false` first, wait 10 minutes for the outstanding
+   flows to expire, then deploy the earlier gateway release. Rolling back identity-service alone
+   needs no wait: an earlier release refuses a re-authentication flow at its callback.
+   Deploy the release that brings it to every replica of the environment first, then turn it on,
+   and only then let the gateway send the marker. From the first recorded window, that release is
+   the rollback floor: an older release would leave the windows of a deleted account or organization
+   behind, since its erasures do not know the table. To roll back below it, turn the variable off,
+   roll back, and delete the rows of `member_activity_windows` of the accounts and organizations
+   erased since.
 
 ### Calling the service locally
 
