@@ -604,15 +604,17 @@ describe('FederatedSignInFlow of a re-authentication', () => {
     }
   });
 
-  it('redeems once, only for the account and session that started it and before its deadline', () => {
+  it('consumes the receipt once on every outcome, answering foreign to another account or session', () => {
     const flow = restore(answered());
     for (const other of [
       { ...binding, userId: 'another-account' },
       { ...binding, sessionId: 'another-session' },
     ]) {
-      expect(() => flow.redeemReauthentication(receiptHash, other, checkedAt)).toThrow(
-        FederatedSignInRefusedError,
-      );
+      const redemption = flow.redeemReauthentication(receiptHash, other, checkedAt);
+      expect(redemption.outcome).toBe('foreign');
+      expect(() =>
+        restore(redemption.flow).redeemReauthentication(receiptHash, binding, checkedAt),
+      ).toThrow(FederatedSignInRefusedError);
     }
     expect(() => flow.redeemReauthentication('e'.repeat(64), binding, checkedAt)).toThrow(
       FederatedSignInRefusedError,
@@ -620,12 +622,16 @@ describe('FederatedSignInFlow of a re-authentication', () => {
     expect(() =>
       flow.redeemReauthentication(receiptHash, binding, new Date('2026-11-21T12:03:00Z')),
     ).toThrow(FederatedSignInRefusedError);
-    const { flow: consumed } = flow.redeemReauthentication(receiptHash, binding, checkedAt);
+    const { flow: consumed, outcome } = flow.redeemReauthentication(
+      receiptHash,
+      binding,
+      checkedAt,
+    );
+    expect(outcome).toBe('verified');
     expect(() => restore(consumed).redeemReauthentication(receiptHash, binding, checkedAt)).toThrow(
       FederatedSignInRefusedError,
     );
   });
-
   it('never serves a re-authentication receipt at the sign-in or link finish, nor theirs here', () => {
     const flow = answered();
     expect(flow.reauthentication).toEqual(reauthentication);

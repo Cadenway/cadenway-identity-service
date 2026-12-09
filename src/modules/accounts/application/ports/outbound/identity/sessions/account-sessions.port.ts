@@ -27,6 +27,13 @@ export interface AccountSessions {
   check(userId: string, sessionId: string, lock?: boolean): Promise<SessionAuthentication>;
 
   /**
+   * The SAML link a SAML sign-in opened the open session of the person through, read in the
+   * transaction of the caller; `null` for another sign-in, a session opened before it was
+   * recorded, or a session that is not an open session of the person.
+   */
+  originatingSamlLink(userId: string, sessionId: string): Promise<string | null>;
+
+  /**
    * Method authenticate
    *
    * @description

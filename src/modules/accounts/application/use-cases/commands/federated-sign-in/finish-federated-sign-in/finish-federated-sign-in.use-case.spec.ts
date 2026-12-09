@@ -234,6 +234,7 @@ describe('FinishFederatedSignIn', () => {
       organizationId: '01938f6e-0000-7000-8000-000000000071',
       memberId: 'member',
     });
+    expect(f.sessions.opened[0]?.request.samlLinkId).toBe('link');
     expect(f.recordLinkUse).not.toHaveBeenCalled();
     expect(f.recordSamlLinkUse).toHaveBeenCalledExactlyOnceWith('link', f.clock.now());
   });

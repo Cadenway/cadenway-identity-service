@@ -73,5 +73,8 @@ export interface OpenSessionInput {
 
   /** The originating SAML membership when the session depends on a SAML sign-in. */
   readonly samlMembership?: { readonly organizationId: string; readonly memberId: string } | null;
+
+  /** The SAML link of that sign-in, kept only with `samlMembership`. */
+  readonly samlLinkId?: string | null;
   // #endregion
 }

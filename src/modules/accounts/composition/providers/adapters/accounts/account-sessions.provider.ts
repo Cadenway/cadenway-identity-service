@@ -55,6 +55,13 @@ export const accountSessionsProvider: FactoryProvider<AccountSessions> = {
       });
       return checked.status;
     },
+    originatingSamlLink: async (userId: string, sessionId: string): Promise<string | null> => {
+      const checked: CheckSessionAuthenticationOutput = await checkSessionAuthentication.execute({
+        userId,
+        sessionId,
+      });
+      return checked.samlLinkId;
+    },
     authenticate: async (
       userId: string,
       sessionId: string,

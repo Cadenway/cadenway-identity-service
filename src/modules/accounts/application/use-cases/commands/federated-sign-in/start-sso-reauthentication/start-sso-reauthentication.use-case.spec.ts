@@ -194,6 +194,48 @@ describe('StartSsoReauthentication', () => {
     ]);
   });
 
+  it('targets the SAML link each session was opened through, before the most recent one', async () => {
+    flows.seedLink({ id: 'link-sud', userId: user.id, connection: SUD }, 'member-sud');
+    sessions.samlLinks.set(SESSION, 'link-sud');
+    sessions.samlLinks.set(OTHER_SESSION, 'link-nord');
+
+    await start.execute({ actorUserId: user.id, sessionId: SESSION });
+    await start.execute({ actorUserId: user.id, sessionId: OTHER_SESSION });
+
+    expect(flows.flowsOf(SESSION)[0]?.snapshot.connection).toEqual(SUD);
+    expect(flows.flowsOf(SESSION)[0]?.reauthentication?.linkId).toBe('link-sud');
+    expect(flows.flowsOf(OTHER_SESSION)[0]?.reauthentication?.linkId).toBe('link-nord');
+    expect(find.mock.calls.map(([organizationId]) => organizationId)).toEqual([
+      SUD.organizationId,
+      NORD.organizationId,
+    ]);
+  });
+
+  it('fails closed when the membership of the session link cannot be read, without falling back', async () => {
+    flows.seedLink({ id: 'link-sud', userId: user.id, connection: SUD }, 'member-sud');
+    sessions.samlLinks.set(SESSION, 'link-sud');
+    find.mockRejectedValueOnce(new Error('organization-service is down'));
+
+    await expect(
+      start.execute({ actorUserId: user.id, sessionId: SESSION }),
+    ).rejects.toBeInstanceOf(MembershipUnverifiable);
+    expect(find).toHaveBeenCalledOnce();
+    expect(flows.state.flows).toHaveLength(0);
+  });
+
+  it('falls back to the most recent link once the session link is confirmed ineligible', async () => {
+    flows.seedLink({ id: 'link-sud', userId: user.id, connection: SUD }, 'member-sud');
+    sessions.samlLinks.set(SESSION, 'link-sud');
+    find.mockResolvedValueOnce(null);
+    await start.execute({ actorUserId: user.id, sessionId: SESSION });
+    expect(flows.flowsOf(SESSION)[0]?.reauthentication?.linkId).toBe('link-nord');
+
+    flows.revoke('link-nord');
+    sessions.samlLinks.set(OTHER_SESSION, 'link-nord');
+    await start.execute({ actorUserId: user.id, sessionId: OTHER_SESSION });
+    expect(flows.flowsOf(OTHER_SESSION)[0]?.reauthentication?.linkId).toBe('link-sud');
+  });
+
   it('refuses without a flow when no link holds under the locks', async () => {
     find.mockResolvedValueOnce({ organizationId: NORD.organizationId, memberId: 'new-member' });
 

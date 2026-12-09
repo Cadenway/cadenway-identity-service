@@ -30,13 +30,16 @@ class LinkNoLongerQualifies extends Error {}
  * (`startSsoReauthenticationInternal`, "Re-authentication through the company SSO"). After the
  * account and the session of the request (`session.not-found`), the account must confirm with `sso`
  * or `sso-and-authenticator-app` (`auth.reauthentication-required` with its methods otherwise,
- * including while the deployment setting keeps them off). Its qualifying SAML links are tried, the
- * most recently used first: the membership of each is read from organization-service outside any
- * transaction, then every check runs again under the locks, the link counting only when the locked
- * local active membership is the confirmed one. The first that holds deletes the previous
- * re-authentication flows of the session and commits a flow bound to the account, the session and
- * that link, with only digests of its RelayState and browser binding. When no link holds and a
- * membership could not be read, the start fails closed (`MembershipUnverifiable`). The
+ * including while the deployment setting keeps them off). The SAML link that opened the session is
+ * selected while it still qualifies; the other qualifying links, the most recently used first, are
+ * tried only for a session that does not name its link (opened before it was recorded, or by
+ * another sign-in) or once that link is confirmed ineligible. The membership of the selected link
+ * is read from organization-service outside any transaction: when it cannot be read, the start
+ * fails closed (`MembershipUnverifiable`) and never falls back; a confirmed absence or another
+ * member moves on to the next link. Every check then runs again under the locks, the link counting
+ * only when the locked local active membership is the confirmed one. The first that holds deletes
+ * the previous re-authentication flows of the session and commits a flow bound to the account, the
+ * session and that link, with only digests of its RelayState and browser binding. The
  * `AuthnRequest` carries `ForceAuthn="true"` and is named by the flow. Starting neither opens nor
  * extends the window.
  */
@@ -59,22 +62,20 @@ export class StartSsoReauthentication {
    * committed flow cannot build it.
    *
    * @throws {AccountRefusal} `session.not-found` or `auth.reauthentication-required`.
-   * @throws {MembershipUnverifiable} When no link held and a membership could not be read.
+   * @throws {MembershipUnverifiable} When the membership of the selected link cannot be read.
    */
   public async execute(input: StartSsoReauthenticationInput): Promise<StartSocialSignInOutput> {
     const sessionId = input.sessionId.toLowerCase();
     const candidates = await this.unitOfWork.run(async (store) => {
       const refusal = await this.refusal(store, input.actorUserId, sessionId, false);
       if (refusal !== null) throw new AccountRefusal(refusal);
-      return (await store.companySso(input.actorUserId))?.links ?? [];
+      const qualifying = (await store.companySso(input.actorUserId))?.links ?? [];
+      const origin = await this.sessions.originatingSamlLink(input.actorUserId, sessionId);
+      return originFirst(qualifying, origin);
     });
-    let unresolved = false;
     for (const link of candidates) {
       const memberId = await this.liveMemberId(link.connection.organizationId, input.actorUserId);
-      if (memberId === undefined) {
-        unresolved = true;
-        continue;
-      }
+      // Confirmed ineligible: the next link may stand in, the session's own link first.
       if (memberId === null) continue;
       const issued = this.credentials.issue();
       let flow: FederatedSignInFlow;
@@ -88,7 +89,6 @@ export class StartSsoReauthentication {
       }
       return this.redirect(flow, link, issued);
     }
-    if (unresolved) throw new MembershipUnverifiable();
     throw new AccountRefusal(
       await this.unitOfWork.run(async (store) => {
         const refusal = await this.refusal(store, input.actorUserId, sessionId, false);
@@ -193,19 +193,31 @@ export class StartSsoReauthentication {
 
   /**
    * Reads, outside any transaction, the member organization-service holds for the account in the
-   * organization: its id, `null` for a confirmed absence, `undefined` when it cannot be read.
+   * organization: its id, or `null` for a confirmed absence.
+   *
+   * @throws {MembershipUnverifiable} When it cannot be read.
    */
-  private async liveMemberId(
-    organizationId: string,
-    userId: string,
-  ): Promise<string | null | undefined> {
-    if (this.memberships === null) return undefined;
+  private async liveMemberId(organizationId: string, userId: string): Promise<string | null> {
+    if (this.memberships === null) throw new MembershipUnverifiable();
+    let membership;
     try {
-      const membership = await this.memberships.find(organizationId, userId);
-      return membership?.organizationId === organizationId ? membership.memberId : null;
+      membership = await this.memberships.find(organizationId, userId);
     } catch {
-      return undefined;
+      throw new MembershipUnverifiable();
     }
+    return membership?.organizationId === organizationId ? membership.memberId : null;
   }
   // #endregion
+}
+
+/**
+ * The qualifying links in the order the start tries them: the link that opened the session first
+ * when it still qualifies, then the others, the most recently used first.
+ */
+function originFirst(
+  qualifying: readonly SamlLinkRecord[],
+  origin: string | null,
+): readonly SamlLinkRecord[] {
+  const own = qualifying.find(({ id }) => id === origin);
+  return own === undefined ? qualifying : [own, ...qualifying.filter((link) => link !== own)];
 }

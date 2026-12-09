@@ -63,7 +63,8 @@ import { socialSignInConfigShape, type SocialSignInConfig } from './social-sign-
  *   `sso` and `sso-and-authenticator-app` and serves their start. Defaults to false, which keeps
  *   `email-code` for such an account. It stays off until every API gateway instance that serves the
  *   SAML callback reads its `purpose` and the web application offers the method; to roll a gateway
- *   back, it is turned off first and the outstanding flows left to expire (10 minutes).
+ *   back, it is turned off on every replica first and the outstanding flows and receipts left to
+ *   expire: at least 15 minutes after the last replica has it off (`docs/development.md`).
  * - `WEBAUTHN_RP_ID` and `WEBAUTHN_ORIGINS`: `webAuthnConfigShape`, the relying party of the
  *   security keys and the exact origins a key may answer from.
  *

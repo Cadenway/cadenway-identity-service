@@ -169,6 +169,12 @@ pre-migration records cannot be classified reliably. Disable SAML before rolling
 that ignores the source membership. A fresh sign-in also replaces any SAML MFA challenge the old
 binary cannot read.
 
+Migration 0021 adds nullable `saml_link_id`, the SAML link a SAML sign-in opened the session
+through, written with the source membership when the session opens and fixed afterwards; sessions
+opened before it keep `null`. `CheckSessionAuthentication` returns it (`samlLinkId`) so that the
+accounts module targets that link first when the session re-authenticates at the company SSO. An
+older binary neither reads nor writes it.
+
 Release 0014 adds the partial index on `sessions.organization_id` (rows with one), which finds the
 sessions acting on an organization whose deletion was scheduled, and the index on
 `organization_choices.organization_id`, which the erasure of an organization reads. Both are

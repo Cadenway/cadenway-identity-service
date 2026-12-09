@@ -255,16 +255,23 @@ after the published HTTP contracts are installed and implemented and every Ident
 recognizes the marker. Before rolling Identity back to a version that ignores it, stop creating
 sign-up flows and let the existing flow lifetime elapse.
 
-Migration 0021 adds nullable `last_used_at` to `saml_account_links`, which the SAML sign-in finish
-records, and the partial index `federated_sign_in_flows_reauthentication_session_index` on the
-session of the re-authentication flows. A re-authentication flow stores its binding in
+Migration 0021 adds, under a 5-second lock timeout and without a table scan, nullable
+`last_used_at` to `saml_account_links`, which the SAML sign-in finish records, and nullable
+`saml_link_id` to `sessions` (sessions module), the link a SAML sign-in opened the session through.
+The partial index `federated_sign_in_flows_reauthentication_session_index` on the session of the
+re-authentication flows is declared in the schema and built by `src/migrate.ts` with
+`CREATE INDEX CONCURRENTLY` once the migration committed. A re-authentication flow stores its binding in
 `federated_sign_in_flows.state.reauthentication`; an earlier release refuses such a flow at its
 callback and finish, so rolling identity-service back needs no wait. The SAML callback is shared
 with sign-in and answers a re-authentication receipt with `purpose`, which a gateway that predates
 it would treat as a sign-in receipt (the sign-in finish refuses it). Keep
 `IDENTITY_SSO_REAUTHENTICATION_ENABLED` off until every API gateway instance that serves the
-callback reads `purpose`; to roll a gateway back, turn the setting off first and wait 10 minutes for
-the outstanding flows to expire.
+callback reads `purpose`. To roll a gateway back, turn the setting off on every identity-service
+replica first; the drain starts once the last replica has it off and lasts the flow lifetime (10
+minutes), the callback completion window (2 minutes) and the receipt lifetime (2 minutes): wait at
+least 15 minutes, or until no re-authentication flow remains unexpired
+(`federated_sign_in_flows` rows with a `reauthentication` key and `expires_at > now()`, see
+`docs/development.md`).
 
 The deletion, avatar expiry, federation expiry and authentication counter queues live in the
 `pgboss` schema of `@cadenway/nest-jobs`, provisioned by `src/migrate.ts`. The avatar, federation
@@ -372,17 +379,24 @@ An account of the company SSO only (verified, without a password, without an act
 OAuth provider is configured, with an active SAML link whose connection is configured and whose
 membership is active in the local copy) uses `[sso]`, or `[sso-and-authenticator-app]` when
 enrolled, once `IDENTITY_SSO_REAUTHENTICATION_ENABLED=true`; until then it uses the email methods.
-The start tries its qualifying links, the one whose SAML sign-in was recorded last first
-(`saml_account_links.last_used_at`), confirms the membership of each with organization-service
-outside any transaction, and commits a flow bound to the account, the session and that link, which
-replaces the previous re-authentication flows of the session. Its `AuthnRequest` carries
+The start selects the SAML link that opened the session (`sessions.saml_link_id`) while it still
+qualifies; it falls back to the other qualifying links, the one whose SAML sign-in was recorded last
+first (`saml_account_links.last_used_at`), only for a session that names no link (opened before
+0021, or by another sign-in) or once that link is confirmed ineligible: no longer qualifying in the
+local copy, its member removed or replaced according to organization-service, or failing the checks
+under the locks. Each membership is confirmed with organization-service outside any transaction;
+when it cannot be read the start answers `503 organization.unavailable` and never falls back. It
+commits a flow bound to the account, the session and that link, which replaces the previous
+re-authentication flows of the session. Its `AuthnRequest` carries
 `ForceAuthn="true"`. The SAML callback verifies the response as for a sign-in and additionally
 requires an `AuthnInstant` no earlier than the request, within the clock skew; it issues a
 two-minute receipt with `purpose: reauthentication` whatever the outcome, `verified` only when the
-subject resolves to the bound link of the bound account. The finish refuses, without consuming it, a
-receipt of another account or session, a used, unknown or expired one
-(`auth.sso-reauthentication-expired`); from then on it consumes the receipt whatever follows, and
-answers `auth.sso-reauthentication-failed` unless the assertion verified, the bound link is still
+subject resolves to the bound link of the bound account. The finish consumes an unexpired, unused
+re-authentication receipt once, on every outcome, and commits that before anything else: redeemed in
+another session or by another account it answers `auth.sso-reauthentication-expired`, as an
+unknown, used or expired receipt does; it then reads the membership from organization-service,
+answering `503 organization.unavailable` with the receipt consumed when it cannot, and answers
+`auth.sso-reauthentication-failed` unless the assertion verified, the bound link is still
 active in its connection, the connection still configured and the member organization-service
 confirms is the active one of the local copy. Another qualifying link never stands in for the bound
 one. The sign-in finish refuses a re-authentication receipt. The window is recorded as a primary
@@ -814,11 +828,11 @@ the sessions, api-tokens and memberships modules join the transaction of the use
   any transaction, then, per link, locks the account, the session, deletes the re-authentication
   flows of the session, locks the link and the local membership, checks them again and inserts the
   flow, in one transaction that rolls back when the link no longer holds. The finish locks the
-  account, the session, then the flow of the receipt; a verified receipt is left unconsumed while
-  the membership is read outside any transaction, then a second transaction takes the same locks,
-  consumes the receipt, locks the bound link and the membership, then the two-step verification,
-  and records the window. A refusal after the consumption is committed with it. The SAML callback
-  of a re-authentication reads the link unlocked and locks only its flow.
+  account, the session, then the flow of the receipt, and commits its consumption; the membership
+  is read outside any transaction; a second transaction locks the account and the session again,
+  then the bound link and the membership, then the two-step verification, and records the window. A
+  wrong authenticator code is committed with its count. The SAML callback of a re-authentication
+  reads the link unlocked and locks only its flow.
 - Reset request: the throttle row of the address is locked and written, then the account of the
   address is locked, the previous link replaced, the new one stored and its restricted event
   appended, in one transaction; the token is drawn and the device read before it, whatever the

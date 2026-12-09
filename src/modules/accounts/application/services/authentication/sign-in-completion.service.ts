@@ -32,6 +32,8 @@ import type { SessionIssuedView } from '../../projections/authentication/session
  * @param {SessionClient} client - The browser that signs in.
  * @param {'password' | 'two-step' | null} authentication - The proof the sign-in brought.
  * @param {TrustedDeviceGrant | null} trustedDevice - The device the answer made trusted, if any.
+ * @param {SamlMembership | null} samlMembership - The membership that vouched for a SAML sign-in.
+ * @param {string | null} samlLinkId - The SAML link of that sign-in, recorded on the session.
  * @returns {Promise<SessionIssuedView>} The session, its token and the account.
  */
 export async function completeSignIn(
@@ -44,13 +46,16 @@ export async function completeSignIn(
   authentication: 'password' | 'two-step' | null,
   trustedDevice: TrustedDeviceGrant | null = null,
   samlMembership: SamlMembership | null = null,
+  samlLinkId: string | null = null,
 ): Promise<SessionIssuedView> {
   const session: OpenedSession = await sessions.open({
     userId: user.id,
     persistent,
     client,
     authentication,
-    ...(samlMembership === null ? {} : { samlMembership }),
+    ...(samlMembership === null
+      ? {}
+      : { samlMembership, ...(samlLinkId === null ? {} : { samlLinkId }) }),
     newDeviceNotice: toNewDeviceNotice(user),
   });
   const current: User = user.cancelDeletion();

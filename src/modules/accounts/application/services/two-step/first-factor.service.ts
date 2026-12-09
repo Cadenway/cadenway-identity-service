@@ -16,6 +16,11 @@ import type { SignInOutcome } from '../../projections/authentication/sign-in-out
 import { completeSignIn } from '../authentication/sign-in-completion.service.js';
 import { toSignInChallengeView } from './sign-in-challenge-view.service.js';
 
+/** The SAML link of a federated first factor, recorded on the session it opens. */
+function samlLinkOf(binding: FederatedChallengeBinding | undefined): string | null {
+  return binding?.connection.provider === 'saml' ? binding.linkId : null;
+}
+
 /**
  * Function completeFirstFactor
  *
@@ -78,6 +83,7 @@ export async function completeFirstFactor(
         request.authentication === undefined ? 'password' : request.authentication,
         null,
         request.samlMembership ?? null,
+        samlLinkOf(request.federatedBinding),
       ),
     };
   }
@@ -97,6 +103,7 @@ export async function completeFirstFactor(
         null,
         null,
         request.samlMembership ?? null,
+        samlLinkOf(request.federatedBinding),
       ),
     };
   }

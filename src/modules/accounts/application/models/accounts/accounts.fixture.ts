@@ -1488,6 +1488,9 @@ export class FakeAccountSessions implements AccountSessions, TwoStepEnrollments 
    */
   public readonly enrolled = new Set<string>();
 
+  /** The SAML link each session was opened through, by session id. */
+  public readonly samlLinks = new Map<string, string>();
+
   /**
    * Property erased
    *
@@ -1594,6 +1597,12 @@ export class FakeAccountSessions implements AccountSessions, TwoStepEnrollments 
       this.clock.now().getTime() < session.authenticatedAt.getTime() + 10 * 60_000 &&
       (!this.enrolled.has(userId) || session.method === 'two-step');
     return Promise.resolve(recent ? 'recent' : 'stale');
+  }
+
+  /** The SAML link an open session of the person was opened through, if recorded. */
+  public async originatingSamlLink(userId: string, sessionId: string): Promise<string | null> {
+    if ((await this.check(userId, sessionId)) === 'not-found') return null;
+    return this.samlLinks.get(sessionId) ?? null;
   }
 
   /**

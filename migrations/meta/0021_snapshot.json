@@ -1,5 +1,5 @@
 {
-  "id": "cb80782c-b993-4b67-b724-3d1b19be3f97",
+  "id": "7e1c23ae-995a-4a02-b708-81ea5368458e",
   "prevId": "7e02ebe4-133e-43a7-9fab-93c380271a7b",
   "version": "7",
   "dialect": "postgresql",
@@ -3888,6 +3888,12 @@
         },
         "saml_member_id": {
           "name": "saml_member_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "saml_link_id": {
+          "name": "saml_link_id",
           "type": "uuid",
           "primaryKey": false,
           "notNull": false

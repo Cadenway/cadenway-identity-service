@@ -146,9 +146,14 @@ interface FederatedLinkRedemption {
 /** The consumed re-authentication receipt to save and the outcome its finish reports. */
 interface FederatedReauthenticationRedemption {
   // #region Properties
-  /** The state to persist whatever the finish answers. */
+  /** The consumed state to persist whatever the finish answers. */
   readonly flow: FederatedSignInFlow;
-  readonly outcome: 'verified' | 'failed';
+
+  /**
+   * The outcome the callback recorded, or `foreign` when the receipt was redeemed by another
+   * account or session than the one that started the flow.
+   */
+  readonly outcome: 'verified' | 'failed' | 'foreign';
 
   /** The SAML link the finish rechecks, bound at the start. */
   readonly linkId: string;
@@ -669,10 +674,11 @@ export class FederatedSignInFlow {
   }
 
   /**
-   * Consumes an unexpired re-authentication receipt once for the account and session that started
-   * the flow and returns its recorded outcome and bound link
-   * (`finishSsoReauthenticationInternal`). A sign-in or link receipt, another account or session, or
-   * a used, unknown or expired receipt is refused without consuming it.
+   * Consumes an unexpired, unused re-authentication receipt once, on every outcome
+   * (`finishSsoReauthenticationInternal`: "Consumes the unexpired receipt once, on every outcome"),
+   * and returns its recorded outcome and bound link; redeemed by another account or session than
+   * the one that started the flow, it is consumed all the same and answers `foreign`. A sign-in or
+   * link receipt, or a used, unknown or expired receipt, is refused and nothing is consumed.
    */
   public redeemReauthentication(
     receiptHash: string,
@@ -682,8 +688,7 @@ export class FederatedSignInFlow {
     const { phase, reauthentication } = this.state;
     const redeemedAtMs = now.getTime();
     if (
-      reauthentication?.userId !== binding.userId ||
-      reauthentication.sessionId !== binding.sessionId ||
+      reauthentication === undefined ||
       phase.kind !== 'complete' ||
       !isReauthenticationContinuation(phase.continuation) ||
       phase.continuation.receiptHash !== receiptHash ||
@@ -697,7 +702,14 @@ export class FederatedSignInFlow {
       ...this.state,
       phase: { ...phase, continuation: { ...receipt, redeemedAtMs } },
     });
-    return { flow, outcome: receipt.reauthentication, linkId: reauthentication.linkId };
+    const bound =
+      reauthentication.userId === binding.userId &&
+      reauthentication.sessionId === binding.sessionId;
+    return {
+      flow,
+      outcome: bound ? receipt.reauthentication : 'foreign',
+      linkId: reauthentication.linkId,
+    };
   }
 
   /** Consumes a matching receipt once, including when current account policy returns a refusal. */

@@ -155,6 +155,7 @@ export class OpenSession {
             membership,
             input.authentication,
             input.samlMembership ?? null,
+            input.samlLinkId ?? null,
           ),
           {
             tokenHash: issued.tokenHash,

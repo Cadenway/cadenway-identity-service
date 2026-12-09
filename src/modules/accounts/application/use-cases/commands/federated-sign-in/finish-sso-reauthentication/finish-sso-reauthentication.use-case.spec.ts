@@ -176,31 +176,40 @@ describe('FinishSsoReauthentication', () => {
     ).rejects.toMatchObject({ refusal: { reason: 'sso-reauthentication-expired' } });
   });
 
-  it('refuses the receipt in another session or for another account without consuming it', async () => {
-    const receipt = await callback(SESSION);
+  it('consumes a receipt redeemed in another session or by another account', async () => {
+    const otherSession = '019a6a2e-4b1c-7d3e-8f5a-2c9b7e1d4a62';
     const other = accounts.seedUser('other@ateliernord.fr', true, 'hashed:password');
-    sessions.seed('019a6a2e-4b1c-7d3e-8f5a-2c9b7e1d4a62', other.id, null);
+    sessions.seed(otherSession, other.id, null);
+    const receipt = await callback(SESSION);
 
+    // The session of another person is not found before the receipt is even read.
+    await expect(
+      finish.execute({ actorUserId: other.id, sessionId: SESSION, receipt, code: null }),
+    ).rejects.toMatchObject({ refusal: { reason: 'session-not-found' } });
     await expect(
       finish.execute({ actorUserId: user.id, sessionId: OTHER_SESSION, receipt, code: null }),
     ).rejects.toMatchObject({ refusal: { reason: 'sso-reauthentication-expired' } });
     await expect(
+      finish.execute({ actorUserId: user.id, sessionId: SESSION, receipt, code: null }),
+    ).rejects.toMatchObject({ refusal: { reason: 'sso-reauthentication-expired' } });
+
+    const second = await callback(SESSION);
+    await expect(
       finish.execute({
         actorUserId: other.id,
-        sessionId: '019a6a2e-4b1c-7d3e-8f5a-2c9b7e1d4a62',
-        receipt,
+        sessionId: otherSession,
+        receipt: second,
         code: null,
       }),
     ).rejects.toMatchObject({ refusal: { reason: 'sso-reauthentication-expired' } });
     await expect(
-      finish.execute({ actorUserId: other.id, sessionId: SESSION, receipt, code: null }),
-    ).rejects.toMatchObject({ refusal: { reason: 'session-not-found' } });
+      finish.execute({ actorUserId: user.id, sessionId: SESSION, receipt: second, code: null }),
+    ).rejects.toMatchObject({ refusal: { reason: 'sso-reauthentication-expired' } });
+    await expect(sessions.check(user.id, SESSION)).resolves.toBe('stale');
     await expect(sessions.check(user.id, OTHER_SESSION)).resolves.toBe('stale');
-    await expect(
-      finish.execute({ actorUserId: user.id, sessionId: SESSION, receipt, code: null }),
-    ).resolves.toBeDefined();
+    // Only the two starts read a membership: no finish got past the binding.
+    expect(find).toHaveBeenCalledTimes(2);
   });
-
   it('refuses and consumes a receipt whose assertion named another account or link', async () => {
     const receipt = await callback(SESSION, { linkId: 'link-nord', userId: 'someone-else' });
 
@@ -253,7 +262,7 @@ describe('FinishSsoReauthentication', () => {
     ).rejects.toMatchObject({ refusal: { reason: 'sso-reauthentication-failed' } });
   });
 
-  it('consumes nothing when the membership cannot be read', async () => {
+  it('consumes the receipt before failing closed when the membership cannot be read', async () => {
     const receipt = await callback(SESSION);
     find.mockRejectedValueOnce(new Error('organization-service is down'));
 
@@ -262,9 +271,9 @@ describe('FinishSsoReauthentication', () => {
     ).rejects.toBeInstanceOf(MembershipUnverifiable);
     await expect(
       finish.execute({ actorUserId: user.id, sessionId: SESSION, receipt, code: null }),
-    ).resolves.toBeDefined();
+    ).rejects.toMatchObject({ refusal: { reason: 'sso-reauthentication-expired' } });
+    await expect(sessions.check(user.id, SESSION)).resolves.toBe('stale');
   });
-
   it('refuses once the setting is turned off, with the email methods', async () => {
     const receipt = await callback(SESSION);
     flows.enabled = false;

@@ -29,10 +29,11 @@ export async function checkSessionAuthentication(
   const session: Session | null = await findOpenSessionOf(store, userId, sessionId, now, forUpdate);
   const twoStepVerificationEnabled: boolean = await store.enrollments.isEnrolled(userId);
   if (session === null) {
-    return { status: 'not-found', twoStepVerificationEnabled };
+    return { status: 'not-found', twoStepVerificationEnabled, samlLinkId: null };
   }
   return {
     status: session.isRecentlyAuthenticatedAt(now, twoStepVerificationEnabled) ? 'recent' : 'stale',
     twoStepVerificationEnabled,
+    samlLinkId: session.snapshot.samlLinkId ?? null,
   };
 }

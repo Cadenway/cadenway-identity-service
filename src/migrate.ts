@@ -56,8 +56,9 @@ const APP_ROLE: string = 'identity_app';
  * migrator builds each with `CREATE INDEX CONCURRENTLY` once the migrations committed, outside any
  * transaction, as `finishOutboxLeaseMigration` does for the outbox: an index left invalid by an
  * interrupted build is dropped concurrently and built again, and one whose definition differs
- * stops the migration. Added by migration 0014 (deletion of an organization) and migration 0016 (one
- * active link per account and provider).
+ * stops the migration. Added by migration 0014 (deletion of an organization), migration 0016 (one
+ * active link per account and provider) and migration 0021 (the re-authentication flows of a
+ * session).
  *
  * @type {readonly { readonly name: string; readonly definition: string; readonly create: string }[]}
  */
@@ -86,6 +87,13 @@ const concurrentIndexes: readonly {
       "CREATE UNIQUE INDEX federated_account_links_active_provider_unique ON public.federated_account_links USING btree (user_id, provider) WHERE (status = 'active'::text)",
     create:
       "create unique index concurrently if not exists federated_account_links_active_provider_unique on public.federated_account_links using btree (user_id, provider) where status = 'active'",
+  },
+  {
+    name: 'federated_sign_in_flows_reauthentication_session_index',
+    definition:
+      "CREATE INDEX federated_sign_in_flows_reauthentication_session_index ON public.federated_sign_in_flows USING btree ((((state -> 'reauthentication'::text) ->> 'sessionId'::text))) WHERE jsonb_exists(state, 'reauthentication'::text)",
+    create:
+      "create index concurrently if not exists federated_sign_in_flows_reauthentication_session_index on public.federated_sign_in_flows using btree (((state -> 'reauthentication') ->> 'sessionId')) where jsonb_exists(state, 'reauthentication')",
   },
 ];
 

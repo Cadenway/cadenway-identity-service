@@ -5,6 +5,7 @@ import { AccountRefusal } from '../../../../models/authentication/account-refusa
 import type { ReauthenticationMethod } from '../../../../models/authentication/reauthentication-method.model.js';
 import type { Refusal } from '../../../../models/authentication/refusal.model.js';
 import { MembershipUnverifiable } from '../../../../models/federated-sign-in/membership-unverifiable.model.js';
+import type { SamlLinkRecord } from '../../../../models/federated-sign-in/saml-link-record.model.js';
 import type { RecentAuthentication } from '../../../../models/sessions/recent-authentication.model.js';
 import type { Clock } from '../../../../ports/outbound/clock/accounts/clock.port.js';
 import type { FederatedMembershipAuthority } from '../../../../ports/outbound/identity/memberships/federated-membership-authority.port.js';
@@ -21,43 +22,39 @@ import {
 import { reauthenticationMethods } from '../../../../services/two-step/recent-authentication.service.js';
 import type { FinishSsoReauthenticationInput } from './finish-sso-reauthentication.input.js';
 
-/** A consumed or refused receipt, or a verified one whose membership must be read live first. */
-type Redemption =
-  | { readonly kind: 'answered'; readonly result: RecentAuthentication | Refusal }
-  | { readonly kind: 'verify'; readonly organizationId: string };
-
-/** The receipt as the finish found it under the locks, before any check of its outcome. */
-interface Located {
+/** The connection and the link a consumed receipt of a verified assertion is bound to. */
+interface Verified {
   // #region Properties
-  /** The locked flow of the receipt. */
-  readonly flow: FederatedSignInFlow;
+  /** The SAML connection of the flow. */
+  readonly connection: SamlLinkRecord['connection'];
 
-  /** The version its consumption must match. */
-  readonly version: number;
+  /** The SAML link bound at the start, which the finish rechecks. */
+  readonly linkId: string;
   // #endregion
 }
 
 /**
  * Redeems a re-authentication receipt and opens the window of the session
  * (`finishSsoReauthenticationInternal`, "Re-authentication through the company SSO"). After the
- * account and the session of the request (`session.not-found`), the checks run in the contract's
- * order:
+ * account and the session of the request (`session.not-found`, nothing consumed), it consumes the
+ * unexpired, unused re-authentication receipt once, on every outcome, and commits that before
+ * anything else, then checks in the contract's order:
  *
- * 1. the receipt is an unexpired, unused re-authentication receipt bound to this account and session
- *    (`auth.sso-reauthentication-expired`, nothing consumed);
+ * 1. the receipt is bound to this account and session (`auth.sso-reauthentication-expired`, which
+ *    also answers an unknown, used or expired receipt);
  * 2. the callback recorded a verified assertion of the bound link (`auth.sso-reauthentication-failed`);
  * 3. that very link is still active, its connection still configured with the same issuer and its
  *    originating membership active, confirmed by organization-service outside any transaction and
  *    matching the locked local copy (`auth.sso-reauthentication-failed`, even when another
- *    qualifying link remains; `MembershipUnverifiable` when it cannot be read, nothing consumed);
+ *    qualifying link remains; `MembershipUnverifiable` when it cannot be read, the receipt staying
+ *    consumed);
  * 4. the account still confirms with `sso` or `sso-and-authenticator-app`
  *    (`auth.reauthentication-required` with its current methods);
  * 5. for `sso-and-authenticator-app`, the authenticator code is required and checked, a wrong one
  *    counted with the two-step lockout; a code for an account without the app answers
  *    `auth.two-step-not-enabled`.
  *
- * From the second check on, the receipt is consumed whatever follows: the refusal is committed,
- * not thrown. The window opens as a primary proof (`sso`), or a two-step proof with the code.
+ * The window opens as a primary proof (`sso`), or a two-step proof with the code.
  */
 export class FinishSsoReauthentication {
   // #region Constructor
@@ -80,48 +77,53 @@ export class FinishSsoReauthentication {
    * @throws {AccountRefusal} `session.not-found`, `auth.sso-reauthentication-expired`,
    * `auth.sso-reauthentication-failed`, `auth.reauthentication-required`,
    * `auth.two-step-not-enabled`, `auth.two-step-code-invalid` or `auth.two-step-locked`.
-   * @throws {MembershipUnverifiable} When the membership of the bound link cannot be read.
+   * @throws {MembershipUnverifiable} When the membership of the bound link cannot be read, after
+   * the receipt was consumed.
    */
   public async execute(input: FinishSsoReauthenticationInput): Promise<RecentAuthentication> {
     const receiptHash = this.credentials.digest(input.receipt);
     const sessionId = input.sessionId.toLowerCase();
-    const first = await this.unitOfWork.run((store) =>
-      this.redeem(store, input, sessionId, receiptHash, null),
+    const consumed = await this.unitOfWork.run((store) =>
+      this.consume(store, input.actorUserId, sessionId, receiptHash),
     );
-    let answered = first;
-    if (first.kind === 'verify') {
-      // Read outside any transaction; a failure to read it consumes nothing.
-      const memberId = await this.liveMemberId(first.organizationId, input.actorUserId);
-      answered = await this.unitOfWork.run((store) =>
-        this.redeem(store, input, sessionId, receiptHash, { memberId }),
-      );
-    }
-    if (answered.kind !== 'answered') throw new Error('The membership was confirmed twice.');
-    if ('reason' in answered.result) throw new AccountRefusal(answered.result);
-    return answered.result;
+    if ('reason' in consumed) throw new AccountRefusal(consumed);
+    // Read outside any transaction, once the consumption committed: a failure answers 503 and the
+    // receipt cannot be redeemed again.
+    const memberId = await this.liveMemberId(consumed.connection.organizationId, input.actorUserId);
+    const result = await this.unitOfWork.run((store) =>
+      this.recheck(store, input, sessionId, consumed, memberId),
+    );
+    if ('reason' in result) throw new AccountRefusal(result);
+    return result;
   }
 
   /**
-   * Checks the receipt under the locks of the account, the session and the flow. Without a
-   * confirmed membership, a verified receipt is left unconsumed and its organization returned to be
-   * read live; a failed one is consumed and refused. With it, the receipt is consumed and every
-   * check runs.
+   * Locks the account, then the session (as a revocation locks it), then the re-authentication
+   * flow of the receipt, and consumes the receipt whatever it holds. Returns the refusal of a
+   * receipt of another account or session or of a failed assertion, committed with the
+   * consumption, or the link of a verified one.
+   *
+   * @throws {AccountRefusal} `session.not-found`, or `auth.sso-reauthentication-expired` for an
+   * unknown, used or expired receipt, nothing consumed.
    */
-  private async redeem(
+  private async consume(
     store: SsoReauthenticationStore,
-    input: FinishSsoReauthenticationInput,
+    userId: string,
     sessionId: string,
     receiptHash: string,
-    confirmed: { readonly memberId: string | null } | null,
-  ): Promise<Redemption> {
-    const located = await this.locate(store, input.actorUserId, sessionId, receiptHash);
-    const now = this.clock.now();
+  ): Promise<Verified | Refusal> {
+    const user = await store.users.lock(userId);
+    if (user === null || (await this.sessions.check(user.id, sessionId, true)) === 'not-found') {
+      throw new AccountRefusal({ reason: 'session-not-found' });
+    }
+    const located = await store.findFlowByReceiptHash(receiptHash);
+    if (located === null) throw new AccountRefusal({ reason: 'sso-reauthentication-expired' });
     let redemption: ReturnType<FederatedSignInFlow['redeemReauthentication']>;
     try {
       redemption = located.flow.redeemReauthentication(
         receiptHash,
-        { userId: input.actorUserId, sessionId },
-        now,
+        { userId, sessionId },
+        this.clock.now(),
       );
     } catch (error) {
       if (error instanceof FederatedSignInRefusedError) {
@@ -129,50 +131,46 @@ export class FinishSsoReauthentication {
       }
       throw error;
     }
-    const connection = located.flow.snapshot.connection;
-    if (connection.provider !== 'saml') throw new Error('A re-authentication flow is always SAML.');
-    if (redemption.outcome === 'verified' && confirmed === null) {
-      return { kind: 'verify', organizationId: connection.organizationId };
-    }
-    const memberId = confirmed?.memberId ?? null;
     if (!(await store.saveFlow(redemption.flow, located.version))) {
       throw new Error('The locked re-authentication flow changed during receipt redemption.');
     }
-    const failed: Refusal = { reason: 'sso-reauthentication-failed' };
-    if (redemption.outcome !== 'verified' || memberId === null) {
-      return { kind: 'answered', result: failed };
-    }
-    // That very link, in the connection the flow was bound to: another link never stands in for it.
-    const link = await store.lockSamlLink(input.actorUserId, redemption.linkId, connection);
-    if (
-      link === null ||
-      !store.isConnectionConfigured(link.connection) ||
-      (await store.activeMembershipId(input.actorUserId, connection.organizationId)) !== memberId
-    ) {
-      return { kind: 'answered', result: failed };
-    }
-    return { kind: 'answered', result: await this.confirm(store, input, sessionId, now) };
+    if (redemption.outcome === 'foreign') return { reason: 'sso-reauthentication-expired' };
+    if (redemption.outcome === 'failed') return { reason: 'sso-reauthentication-failed' };
+    const connection = located.flow.snapshot.connection;
+    if (connection.provider !== 'saml') throw new Error('A re-authentication flow is always SAML.');
+    return { connection, linkId: redemption.linkId };
   }
 
   /**
-   * Locks the account, then the session (as a revocation locks it), then the re-authentication
-   * flow of the receipt.
-   *
-   * @throws {AccountRefusal} `session.not-found` or `auth.sso-reauthentication-expired`.
+   * Under the locks of the account and the session, then of the bound link and the local
+   * membership, checks that link against the member organization-service confirmed, then the
+   * method of the account and its authenticator code, and opens the window. A wrong code is
+   * committed with its count.
    */
-  private async locate(
+  private async recheck(
     store: SsoReauthenticationStore,
-    userId: string,
+    input: FinishSsoReauthenticationInput,
     sessionId: string,
-    receiptHash: string,
-  ): Promise<Located> {
-    const user = await store.users.lock(userId);
+    verified: Verified,
+    memberId: string | null,
+  ): Promise<RecentAuthentication | Refusal> {
+    const user = await store.users.lock(input.actorUserId);
     if (user === null || (await this.sessions.check(user.id, sessionId, true)) === 'not-found') {
       throw new AccountRefusal({ reason: 'session-not-found' });
     }
-    const record = await store.findFlowByReceiptHash(receiptHash);
-    if (record === null) throw new AccountRefusal({ reason: 'sso-reauthentication-expired' });
-    return record;
+    const failed: Refusal = { reason: 'sso-reauthentication-failed' };
+    if (memberId === null) return failed;
+    // That very link, in the connection the flow was bound to: another link never stands in for it.
+    const link = await store.lockSamlLink(input.actorUserId, verified.linkId, verified.connection);
+    if (
+      link === null ||
+      !store.isConnectionConfigured(link.connection) ||
+      (await store.activeMembershipId(input.actorUserId, verified.connection.organizationId)) !==
+        memberId
+    ) {
+      return failed;
+    }
+    return this.confirm(store, input, sessionId, this.clock.now());
   }
 
   /** Checks the method of the account and its authenticator code, then opens the window. */

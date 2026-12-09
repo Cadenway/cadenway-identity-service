@@ -433,19 +433,24 @@ describe('identity-service wiring', () => {
               and c.relname in ('sessions_organization_id_index',
                                 'organization_choices_organization_id_index',
                                 'federated_account_links_active_provider_unique',
-                                'federated_account_links_identity_hash_unique')
+                                'federated_account_links_identity_hash_unique',
+                                'federated_sign_in_flows_reauthentication_session_index')
             order by c.relname`,
         )
       ).rows;
     const valid = [
       { relname: 'federated_account_links_active_provider_unique', indisvalid: true },
       { relname: 'federated_account_links_identity_hash_unique', indisvalid: true },
+      { relname: 'federated_sign_in_flows_reauthentication_session_index', indisvalid: true },
       { relname: 'organization_choices_organization_id_index', indisvalid: true },
       { relname: 'sessions_organization_id_index', indisvalid: true },
     ];
     expect(await indexes()).toEqual(valid);
 
     await migrator.query('drop index concurrently public.sessions_organization_id_index');
+    await migrator.query(
+      'drop index concurrently public.federated_sign_in_flows_reauthentication_session_index',
+    );
     await runMigrator();
 
     expect(await indexes()).toEqual(valid);
