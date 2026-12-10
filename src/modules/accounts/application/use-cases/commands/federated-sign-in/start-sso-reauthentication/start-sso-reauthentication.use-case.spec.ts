@@ -147,7 +147,6 @@ describe('StartSsoReauthentication', () => {
 
     it('refuses a start applied after a newer one of the session, and keeps the newer flow', async () => {
       await start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: NEWER });
-      find.mockClear();
 
       await expect(
         start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: OLDER }),
@@ -157,12 +156,21 @@ describe('StartSsoReauthentication', () => {
         digest('state-1'),
       ]);
       expect(flows.attemptSequencesOf(SESSION)).toEqual([NEWER]);
-      // Refused before organization-service is asked.
-      expect(find).not.toHaveBeenCalled();
       expect(authorizationUrl).toHaveBeenCalledOnce();
     });
 
-    it('refuses under the locks a stale start that passed the first check while the newer one committed', async () => {
+    it('answers the refusals of the membership before the order', async () => {
+      await start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: NEWER });
+      find.mockResolvedValue(null);
+
+      await expect(
+        start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: OLDER }),
+      ).rejects.toMatchObject({ refusal: { reason: 'sso-reauthentication-failed' } });
+
+      expect(flows.attemptSequencesOf(SESSION)).toEqual([NEWER]);
+    });
+
+    it('refuses a stale start whose newer one commits while it reads the membership', async () => {
       find.mockImplementationOnce(async (organizationId) => {
         // The newer start of another tab commits while this one reads the membership.
         await start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: NEWER });

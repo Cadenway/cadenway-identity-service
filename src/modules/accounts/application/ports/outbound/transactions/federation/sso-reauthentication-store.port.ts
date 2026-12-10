@@ -27,6 +27,8 @@ export interface SsoReauthenticationStore extends AccountsStore {
   /**
    * The highest `attemptSequence` among the re-authentication flows of the session still kept at
    * `nowMs` (the end of their flow or receipt not yet reached), or `null` when none holds one.
+   * Locks those flows, expired or not, before their expiry is compared, so a callback that extends
+   * one commits first.
    */
   newestAttemptSequence(sessionId: string, nowMs: number): Promise<number | null>;
 

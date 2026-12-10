@@ -1,5 +1,5 @@
 import type { TransactionScope } from '@cadenway/nest-common/database';
-import { and, eq, gt, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 
 import { FederatedSignInFlow } from '../../../../../domain/aggregates/federated-sign-in/federated-sign-in-flow.aggregate.js';
 import { federatedSignInFlows } from '../../schemas/federated-sign-in/federated-sign-in-flow.schema.js';
@@ -139,29 +139,36 @@ export class DrizzleFederatedSignInFlowRepository {
 
   /**
    * The highest `attemptSequence` of the re-authentication flows of the session whose row is kept
-   * past `now` (`expires_at`, the end of the flow or of its receipt), or `null`. The caller holds
-   * the locks of the account and the session, which every start of the session takes first.
+   * past `now` (`expires_at`, the end of the flow or of its receipt), or `null`. Locks every
+   * re-authentication flow of the session, through
+   * `federated_sign_in_flows_reauthentication_session_index`. The caller holds the locks of the
+   * account and the session, which every start of the session takes first.
    */
   public async newestReauthenticationAttemptSequence(
     sessionId: string,
     now: Date,
   ): Promise<number | null> {
+    // Every flow of the session is locked, expired or not, before its expiry is compared: a
+    // callback that extends a flow past `now` commits first, and its new expiry is the one read.
     const rows = await this.scope.db
       .select({
-        newest: sql<
-          string | null
-        >`max(${federatedSignInFlows.reauthenticationAttemptSequence})::text`,
+        attemptSequence: federatedSignInFlows.reauthenticationAttemptSequence,
+        expiresAt: federatedSignInFlows.expiresAt,
       })
       .from(federatedSignInFlows)
       .where(
         and(
           sql`jsonb_exists(${federatedSignInFlows.state}, 'reauthentication')`,
           sql`(${federatedSignInFlows.state} -> 'reauthentication' ->> 'sessionId') = ${sessionId}`,
-          gt(federatedSignInFlows.expiresAt, now),
         ),
-      );
-    const newest = rows[0]?.newest ?? null;
-    return newest === null ? null : Number(newest);
+      )
+      .for('update');
+    let newest: number | null = null;
+    for (const { attemptSequence, expiresAt } of rows) {
+      if (attemptSequence === null || expiresAt.getTime() <= now.getTime()) continue;
+      newest = newest === null ? attemptSequence : Math.max(newest, attemptSequence);
+    }
+    return newest;
   }
 
   /**

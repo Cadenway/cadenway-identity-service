@@ -400,8 +400,9 @@ commits a flow bound to the account, the session, that link and the member organ
 confirmed, which replaces the previous re-authentication flows of the session, unless the start is
 older than one of them: a start whose optional `attemptSequence` is lower than that of a flow of the
 session still kept (`expires_at` not reached) answers `409 auth.sso-reauthentication-superseded`
-and replaces nothing, checked after the account and the session, before the memberships are read
-and again under the locks that serialize the starts of the session. A start without one, or with
+and replaces nothing. It is checked after the memberships, so their refusals come first, under the
+locks that serialize the starts of the session, with the flows of the session locked before their
+expiry is read. A start without one, or with
 one at least as high, replaces; a flow started without one holds no order. Its `AuthnRequest`
 carries `ForceAuthn="true"` and is built before the flow is issued, at the very `IssueInstant` the
 request states (read back from the request); when it cannot be built nothing is replaced. The SAML
@@ -842,8 +843,8 @@ the sessions, api-tokens and memberships modules join the transaction of the use
   the finish of another flow of the same identity).
 - Re-authentication through the company SSO: the start reads the account, the session and the
   qualifying links in a first transaction, reads each membership from organization-service outside
-  any transaction, then, per link, locks the account, the session, deletes the re-authentication
-  flows of the session, locks the link and the local membership, checks them again and inserts the
+  any transaction, then, per link, locks the account, the session and the re-authentication flows
+  of the session, refuses a start older than a kept one, deletes those flows, locks the link and the local membership, checks them again and inserts the
   flow, in one transaction that rolls back when the link no longer holds. The finish locks the
   account, the session, then the flow of the receipt, and commits its consumption; the membership
   is read outside any transaction; a second transaction locks the account and the session again,

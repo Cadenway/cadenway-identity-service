@@ -1005,6 +1005,44 @@ describe('identity-service authentication flows', () => {
       expect(late.status).toBe(409);
       expect(late.body).toMatchObject({ code: 'auth.sso-reauthentication-superseded' });
       expect(await sequences()).toEqual(kept);
+      // The newer flow has reached its expiry, and a SAML callback that holds it extends it while
+      // the late start runs: the start waits for the flow, reads the extended expiry and is still
+      // refused, instead of replacing the flow the callback has just renewed.
+      const newerId = kept[0]?.id;
+      await migrator.query(
+        `update federated_sign_in_flows set expires_at = now() - interval '1 second' where id = $1`,
+        [newerId],
+      );
+      const callback = await migrator.connect();
+      let delayedStart: Promise<Response> | undefined;
+      try {
+        await callback.query('begin');
+        await callback.query('select 1 from federated_sign_in_flows where id = $1 for update', [
+          newerId,
+        ]);
+        delayedStart = post(base, { attemptSequence: 1_796_900_001_000 }, user(accountId));
+        await vi.waitFor(
+          async () => {
+            const [row] = await systemQuery<{ waiting: number }>(
+              'select count(*)::int as waiting from pg_locks where not granted',
+            );
+            expect(row?.waiting).toBeGreaterThanOrEqual(1);
+          },
+          { timeout: 10_000, interval: 25 },
+        );
+        await callback.query(
+          `update federated_sign_in_flows set expires_at = now() + interval '5 minutes' where id = $1`,
+          [newerId],
+        );
+        await callback.query('commit');
+      } finally {
+        await callback.query('rollback').catch(() => undefined);
+        callback.release();
+      }
+      const extended = await delayedStart;
+      expect(extended.status).toBe(409);
+      expect(extended.body).toMatchObject({ code: 'auth.sso-reauthentication-superseded' });
+      expect(await sequences()).toEqual(kept);
       // A gateway that sends no body starts without order and replaces the newer flow, as before.
       const unordered = await request(app.getHttpServer())
         .post(base)

@@ -107,9 +107,7 @@ export class StartSsoReauthentication {
     const sessionId = input.sessionId.toLowerCase();
     const { attemptSequence } = input;
     const candidates = await this.unitOfWork.run(async (store) => {
-      const refusal =
-        (await this.refusal(store, input.actorUserId, sessionId, false)) ??
-        (await this.superseded(store, sessionId, attemptSequence));
+      const refusal = await this.refusal(store, input.actorUserId, sessionId, false);
       if (refusal !== null) throw new AccountRefusal(refusal);
       const qualifying = (await store.companySso(input.actorUserId))?.links ?? [];
       const origin = await this.sessions.originatingSamlLink(input.actorUserId, sessionId);
@@ -190,7 +188,8 @@ export class StartSsoReauthentication {
 
   /**
    * Under the locks of the account, the session, the flows of the session, the link and the
-   * membership, in that order, checks the link again, builds its `AuthnRequest` with
+   * membership, in that order, refuses a start older than a kept flow of the session, checks the
+   * link again, builds its `AuthnRequest` with
    * `ForceAuthn="true"` and commits the flow that replaces the previous ones of the session. The
    * flow is issued at the `IssueInstant` the request states, so that the freshness the callback
    * requires starts at that very instant whatever the insert takes, and it binds the member
@@ -203,8 +202,10 @@ export class StartSsoReauthentication {
     authority: SamlSignInConnection,
   ): Promise<StartSocialSignInOutput> {
     const { userId, sessionId, attemptSequence, memberId, issued } = attempt;
-    // The locks of the account and the session serialize the starts of the session, so no newer
-    // flow can be committed between this check and the replacement.
+    // After the membership checks, as the contract orders the refusals. The locks of the account
+    // and the session serialize the starts of the session, and the flows of the session are locked
+    // before their expiry is read, so neither a newer start nor a callback that extends a flow can
+    // commit between this check and the replacement.
     const refusal =
       (await this.refusal(store, userId, sessionId, true)) ??
       (await this.superseded(store, sessionId, attemptSequence));
