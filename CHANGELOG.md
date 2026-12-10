@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.5.0](https://github.com/Cadenway/cadenway-identity-service/compare/v0.4.0...v0.5.0) (2026-12-10)
+
+
+### Features
+
+* **auth:** re-authenticate company sso accounts at their identity provider ([#61](https://github.com/Cadenway/cadenway-identity-service/issues/61)) ([2090549](https://github.com/Cadenway/cadenway-identity-service/commit/2090549d08fe54e84df43eec92c92eb141359026))
+* **auth:** refuse a stale sso re-authentication start by its attempt sequence ([#64](https://github.com/Cadenway/cadenway-identity-service/issues/64)) ([8bbd920](https://github.com/Cadenway/cadenway-identity-service/commit/8bbd920ce3146fd8e9e4cf9d5aca292f167c7da5))
+* **auth:** refuse the sso re-authentication start when no saml link passes the membership check ([#63](https://github.com/Cadenway/cadenway-identity-service/issues/63)) ([8558865](https://github.com/Cadenway/cadenway-identity-service/commit/8558865604a321dd2ee2cdcd9541277313d26021))
+
 ## [0.4.0](https://github.com/Cadenway/cadenway-identity-service/compare/v0.3.0...v0.4.0) (2026-12-08)
 
 
