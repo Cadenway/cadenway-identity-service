@@ -96,7 +96,11 @@ describe('StartSsoReauthentication', () => {
   });
 
   it('commits a flow bound to the account, the session and the link, and asks the identity provider to authenticate again', async () => {
-    const started = await start.execute({ actorUserId: user.id, sessionId: SESSION.toUpperCase() });
+    const started = await start.execute({
+      actorUserId: user.id,
+      sessionId: SESSION.toUpperCase(),
+      attemptSequence: null,
+    });
 
     const [flow] = flows.flowsOf(SESSION);
     expect(flow?.reauthentication).toEqual({
@@ -127,9 +131,9 @@ describe('StartSsoReauthentication', () => {
   });
 
   it('replaces the previous flow of the session and keeps those of the other sessions', async () => {
-    await start.execute({ actorUserId: user.id, sessionId: SESSION });
-    await start.execute({ actorUserId: user.id, sessionId: OTHER_SESSION });
-    await start.execute({ actorUserId: user.id, sessionId: SESSION });
+    await start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: null });
+    await start.execute({ actorUserId: user.id, sessionId: OTHER_SESSION, attemptSequence: null });
+    await start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: null });
 
     expect(flows.flowsOf(SESSION).map((flow) => flow.snapshot.stateHash)).toEqual([
       digest('state-3'),
@@ -137,36 +141,126 @@ describe('StartSsoReauthentication', () => {
     expect(flows.flowsOf(OTHER_SESSION)).toHaveLength(1);
   });
 
+  describe('order of the starts', () => {
+    const NEWER = 1_796_900_002_000;
+    const OLDER = 1_796_900_001_000;
+
+    it('refuses a start applied after a newer one of the session, and keeps the newer flow', async () => {
+      await start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: NEWER });
+
+      await expect(
+        start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: OLDER }),
+      ).rejects.toMatchObject({ refusal: { reason: 'sso-reauthentication-superseded' } });
+
+      expect(flows.flowsOf(SESSION).map((flow) => flow.snapshot.stateHash)).toEqual([
+        digest('state-1'),
+      ]);
+      expect(flows.attemptSequencesOf(SESSION)).toEqual([NEWER]);
+      expect(authorizationUrl).toHaveBeenCalledOnce();
+    });
+
+    it('answers the refusals of the membership before the order', async () => {
+      await start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: NEWER });
+      find.mockResolvedValue(null);
+
+      await expect(
+        start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: OLDER }),
+      ).rejects.toMatchObject({ refusal: { reason: 'sso-reauthentication-failed' } });
+
+      expect(flows.attemptSequencesOf(SESSION)).toEqual([NEWER]);
+    });
+
+    it('refuses a stale start whose newer one commits while it reads the membership', async () => {
+      find.mockImplementationOnce(async (organizationId) => {
+        // The newer start of another tab commits while this one reads the membership.
+        await start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: NEWER });
+        return { organizationId, memberId: 'member-nord' };
+      });
+
+      await expect(
+        start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: OLDER }),
+      ).rejects.toMatchObject({ refusal: { reason: 'sso-reauthentication-superseded' } });
+
+      expect(flows.attemptSequencesOf(SESSION)).toEqual([NEWER]);
+    });
+
+    it('lets a newer, an equal and an unordered start replace the flow', async () => {
+      await start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: OLDER });
+      await start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: NEWER });
+      expect(flows.attemptSequencesOf(SESSION)).toEqual([NEWER]);
+      await start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: NEWER });
+      expect(flows.flowsOf(SESSION).map((flow) => flow.snapshot.stateHash)).toEqual([
+        digest('state-3'),
+      ]);
+      await start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: null });
+      expect(flows.attemptSequencesOf(SESSION)).toEqual([null]);
+      // A flow started without order holds none.
+      await start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: OLDER });
+      expect(flows.attemptSequencesOf(SESSION)).toEqual([OLDER]);
+    });
+
+    it('orders only the starts of the same session', async () => {
+      await start.execute({
+        actorUserId: user.id,
+        sessionId: OTHER_SESSION,
+        attemptSequence: NEWER,
+      });
+
+      await start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: OLDER });
+
+      expect(flows.attemptSequencesOf(SESSION)).toEqual([OLDER]);
+      expect(flows.attemptSequencesOf(OTHER_SESSION)).toEqual([NEWER]);
+    });
+
+    it('lets a lower start replace a newer flow once that flow expired', async () => {
+      await start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: NEWER });
+      clock.advance(10 * 60_000);
+
+      await start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: OLDER });
+
+      expect(flows.attemptSequencesOf(SESSION)).toEqual([OLDER]);
+    });
+
+    it('answers the refusals of the account before the order', async () => {
+      await start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: NEWER });
+      flows.enabled = false;
+
+      await expect(
+        start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: OLDER }),
+      ).rejects.toMatchObject({ refusal: { reason: 'reauthentication-required' } });
+    });
+  });
+
   it('keeps email codes for an account of the company SSO while the setting is off', async () => {
     flows.enabled = false;
 
-    await expect(start.execute({ actorUserId: user.id, sessionId: SESSION })).rejects.toMatchObject(
-      {
-        refusal: { reason: 'reauthentication-required', methods: ['email-code'] },
-      },
-    );
+    await expect(
+      start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: null }),
+    ).rejects.toMatchObject({
+      refusal: { reason: 'reauthentication-required', methods: ['email-code'] },
+    });
     expect(flows.state.flows).toHaveLength(0);
     expect(find).not.toHaveBeenCalled();
   });
 
   it('refuses an account with a password, without a qualifying link, or another session', async () => {
     accounts.state.credentials.set(user.id, 'hashed:password');
-    await expect(start.execute({ actorUserId: user.id, sessionId: SESSION })).rejects.toMatchObject(
-      {
-        refusal: { reason: 'reauthentication-required', methods: ['password'] },
-      },
-    );
+    await expect(
+      start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: null }),
+    ).rejects.toMatchObject({
+      refusal: { reason: 'reauthentication-required', methods: ['password'] },
+    });
     accounts.state.credentials.delete(user.id);
     flows.unconfigured.add(NORD.connectionId);
-    await expect(start.execute({ actorUserId: user.id, sessionId: SESSION })).rejects.toMatchObject(
-      {
-        refusal: { reason: 'reauthentication-required', methods: ['password'] },
-      },
-    );
+    await expect(
+      start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: null }),
+    ).rejects.toMatchObject({
+      refusal: { reason: 'reauthentication-required', methods: ['password'] },
+    });
     flows.unconfigured.clear();
     const other = accounts.seedUser('other@ateliernord.fr', true, 'hashed:password');
     await expect(
-      start.execute({ actorUserId: other.id, sessionId: SESSION }),
+      start.execute({ actorUserId: other.id, sessionId: SESSION, attemptSequence: null }),
     ).rejects.toMatchObject({
       refusal: { reason: 'session-not-found' },
     });
@@ -177,7 +271,7 @@ describe('StartSsoReauthentication', () => {
     find.mockRejectedValue(new Error('organization-service is down'));
 
     await expect(
-      start.execute({ actorUserId: user.id, sessionId: SESSION }),
+      start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: null }),
     ).rejects.toBeInstanceOf(MembershipUnverifiable);
     expect(flows.state.flows).toHaveLength(0);
   });
@@ -186,11 +280,11 @@ describe('StartSsoReauthentication', () => {
     flows.seedLink({ id: 'link-sud', userId: user.id, connection: SUD }, 'member-sud');
     find.mockResolvedValueOnce(null);
 
-    await start.execute({ actorUserId: user.id, sessionId: SESSION });
+    await start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: null });
     expect(flows.flowsOf(SESSION)[0]?.reauthentication?.linkId).toBe('link-sud');
 
     find.mockResolvedValueOnce({ organizationId: NORD.organizationId, memberId: 'new-member' });
-    await start.execute({ actorUserId: user.id, sessionId: SESSION });
+    await start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: null });
     expect(flows.flowsOf(SESSION).map((flow) => flow.reauthentication?.linkId)).toEqual([
       'link-sud',
     ]);
@@ -201,8 +295,8 @@ describe('StartSsoReauthentication', () => {
     sessions.samlLinks.set(SESSION, 'link-sud');
     sessions.samlLinks.set(OTHER_SESSION, 'link-nord');
 
-    await start.execute({ actorUserId: user.id, sessionId: SESSION });
-    await start.execute({ actorUserId: user.id, sessionId: OTHER_SESSION });
+    await start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: null });
+    await start.execute({ actorUserId: user.id, sessionId: OTHER_SESSION, attemptSequence: null });
 
     expect(flows.flowsOf(SESSION)[0]?.snapshot.connection).toEqual(SUD);
     expect(flows.flowsOf(SESSION)[0]?.reauthentication?.linkId).toBe('link-sud');
@@ -219,7 +313,7 @@ describe('StartSsoReauthentication', () => {
     find.mockRejectedValueOnce(new Error('organization-service is down'));
 
     await expect(
-      start.execute({ actorUserId: user.id, sessionId: SESSION }),
+      start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: null }),
     ).rejects.toBeInstanceOf(MembershipUnverifiable);
     expect(find).toHaveBeenCalledOnce();
     expect(flows.state.flows).toHaveLength(0);
@@ -229,12 +323,12 @@ describe('StartSsoReauthentication', () => {
     flows.seedLink({ id: 'link-sud', userId: user.id, connection: SUD }, 'member-sud');
     sessions.samlLinks.set(SESSION, 'link-sud');
     find.mockResolvedValueOnce(null);
-    await start.execute({ actorUserId: user.id, sessionId: SESSION });
+    await start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: null });
     expect(flows.flowsOf(SESSION)[0]?.reauthentication?.linkId).toBe('link-nord');
 
     flows.revoke('link-nord');
     sessions.samlLinks.set(OTHER_SESSION, 'link-nord');
-    await start.execute({ actorUserId: user.id, sessionId: OTHER_SESSION });
+    await start.execute({ actorUserId: user.id, sessionId: OTHER_SESSION, attemptSequence: null });
     expect(flows.flowsOf(OTHER_SESSION)[0]?.reauthentication?.linkId).toBe('link-sud');
   });
 
@@ -242,9 +336,9 @@ describe('StartSsoReauthentication', () => {
     flows.seedLink({ id: 'link-sud', userId: user.id, connection: SUD }, 'member-sud');
     find.mockResolvedValue(null);
 
-    await expect(start.execute({ actorUserId: user.id, sessionId: SESSION })).rejects.toMatchObject(
-      { refusal: { reason: 'sso-reauthentication-failed' } },
-    );
+    await expect(
+      start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: null }),
+    ).rejects.toMatchObject({ refusal: { reason: 'sso-reauthentication-failed' } });
     expect(find).toHaveBeenCalledTimes(2);
     expect(flows.state.flows).toHaveLength(0);
   });
@@ -252,9 +346,9 @@ describe('StartSsoReauthentication', () => {
   it('answers that the SSO confirmation failed when the confirmed member no longer holds under the locks', async () => {
     find.mockResolvedValueOnce({ organizationId: NORD.organizationId, memberId: 'new-member' });
 
-    await expect(start.execute({ actorUserId: user.id, sessionId: SESSION })).rejects.toMatchObject(
-      { refusal: { reason: 'sso-reauthentication-failed' } },
-    );
+    await expect(
+      start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: null }),
+    ).rejects.toMatchObject({ refusal: { reason: 'sso-reauthentication-failed' } });
     expect(flows.state.flows).toHaveLength(0);
   });
 
@@ -266,7 +360,7 @@ describe('StartSsoReauthentication', () => {
     });
 
     const refused: unknown = await start
-      .execute({ actorUserId: user.id, sessionId: SESSION })
+      .execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: null })
       .catch((error: unknown) => error);
 
     expect(refused).toMatchObject({ refusal: { reason: 'reauthentication-required' } });
@@ -275,10 +369,12 @@ describe('StartSsoReauthentication', () => {
   });
 
   it('answers unavailable and replaces nothing when the identity provider request cannot be built', async () => {
-    await start.execute({ actorUserId: user.id, sessionId: SESSION });
+    await start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: null });
     authorizationUrl.mockRejectedValueOnce(new Error('metadata unavailable'));
 
-    await expect(start.execute({ actorUserId: user.id, sessionId: SESSION })).resolves.toEqual({
+    await expect(
+      start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: null }),
+    ).resolves.toEqual({
       kind: 'unavailable',
     });
     expect(flows.flowsOf(SESSION).map((flow) => flow.snapshot.stateHash)).toEqual([
@@ -299,7 +395,11 @@ describe('StartSsoReauthentication', () => {
       return Promise.resolve(built);
     });
 
-    const started = await start.execute({ actorUserId: user.id, sessionId: SESSION });
+    const started = await start.execute({
+      actorUserId: user.id,
+      sessionId: SESSION,
+      attemptSequence: null,
+    });
 
     const [flow] = flows.flowsOf(SESSION);
     expect(flow?.snapshot.issuedAtMs).toBe(requestedAt.getTime());
@@ -318,7 +418,9 @@ describe('StartSsoReauthentication', () => {
         }),
       );
 
-      await expect(start.execute({ actorUserId: user.id, sessionId: SESSION })).resolves.toEqual({
+      await expect(
+        start.execute({ actorUserId: user.id, sessionId: SESSION, attemptSequence: null }),
+      ).resolves.toEqual({
         kind: 'unavailable',
       });
     }

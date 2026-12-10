@@ -985,6 +985,76 @@ describe('identity-service authentication flows', () => {
       expect(await sessionFlows()).toEqual(flowsBefore);
       if (liveMember !== undefined) liveMemberships.set(membershipKey, liveMember);
 
+      // A start the browser gave up on but that arrives after a newer one replaces nothing.
+      const sequences = () =>
+        systemQuery<{ id: string; sequence: string | null }>(
+          `select id, reauthentication_attempt_sequence::text as sequence
+             from federated_sign_in_flows
+            where jsonb_exists(state, 'reauthentication')
+              and state -> 'reauthentication' ->> 'sessionId' = $1`,
+          [session.session.id],
+        );
+      const newer = await post(base, { attemptSequence: 1_796_900_002_000 }, user(accountId));
+      expect(newer.status).toBe(200);
+      secrets.push(
+        StartSsoReauthenticationInternalResponse.parse(newer.body as unknown).browserBinding,
+      );
+      const kept = await sequences();
+      expect(kept).toEqual([{ id: expect.any(String) as string, sequence: '1796900002000' }]);
+      const late = await post(base, { attemptSequence: 1_796_900_001_000 }, user(accountId));
+      expect(late.status).toBe(409);
+      expect(late.body).toMatchObject({ code: 'auth.sso-reauthentication-superseded' });
+      expect(await sequences()).toEqual(kept);
+      // The newer flow has reached its expiry, and a SAML callback that holds it extends it while
+      // the late start runs: the start waits for the flow, reads the extended expiry and is still
+      // refused, instead of replacing the flow the callback has just renewed.
+      const newerId = kept[0]?.id;
+      await migrator.query(
+        `update federated_sign_in_flows set expires_at = now() - interval '1 second' where id = $1`,
+        [newerId],
+      );
+      const callback = await migrator.connect();
+      let delayedStart: Promise<Response> | undefined;
+      try {
+        await callback.query('begin');
+        await callback.query('select 1 from federated_sign_in_flows where id = $1 for update', [
+          newerId,
+        ]);
+        delayedStart = post(base, { attemptSequence: 1_796_900_001_000 }, user(accountId));
+        await vi.waitFor(
+          async () => {
+            const [row] = await systemQuery<{ waiting: number }>(
+              'select count(*)::int as waiting from pg_locks where not granted',
+            );
+            expect(row?.waiting).toBeGreaterThanOrEqual(1);
+          },
+          { timeout: 10_000, interval: 25 },
+        );
+        await callback.query(
+          `update federated_sign_in_flows set expires_at = now() + interval '5 minutes' where id = $1`,
+          [newerId],
+        );
+        await callback.query('commit');
+      } finally {
+        await callback.query('rollback').catch(() => undefined);
+        callback.release();
+      }
+      const extended = await delayedStart;
+      expect(extended.status).toBe(409);
+      expect(extended.body).toMatchObject({ code: 'auth.sso-reauthentication-superseded' });
+      expect(await sequences()).toEqual(kept);
+      // A gateway that sends no body starts without order and replaces the newer flow, as before.
+      const unordered = await request(app.getHttpServer())
+        .post(base)
+        .set('Authorization', await bearer(user(accountId)));
+      expect(unordered.status).toBe(200);
+      secrets.push(
+        StartSsoReauthenticationInternalResponse.parse(unordered.body as unknown).browserBinding,
+      );
+      expect(await sequences()).toEqual([{ id: expect.any(String) as string, sequence: null }]);
+      const malformed = await post(base, { attemptSequence: 0 }, user(accountId));
+      expect(malformed.status).toBe(400);
+
       // A SAML sign-in answered with a second factor names its link as well.
       const backupCode = await enrollFederatedAccount(accountId);
       const again = await startFederated({

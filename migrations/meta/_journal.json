@@ -155,6 +155,13 @@
       "when": 1796855677837,
       "tag": "0021_sso_reauthentication",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1796897776867,
+      "tag": "0022_sso_reauthentication_attempt_sequence",
+      "breakpoints": true
     }
   ]
 }

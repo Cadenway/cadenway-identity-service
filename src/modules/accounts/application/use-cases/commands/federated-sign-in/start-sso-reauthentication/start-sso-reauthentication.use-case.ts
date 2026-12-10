@@ -38,6 +38,9 @@ interface Attempt {
   /** The session of the request, in lower case. */
   readonly sessionId: string;
 
+  /** The `attemptSequence` of the start, or `null` without one. */
+  readonly attemptSequence: number | null;
+
   /** The member organization-service confirmed for the candidate link. */
   readonly memberId: string;
 
@@ -68,6 +71,14 @@ interface Attempt {
  * `sso-and-authenticator-app` (the local copy of the memberships has not caught up with
  * organization-service yet), and `auth.reauthentication-required` with the current methods when they
  * changed meanwhile. Starting neither opens nor extends the window.
+ *
+ * A start that carries an `attemptSequence` lower than that of a flow of the session still kept (the
+ * end of its flow or receipt not reached) is older than that flow: after the checks of the account
+ * and the session, it answers `auth.sso-reauthentication-superseded` and replaces nothing, so a start
+ * the browser gave up on but that arrives late cannot delete a newer flow. It is checked before the
+ * memberships are read and again under the locks, where every start of the session is serialized by
+ * the locks of the account and the session. A start without one, or with one at least as high,
+ * replaces the previous flows; a flow started without one holds no order.
  */
 export class StartSsoReauthentication {
   // #region Constructor
@@ -87,12 +98,14 @@ export class StartSsoReauthentication {
    * Commits the open flow and returns the redirect, or `unavailable`, nothing replaced, when the
    * authority of the selected link cannot build its request.
    *
-   * @throws {AccountRefusal} `session.not-found`, `auth.reauthentication-required` or, when no
-   * link passed the authoritative check, `auth.sso-reauthentication-failed`.
+   * @throws {AccountRefusal} `session.not-found`, `auth.reauthentication-required`,
+   * `auth.sso-reauthentication-superseded` when a newer flow of the session is kept or, when no link
+   * passed the authoritative check, `auth.sso-reauthentication-failed`.
    * @throws {MembershipUnverifiable} When the membership of the selected link cannot be read.
    */
   public async execute(input: StartSsoReauthenticationInput): Promise<StartSocialSignInOutput> {
     const sessionId = input.sessionId.toLowerCase();
+    const { attemptSequence } = input;
     const candidates = await this.unitOfWork.run(async (store) => {
       const refusal = await this.refusal(store, input.actorUserId, sessionId, false);
       if (refusal !== null) throw new AccountRefusal(refusal);
@@ -111,7 +124,7 @@ export class StartSsoReauthentication {
         return await this.unitOfWork.run((store) =>
           this.open(
             store,
-            { userId: input.actorUserId, sessionId, memberId, issued },
+            { userId: input.actorUserId, sessionId, attemptSequence, memberId, issued },
             link,
             authority,
           ),
@@ -158,8 +171,25 @@ export class StartSsoReauthentication {
   }
 
   /**
+   * `auth.sso-reauthentication-superseded` when a flow of the session still kept was started with a
+   * higher `attemptSequence` than this start; `null` otherwise, and always for a start without one.
+   */
+  private async superseded(
+    store: SsoReauthenticationStore,
+    sessionId: string,
+    attemptSequence: number | null,
+  ): Promise<Refusal | null> {
+    if (attemptSequence === null) return null;
+    const newest = await store.newestAttemptSequence(sessionId, this.clock.now().getTime());
+    return newest !== null && attemptSequence < newest
+      ? { reason: 'sso-reauthentication-superseded' }
+      : null;
+  }
+
+  /**
    * Under the locks of the account, the session, the flows of the session, the link and the
-   * membership, in that order, checks the link again, builds its `AuthnRequest` with
+   * membership, in that order, refuses a start older than a kept flow of the session, checks the
+   * link again, builds its `AuthnRequest` with
    * `ForceAuthn="true"` and commits the flow that replaces the previous ones of the session. The
    * flow is issued at the `IssueInstant` the request states, so that the freshness the callback
    * requires starts at that very instant whatever the insert takes, and it binds the member
@@ -171,8 +201,14 @@ export class StartSsoReauthentication {
     candidate: SamlLinkRecord,
     authority: SamlSignInConnection,
   ): Promise<StartSocialSignInOutput> {
-    const { userId, sessionId, memberId, issued } = attempt;
-    const refusal = await this.refusal(store, userId, sessionId, true);
+    const { userId, sessionId, attemptSequence, memberId, issued } = attempt;
+    // After the membership checks, as the contract orders the refusals. The locks of the account
+    // and the session serialize the starts of the session, and the flows of the session are locked
+    // before their expiry is read, so neither a newer start nor a callback that extends a flow can
+    // commit between this check and the replacement.
+    const refusal =
+      (await this.refusal(store, userId, sessionId, true)) ??
+      (await this.superseded(store, sessionId, attemptSequence));
     if (refusal !== null) throw new AccountRefusal(refusal);
     // The flows are locked before the link, as the callback and the finish take them.
     await store.deleteSessionFlows(sessionId);
@@ -219,7 +255,7 @@ export class StartSsoReauthentication {
       if (error instanceof FederatedSignInRefusedError) throw new LinkNoLongerQualifies();
       throw error;
     }
-    await store.insertFlow(flow);
+    await store.insertFlow(flow, attemptSequence);
     return {
       kind: 'started',
       authorizationUrl: request.url.href,

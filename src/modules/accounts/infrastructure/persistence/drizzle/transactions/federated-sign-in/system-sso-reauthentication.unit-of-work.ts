@@ -46,7 +46,10 @@ export class SystemSsoReauthenticationUnitOfWork implements SsoReauthenticationU
             return id;
           },
           deleteSessionFlows: (sessionId) => flows.deleteReauthenticationFlows(sessionId),
-          insertFlow: (flow) => flows.insert(flow),
+          insertFlow: (flow, attemptSequence) =>
+            flows.insertReauthentication(flow, attemptSequence),
+          newestAttemptSequence: (sessionId, nowMs) =>
+            flows.newestReauthenticationAttemptSequence(sessionId, new Date(nowMs)),
           findFlowByReceiptHash: (hash) => flows.findReauthenticationByReceiptHash(hash),
           saveFlow: (flow, version) => flows.save(flow, version),
           lockSamlLink: async (userId, linkId, connection) => {

@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import {
+  bigint,
   boolean,
   check,
   index,
@@ -40,6 +41,14 @@ export const federatedSignInFlows = pgTable(
     clientId: text('client_id'),
     /** Language of an explicitly accepted social sign-up, or null for sign-in and link flows. */
     signupLanguage: text('signup_language'),
+    /**
+     * The `attemptSequence` of the start of a re-authentication flow, which a start with a lower
+     * one cannot replace while the row is kept; `null` for a start without one and for every other
+     * flow. Kept out of `state` for the same reason as `accountLabel`.
+     */
+    reauthenticationAttemptSequence: bigint('reauthentication_attempt_sequence', {
+      mode: 'number',
+    }),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     version: integer('version').notNull().default(1),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -74,6 +83,10 @@ export const federatedSignInFlows = pgTable(
     check(
       'federated_sign_in_flows_signup_language_check',
       sql`${table.signupLanguage} is null or char_length(${table.signupLanguage}) between 1 and 35`,
+    ),
+    check(
+      'federated_sign_in_flows_reauthentication_attempt_sequence_check',
+      sql`${table.reauthenticationAttemptSequence} is null or (${table.reauthenticationAttemptSequence} between 1 and 9007199254740991 and jsonb_exists(${table.state}, 'reauthentication'))`,
     ),
   ],
 );

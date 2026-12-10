@@ -117,6 +117,61 @@ export class DrizzleFederatedSignInFlowRepository {
   }
 
   /**
+   * Inserts the open flow of a re-authentication start with its `attemptSequence`, or `null` for a
+   * start without one.
+   */
+  public async insertReauthentication(
+    flow: FederatedSignInFlow,
+    attemptSequence: number | null,
+  ): Promise<void> {
+    const state = flow.snapshot;
+    if (state.phase.kind !== 'open' || state.reauthentication === undefined) {
+      throw new Error('Only an open re-authentication flow can be inserted here.');
+    }
+    await this.scope.db.insert(federatedSignInFlows).values({
+      id: state.id,
+      stateHash: state.stateHash,
+      state,
+      expiresAt: new Date(state.expiresAtMs),
+      reauthenticationAttemptSequence: attemptSequence,
+    });
+  }
+
+  /**
+   * The highest `attemptSequence` of the re-authentication flows of the session whose row is kept
+   * past `now` (`expires_at`, the end of the flow or of its receipt), or `null`. Locks every
+   * re-authentication flow of the session, through
+   * `federated_sign_in_flows_reauthentication_session_index`. The caller holds the locks of the
+   * account and the session, which every start of the session takes first.
+   */
+  public async newestReauthenticationAttemptSequence(
+    sessionId: string,
+    now: Date,
+  ): Promise<number | null> {
+    // Every flow of the session is locked, expired or not, before its expiry is compared: a
+    // callback that extends a flow past `now` commits first, and its new expiry is the one read.
+    const rows = await this.scope.db
+      .select({
+        attemptSequence: federatedSignInFlows.reauthenticationAttemptSequence,
+        expiresAt: federatedSignInFlows.expiresAt,
+      })
+      .from(federatedSignInFlows)
+      .where(
+        and(
+          sql`jsonb_exists(${federatedSignInFlows.state}, 'reauthentication')`,
+          sql`(${federatedSignInFlows.state} -> 'reauthentication' ->> 'sessionId') = ${sessionId}`,
+        ),
+      )
+      .for('update');
+    let newest: number | null = null;
+    for (const { attemptSequence, expiresAt } of rows) {
+      if (attemptSequence === null || expiresAt.getTime() <= now.getTime()) continue;
+      newest = newest === null ? attemptSequence : Math.max(newest, attemptSequence);
+    }
+    return newest;
+  }
+
+  /**
    * Deletes the re-authentication flows of a session, through
    * `federated_sign_in_flows_reauthentication_session_index`, waiting for a callback or finish that
    * holds one of them.

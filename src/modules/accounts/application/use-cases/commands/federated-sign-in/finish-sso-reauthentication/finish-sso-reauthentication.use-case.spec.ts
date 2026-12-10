@@ -62,7 +62,7 @@ describe('FinishSsoReauthentication', () => {
       userId: user.id,
     },
   ): Promise<string> {
-    await start.execute({ actorUserId: user.id, sessionId });
+    await start.execute({ actorUserId: user.id, sessionId, attemptSequence: null });
     const [flow] = flows.flowsOf(sessionId);
     if (flow === undefined) throw new Error('The start committed no flow.');
     const connection = flow.snapshot.connection;

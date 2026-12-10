@@ -3,7 +3,10 @@ import type {
   ReauthenticationEmailCodeSent,
   RecentAuthentication,
 } from '@cadenway/contracts/types/internal/identity-service';
-import { FinishSsoReauthenticationInternalBody } from '@cadenway/contracts/validators/internal/identity-service';
+import {
+  FinishSsoReauthenticationInternalBody,
+  StartSsoReauthenticationInternalBody,
+} from '@cadenway/contracts/validators/internal/identity-service';
 import {
   getOrganizationContext,
   InternalAccess,
@@ -192,10 +195,13 @@ export class ReauthenticationController {
    * `POST .../{sessionId}/reauthentication/sso`: the identity provider URL of a SAML
    * `AuthnRequest` with `ForceAuthn="true"` and the browser binding of the flow;
    * `403 auth.reauthentication-required`, `404 session.not-found`,
+   * `409 auth.sso-reauthentication-superseded` when a newer flow of the session is kept,
    * `422 auth.sso-reauthentication-failed` when no SAML link passed the membership check of
-   * organization-service, `503 organization.unavailable` or `auth.federated-unavailable`.
+   * organization-service, `503 organization.unavailable` or `auth.federated-unavailable`. The body
+   * is optional: a gateway that sends none starts without `attemptSequence`, as before.
    *
    * @param path - The session of the request.
+   * @param body - The optional body, with the `attemptSequence` of the public start.
    * @param response - The response, for `Retry-After`.
    * @returns The redirect, the browser binding and the expiry of the flow.
    */
@@ -204,11 +210,17 @@ export class ReauthenticationController {
   @Header('Cache-Control', 'private, no-store')
   public async startSso(
     @Param() path: ReauthenticatePath,
+    @Body(new ZodValidationPipe(StartSsoReauthenticationInternalBody.optional()))
+    body: z.output<typeof StartSsoReauthenticationInternalBody> | undefined,
     @Res({ passthrough: true }) response: Response,
   ): Promise<FederatedFlowStarted> {
     const actor: string = actorUserId();
     const result = await answerSsoRefusals(response, () =>
-      this.startSsoReauthentication.execute({ actorUserId: actor, sessionId: path.sessionId }),
+      this.startSsoReauthentication.execute({
+        actorUserId: actor,
+        sessionId: path.sessionId,
+        attemptSequence: body?.attemptSequence ?? null,
+      }),
     );
     if (result.kind !== 'started') {
       throw new ProblemException({ status: 503, code: 'auth.federated-unavailable' });
