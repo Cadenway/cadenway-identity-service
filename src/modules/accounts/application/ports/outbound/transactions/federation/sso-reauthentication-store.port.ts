@@ -18,8 +18,17 @@ export interface SsoReauthenticationStore extends AccountsStore {
    */
   deleteSessionFlows(sessionId: string): Promise<void>;
 
-  /** Inserts an open flow under its unique state digest. */
-  insertFlow(flow: FederatedSignInFlow): Promise<void>;
+  /**
+   * Inserts an open flow under its unique state digest, with the `attemptSequence` of its start, or
+   * `null` for a start without one.
+   */
+  insertFlow(flow: FederatedSignInFlow, attemptSequence: number | null): Promise<void>;
+
+  /**
+   * The highest `attemptSequence` among the re-authentication flows of the session still kept at
+   * `nowMs` (the end of their flow or receipt not yet reached), or `null` when none holds one.
+   */
+  newestAttemptSequence(sessionId: string, nowMs: number): Promise<number | null>;
 
   /**
    * Locks the re-authentication flow selected by its receipt digest; a sign-in or link receipt is

@@ -273,6 +273,13 @@ least 15 minutes, or until no re-authentication flow remains unexpired
 (`federated_sign_in_flows` rows with a `reauthentication` key and `expires_at > now()`, see
 `docs/development.md`).
 
+Migration 0022 adds, under a 5-second lock timeout and without a table scan, nullable
+`reauthentication_attempt_sequence` to `federated_sign_in_flows`, the `attemptSequence` of the start
+of a re-authentication flow, with a check added `NOT VALID` (positive, at most 2^53 - 1, only on a
+re-authentication flow). Existing rows hold null, a flow without order. An older binary neither
+reads nor writes it and keeps working after a rollback; a rolled-back release ignores the order, as
+before this column.
+
 The deletion, avatar expiry, federation expiry and authentication counter queues live in the
 `pgboss` schema of `@cadenway/nest-jobs`, provisioned by `src/migrate.ts`. The avatar, federation
 and authentication counter sweeps have no payload.
@@ -390,7 +397,12 @@ When no link holds, it creates no flow and answers `422 auth.sso-reauthenticatio
 account still confirms with SSO (the local copy has not caught up with organization-service), or
 `403 auth.reauthentication-required` with the current methods when they changed meanwhile. It
 commits a flow bound to the account, the session, that link and the member organization-service
-confirmed, which replaces the previous re-authentication flows of the session. Its `AuthnRequest`
+confirmed, which replaces the previous re-authentication flows of the session, unless the start is
+older than one of them: a start whose optional `attemptSequence` is lower than that of a flow of the
+session still kept (`expires_at` not reached) answers `409 auth.sso-reauthentication-superseded`
+and replaces nothing, checked after the account and the session, before the memberships are read
+and again under the locks that serialize the starts of the session. A start without one, or with
+one at least as high, replaces; a flow started without one holds no order. Its `AuthnRequest`
 carries `ForceAuthn="true"` and is built before the flow is issued, at the very `IssueInstant` the
 request states (read back from the request); when it cannot be built nothing is replaced. The SAML
 callback verifies the response as for a sign-in and additionally requires an `AuthnInstant` no

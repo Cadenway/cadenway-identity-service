@@ -19,8 +19,12 @@ interface StoredSamlLink extends SamlLinkRecord {
 /** The state the fake keeps besides the accounts, copied by every transaction. */
 interface SsoReauthenticationState {
   // #region Properties
-  /** The flows with their versions. */
-  readonly flows: { flow: FederatedSignInFlow; version: number }[];
+  /** The flows with their versions and the `attemptSequence` of their start. */
+  readonly flows: {
+    flow: FederatedSignInFlow;
+    version: number;
+    readonly attemptSequence: number | null;
+  }[];
 
   /** The SAML links, the most recently used first. */
   readonly links: StoredSamlLink[];
@@ -104,9 +108,20 @@ export class InMemorySsoReauthentication implements SsoReauthenticationUnitOfWor
           draft.flows.splice(0, draft.flows.length, ...kept);
           return Promise.resolve();
         },
-        insertFlow: (flow) => {
-          draft.flows.push({ flow, version: 1 });
+        insertFlow: (flow, attemptSequence) => {
+          draft.flows.push({ flow, version: 1, attemptSequence });
           return Promise.resolve();
+        },
+        newestAttemptSequence: (sessionId, nowMs) => {
+          const kept = draft.flows
+            .filter(
+              ({ flow, attemptSequence }) =>
+                flow.reauthentication?.sessionId === sessionId &&
+                flow.retainUntilMs > nowMs &&
+                attemptSequence !== null,
+            )
+            .map(({ attemptSequence }) => attemptSequence ?? 0);
+          return Promise.resolve(kept.length === 0 ? null : Math.max(...kept));
         },
         findFlowByReceiptHash: (hash) => {
           const entry = draft.flows.find(
@@ -152,6 +167,13 @@ export class InMemorySsoReauthentication implements SsoReauthenticationUnitOfWor
     return this.state.flows
       .filter(({ flow }) => flow.reauthentication?.sessionId === sessionId)
       .map(({ flow }) => flow);
+  }
+
+  /** The `attemptSequence` of each committed re-authentication flow of a session. */
+  public attemptSequencesOf(sessionId: string): readonly (number | null)[] {
+    return this.state.flows
+      .filter(({ flow }) => flow.reauthentication?.sessionId === sessionId)
+      .map(({ attemptSequence }) => attemptSequence);
   }
 
   /** Revokes a link, as an unlink or an organization change would. */

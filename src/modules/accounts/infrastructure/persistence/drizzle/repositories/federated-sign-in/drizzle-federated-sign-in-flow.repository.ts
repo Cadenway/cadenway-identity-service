@@ -1,5 +1,5 @@
 import type { TransactionScope } from '@cadenway/nest-common/database';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 
 import { FederatedSignInFlow } from '../../../../../domain/aggregates/federated-sign-in/federated-sign-in-flow.aggregate.js';
 import { federatedSignInFlows } from '../../schemas/federated-sign-in/federated-sign-in-flow.schema.js';
@@ -114,6 +114,54 @@ export class DrizzleFederatedSignInFlowRepository {
       .limit(1)
       .for('update');
     return this.restore(rows[0]);
+  }
+
+  /**
+   * Inserts the open flow of a re-authentication start with its `attemptSequence`, or `null` for a
+   * start without one.
+   */
+  public async insertReauthentication(
+    flow: FederatedSignInFlow,
+    attemptSequence: number | null,
+  ): Promise<void> {
+    const state = flow.snapshot;
+    if (state.phase.kind !== 'open' || state.reauthentication === undefined) {
+      throw new Error('Only an open re-authentication flow can be inserted here.');
+    }
+    await this.scope.db.insert(federatedSignInFlows).values({
+      id: state.id,
+      stateHash: state.stateHash,
+      state,
+      expiresAt: new Date(state.expiresAtMs),
+      reauthenticationAttemptSequence: attemptSequence,
+    });
+  }
+
+  /**
+   * The highest `attemptSequence` of the re-authentication flows of the session whose row is kept
+   * past `now` (`expires_at`, the end of the flow or of its receipt), or `null`. The caller holds
+   * the locks of the account and the session, which every start of the session takes first.
+   */
+  public async newestReauthenticationAttemptSequence(
+    sessionId: string,
+    now: Date,
+  ): Promise<number | null> {
+    const rows = await this.scope.db
+      .select({
+        newest: sql<
+          string | null
+        >`max(${federatedSignInFlows.reauthenticationAttemptSequence})::text`,
+      })
+      .from(federatedSignInFlows)
+      .where(
+        and(
+          sql`jsonb_exists(${federatedSignInFlows.state}, 'reauthentication')`,
+          sql`(${federatedSignInFlows.state} -> 'reauthentication' ->> 'sessionId') = ${sessionId}`,
+          gt(federatedSignInFlows.expiresAt, now),
+        ),
+      );
+    const newest = rows[0]?.newest ?? null;
+    return newest === null ? null : Number(newest);
   }
 
   /**

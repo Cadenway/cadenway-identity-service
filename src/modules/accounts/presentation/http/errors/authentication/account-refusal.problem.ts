@@ -115,6 +115,8 @@ function shapeOf(refusal: Refusal): ProblemShape {
     case 'sso-reauthentication-expired':
     case 'sso-reauthentication-failed':
       return { status: 422, code: `auth.${refusal.reason}` };
+    case 'sso-reauthentication-superseded':
+      return { status: 409, code: 'auth.sso-reauthentication-superseded' };
     case 'provider-link-cancelled':
     case 'provider-link-failed':
       return {
