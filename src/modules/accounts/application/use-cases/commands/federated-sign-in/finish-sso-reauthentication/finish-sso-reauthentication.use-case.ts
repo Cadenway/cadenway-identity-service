@@ -28,6 +28,9 @@ import type { FinishSsoReauthenticationInput } from './finish-sso-reauthenticati
 /** The connection and the link a consumed receipt of a verified assertion is bound to. */
 interface Verified {
   // #region Properties
+  /** The consumed flow. */
+  readonly flowId: string;
+
   /** The SAML connection of the flow. */
   readonly connection: SamlLinkRecord['connection'];
 
@@ -88,6 +91,7 @@ export class FinishSsoReauthentication {
    */
   public execute(input: FinishSsoReauthenticationInput): Promise<RecentAuthentication> {
     return this.finish(input, {
+      requiresKeptFlow: false,
       accepts: (approval) => approval === undefined,
       afterAccountLock: () => Promise.resolve(),
       record: (_store, userId, sessionId, method) =>
@@ -170,11 +174,17 @@ export class FinishSsoReauthentication {
     if (redemption.outcome === 'failed') return { reason: 'sso-reauthentication-failed' };
     const connection = located.flow.snapshot.connection;
     if (connection.provider !== 'saml') throw new Error('A re-authentication flow is always SAML.');
-    return { connection, linkId: redemption.linkId, memberId: redemption.memberId };
+    return {
+      flowId: located.flow.snapshot.id,
+      connection,
+      linkId: redemption.linkId,
+      memberId: redemption.memberId,
+    };
   }
 
   /**
-   * Under the locks of the account and the session, then of the bound link and the local
+   * Under the locks of the account and the session, then of the flow when the recorder requires it
+   * still kept, then of the bound link and the local
    * membership, requires organization-service and the local copy to both name the member bound at
    * the start, then checks the method of the account and its authenticator code, and records the
    * proof. A wrong code is committed with its count.
@@ -192,6 +202,10 @@ export class FinishSsoReauthentication {
     await recorder.afterAccountLock(user.id);
     if ((await this.sessions.check(user.id, sessionId, true)) === 'not-found') {
       throw new AccountRefusal({ reason: 'session-not-found' });
+    }
+    // A newer start of the session deleted the flow while its membership was read.
+    if (recorder.requiresKeptFlow && !(await store.lockFlow(verified.flowId))) {
+      return { reason: 'sso-reauthentication-expired' };
     }
     const failed: Refusal = { reason: 'sso-reauthentication-failed' };
     // The member confirmed at the start: a member removed and added again is another member.

@@ -189,6 +189,24 @@ export class DrizzleDesktopHandoffSsoFlowRepository {
   }
 
   /**
+   * Method lock
+   *
+   * @description
+   * Locks a flow by its id.
+   *
+   * @param {string} id - The flow.
+   * @returns {Promise<boolean>} Whether it is still kept.
+   */
+  public async lock(id: string): Promise<boolean> {
+    const rows = await this.db
+      .select({ id: flows.id })
+      .from(flows)
+      .where(eq(flows.id, id))
+      .for('update');
+    return rows.length > 0;
+  }
+
+  /**
    * Method deleteSessionFlows
    *
    * @description

@@ -171,6 +171,21 @@ export class DrizzleFederatedSignInFlowRepository {
     return newest;
   }
 
+  /** Locks a re-authentication flow by its id; whether it is still kept. */
+  public async lockReauthentication(id: string): Promise<boolean> {
+    const rows = await this.scope.db
+      .select({ id: federatedSignInFlows.id })
+      .from(federatedSignInFlows)
+      .where(
+        and(
+          eq(federatedSignInFlows.id, id),
+          sql`jsonb_exists(${federatedSignInFlows.state}, 'reauthentication')`,
+        ),
+      )
+      .for('update');
+    return rows.length > 0;
+  }
+
   /**
    * Deletes the re-authentication flows of a session, through
    * `federated_sign_in_flows_reauthentication_session_index`, waiting for a callback or finish that

@@ -76,6 +76,7 @@ type FlowsOfStore = Pick<
   | 'newestAttemptSequence'
   | 'findFlowByReceiptHash'
   | 'saveFlow'
+  | 'lockFlow'
 >;
 
 /**
@@ -97,6 +98,7 @@ function reauthenticationFlows(flows: DrizzleFederatedSignInFlowRepository): Flo
       flows.newestReauthenticationAttemptSequence(sessionId, new Date(nowMs)),
     findFlowByReceiptHash: (hash) => flows.findReauthenticationByReceiptHash(hash),
     saveFlow: (flow, version) => flows.save(flow, version),
+    lockFlow: (flowId) => flows.lockReauthentication(flowId),
   };
 }
 
@@ -119,5 +121,6 @@ function approvalFlows(flows: DrizzleDesktopHandoffSsoFlowRepository): FlowsOfSt
       flows.newestAttemptSequence(sessionId, new Date(nowMs)),
     findFlowByReceiptHash: (hash) => flows.findByReceiptHash(hash),
     saveFlow: (flow, version) => flows.save(flow, version),
+    lockFlow: (flowId) => flows.lock(flowId),
   };
 }

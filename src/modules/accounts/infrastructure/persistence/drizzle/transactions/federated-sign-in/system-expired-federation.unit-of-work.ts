@@ -17,7 +17,8 @@ export class SystemExpiredFederationUnitOfWork implements ExpiredFederationUnitO
   // #region Methods
   /**
    * Deletes only the indexed rows past their deadline, leaving concurrent callbacks alone; the
-   * company SSO flows of the desktop approvals count among the flows.
+   * company SSO flows of the desktop approvals count among the flows and share their limit, taking
+   * what the federated flows left of it.
    */
   public deleteBatch(limit: number): Promise<PurgeExpiredFederationOutput> {
     return this.runner.run(async ({ db }) => {
@@ -46,6 +47,12 @@ export class SystemExpiredFederationUnitOfWork implements ExpiredFederationUnitO
             .limit(limit)
             .for('update', { skipLocked: true }),
         );
+      const deletedFlows = await db
+        .with(expiredFlows)
+        .delete(flows)
+        .where(inArray(flows.id, db.select({ id: expiredFlows.id }).from(expiredFlows)));
+      // The desktop approval flows share the budget of the flows: what the federated flows left.
+      const approvalBudget = limit - (deletedFlows.rowCount ?? 0);
       const expiredApprovalFlows = db
         .$with('expired_approval_flows')
         .as(
@@ -54,22 +61,21 @@ export class SystemExpiredFederationUnitOfWork implements ExpiredFederationUnitO
             .from(desktopApprovalFlows)
             .where(lte(desktopApprovalFlows.expiresAt, now))
             .orderBy(asc(desktopApprovalFlows.expiresAt), asc(desktopApprovalFlows.id))
-            .limit(limit)
+            .limit(approvalBudget)
             .for('update', { skipLocked: true }),
         );
-      const deletedFlows = await db
-        .with(expiredFlows)
-        .delete(flows)
-        .where(inArray(flows.id, db.select({ id: expiredFlows.id }).from(expiredFlows)));
-      const deletedApprovalFlows = await db
-        .with(expiredApprovalFlows)
-        .delete(desktopApprovalFlows)
-        .where(
-          inArray(
-            desktopApprovalFlows.id,
-            db.select({ id: expiredApprovalFlows.id }).from(expiredApprovalFlows),
-          ),
-        );
+      const deletedApprovalFlows =
+        approvalBudget <= 0
+          ? { rowCount: 0 }
+          : await db
+              .with(expiredApprovalFlows)
+              .delete(desktopApprovalFlows)
+              .where(
+                inArray(
+                  desktopApprovalFlows.id,
+                  db.select({ id: expiredApprovalFlows.id }).from(expiredApprovalFlows),
+                ),
+              );
       // The replay guard stores a deadline that already includes its safety margin.
       const deletedAssertions = await db
         .with(expiredAssertions)

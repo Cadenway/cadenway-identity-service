@@ -42,6 +42,7 @@ describe('FinishDesktopHandoffSsoApproval', () => {
   let reauthentication: StartSsoReauthentication;
   let finish: FinishSsoReauthentication;
   let issued: number;
+  let duringMembershipRead: (() => Promise<void>) | null;
 
   /** Completes the newest flow of the session as the SAML callback does, for the bound link. */
   function callback(): string {
@@ -92,10 +93,15 @@ describe('FinishDesktopHandoffSsoApproval', () => {
     sessions.seed(SESSION, user.id, null);
     flows.seedLink({ id: 'link-nord', userId: user.id, connection: NORD }, 'member-nord');
     const memberships = {
-      find: (organizationId: string) =>
-        Promise.resolve<SamlMembership | null>({ organizationId, memberId: 'member-nord' }),
+      find: async (organizationId: string): Promise<SamlMembership | null> => {
+        const between = duringMembershipRead;
+        duringMembershipRead = null;
+        await between?.();
+        return { organizationId, memberId: 'member-nord' };
+      },
     };
     issued = 0;
+    duringMembershipRead = null;
     const credentials = {
       issue: () => {
         issued += 1;
@@ -165,6 +171,47 @@ describe('FinishDesktopHandoffSsoApproval', () => {
     await expect(
       approval().execute({ actorUserId: user.id, sessionId: SESSION, receipt, code: null }),
     ).rejects.toMatchObject({ refusal: { reason: 'sso-reauthentication-expired' } });
+  });
+
+  it('refuses a finish superseded by a newer start, and keeps the newer approval', async () => {
+    const newer = 'Zm9vYmFyYmF6cXV4cXV1eGNvcmdlZ3JhdWx0Z2FycGx5';
+    await start.execute({
+      actorUserId: user.id,
+      sessionId: SESSION,
+      codeChallenge: CHALLENGE,
+      attemptSequence: 1,
+    });
+    const olderReceipt = callback();
+    const newerApproval: { id?: string } = {};
+    duringMembershipRead = async () => {
+      await start.execute({
+        actorUserId: user.id,
+        sessionId: SESSION,
+        codeChallenge: newer,
+        attemptSequence: 2,
+      });
+      const newerReceipt = callback();
+      const recorded = await approval().execute({
+        actorUserId: user.id,
+        sessionId: SESSION,
+        receipt: newerReceipt,
+        code: null,
+      });
+      newerApproval.id = recorded.approvalId;
+    };
+
+    await expect(
+      approval().execute({
+        actorUserId: user.id,
+        sessionId: SESSION,
+        receipt: olderReceipt,
+        code: null,
+      }),
+    ).rejects.toMatchObject({ refusal: { reason: 'sso-reauthentication-expired' } });
+    expect(newerApproval.id).toBeDefined();
+    expect(accounts.state.handoffApprovals).toMatchObject([
+      { id: newerApproval.id, codeChallenge: newer },
+    ]);
   });
 
   it('consumes the receipt of a flow of another epoch, and records nothing', async () => {

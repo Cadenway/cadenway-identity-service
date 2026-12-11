@@ -144,6 +144,8 @@ export class FinishDesktopHandoffSsoApproval {
       return accepted;
     };
     return {
+      // A finish superseded by a newer start of the session never replaces the newer approval.
+      requiresKeptFlow: true,
       accepts: (approval: ApprovalFlowTerms | undefined): boolean => {
         if (approval?.epoch !== epoch) {
           return false;

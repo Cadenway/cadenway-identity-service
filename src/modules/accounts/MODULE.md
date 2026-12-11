@@ -315,7 +315,9 @@ The deletion, avatar expiry, federation expiry and authentication counter queues
 `pgboss` schema of `@cadenway/nest-jobs`, provisioned by `src/migrate.ts`. The avatar, federation
 and authentication counter sweeps have no payload.
 Every UTC minute, the federation sweep handles up to four transactions of at most 250 expired
-flows and 250 eligible assertion markers each, skipping rows locked by other transactions.
+flows and 250 eligible assertion markers each, skipping rows locked by other transactions. The
+desktop approval flows share the 250 flows of a transaction: they take what the federated flows
+left.
 
 The `account.authentication-counter-sweep` removes counters that have been inactive for at least
 24 hours, including addresses without an account. It preserves active password lockouts and skips
@@ -839,8 +841,10 @@ the sessions, api-tokens and memberships modules join the transaction of the use
   completes it with a receipt of `purpose: desktop-handoff-approval`, and the finish
   (`FinishSsoReauthentication.finish` with a `FlowProofRecorder`) consumes the receipt, refuses a
   flow of another epoch or a re-authentication flow as `auth.sso-reauthentication-expired`, and in
-  its last transaction locks the account, the generation and the session and records the approval
-  of the challenge of the flow, as above. The re-authentication finish accepts no desktop approval
+  its last transaction locks the account, the generation and the session, then the flow, refuses
+  a flow a newer start of the session deleted while the membership was read
+  (`auth.sso-reauthentication-expired`), and records the approval of the challenge of the flow, as
+  above. The re-authentication finish accepts no desktop approval
   flow. The issue locks the
   account, the generation and the session, then deletes the approval it names only when the
   session, the challenge, the generation, the epoch and the expiry all match, and stores the hash
@@ -1147,7 +1151,8 @@ the sessions, api-tokens and memberships modules join the transaction of the use
   the company SSO against a signed SAML identity provider: the flow stored apart, the receipt of
   `purpose: desktop-handoff-approval` that neither the re-authentication finish nor a replay takes,
   no window opened, the code issued and redeemed; a re-authentication receipt refused and still
-  usable for its window; a flow of another epoch refused; and the refusals of the start, its
+  usable for its window; a flow of another epoch refused; a finish superseded by a newer start while it read the membership
+  refused, the newer approval kept; and the refusals of the start, its
   `attemptSequence` ordered apart from the re-authentication flows. `tests/auth-flows.int-spec.ts`
   checks the five routes answer `404 http.not-found` with the epoch unset.
 - `tests/auth-flows.int-spec.ts` proves each authentication route, the events and their routes, the

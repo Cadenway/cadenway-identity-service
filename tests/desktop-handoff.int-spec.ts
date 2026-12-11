@@ -1044,6 +1044,47 @@ describe('identity-service desktop sign-in handoff', () => {
       ).toMatchObject({ rows: [] });
     });
 
+    it('refuses a finish superseded by a newer start while it read the membership', async () => {
+      const ines = await ssoSignedIn('Ines');
+      const older = pkce();
+      const olderReceipt = await ssoReceiptOf(ines, older.challenge);
+      let reached = (): void => undefined;
+      const reading = new Promise<void>((resolve) => {
+        reached = resolve;
+      });
+      let release = (): void => undefined;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const read = findMembershipProof.getMockImplementation();
+      if (read === undefined) throw new Error('The membership authority has no implementation.');
+      // The membership read of the older finish, between its consumption and its last transaction.
+      findMembershipProof.mockImplementationOnce(async (organizationId, userId) => {
+        reached();
+        await released;
+        return read(organizationId, userId);
+      });
+      const olderFinish = finishSsoApproval(ines, olderReceipt);
+      await reading;
+
+      const newer = pkce();
+      const newerFinish = await finishSsoApproval(ines, await ssoReceiptOf(ines, newer.challenge));
+      expect(newerFinish.status).toBe(200);
+      const approval = FinishDesktopHandoffSsoApprovalInternalResponse.parse(newerFinish.body);
+      release();
+      const superseded = await olderFinish;
+      expect(superseded.status).toBe(422);
+      expect(superseded.body).toMatchObject({ code: 'auth.sso-reauthentication-expired' });
+
+      expect(
+        await systemQuery<{ code_challenge: string }>(
+          'select code_challenge from desktop_handoff_approvals where session_id = $1',
+          [ines.sessionId],
+        ),
+      ).toEqual([{ code_challenge: newer.challenge }]);
+      expect((await issue(ines, newer.challenge, approval.approvalId)).status).toBe(200);
+    });
+
     it('lets the expiry sweep of the federation flows delete an expired flow', async () => {
       const ines = await ssoSignedIn('Ines');
       expect((await startSsoApproval(ines, pkce().challenge)).status).toBe(200);

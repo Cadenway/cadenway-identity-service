@@ -106,6 +106,8 @@ export class InMemorySsoReauthentication implements SsoReauthenticationUnitOfWor
           this.ids += 1;
           return Promise.resolve(`01938f6e-0000-7000-8000-${String(this.ids).padStart(12, '0')}`);
         },
+        lockFlow: (flowId) =>
+          Promise.resolve(draft.flows.some(({ flow }) => flow.snapshot.id === flowId)),
         deleteSessionFlows: (sessionId) => {
           const kept = draft.flows.filter(
             ({ flow }) => flow.reauthentication?.sessionId !== sessionId,

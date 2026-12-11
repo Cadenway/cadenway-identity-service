@@ -54,6 +54,18 @@ export interface SsoReauthenticationStore extends AccountsStore {
   saveFlow(flow: FederatedSignInFlow, version: number): Promise<boolean>;
 
   /**
+   * Method lockFlow
+   *
+   * @description
+   * Locks a flow of the purpose of the store, after the locks of the account and the session, as a
+   * start takes the flows of the session it deletes.
+   *
+   * @param {string} flowId - The flow.
+   * @returns {Promise<boolean>} Whether the flow is still kept.
+   */
+  lockFlow(flowId: string): Promise<boolean>;
+
+  /**
    * Locks the SAML link of the account by its id within this connection, or `null` when it is not
    * an active link of that connection.
    */

@@ -10,6 +10,15 @@ import type { ProofRecorder } from './proof-recorder.model.js';
  * session, a desktop approval flow of the current handoff epoch for an approval.
  */
 export interface FlowProofRecorder<TResult> extends ProofRecorder<TResult> {
+  // #region Properties
+  /**
+   * Whether the flow must still be kept when the proof is recorded: a newer start of the session,
+   * which deletes it, then refuses the finish as `auth.sso-reauthentication-expired`, so that a
+   * superseded finish never records over the newer attempt.
+   */
+  readonly requiresKeptFlow: boolean;
+  // #endregion
+
   // #region Methods
   /**
    * Method accepts
