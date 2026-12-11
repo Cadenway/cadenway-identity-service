@@ -35,8 +35,9 @@ import type { RedeemDesktopHandoffOutput } from './redeem-desktop-handoff.output
  *    throws `MembershipUnverifiable` (`503 organization.unavailable`) without a session.
  * 4. A last transaction locks the account, then its session revocation generation, as every
  *    account-wide revocation does, and checks that the generation is still the one of the code,
- *    that the code has not expired by the database clock, then, under the lock on the issuing
- *    session, that it is open with the same SAML source and that no deletion is scheduled. It opens
+ *    then locks the issuing session and checks, after any wait for that lock, that it is open with
+ *    the same SAML source, that the code has not expired by the database clock read then, and that
+ *    no deletion is scheduled. It opens
  *    a persistent session of the account for the `client`, with no recent authentication, in the
  *    current membership of the issuing session while it is still active, bound to its SAML source,
  *    and with the notice of a new device. It cancels no deletion.
@@ -259,9 +260,8 @@ export class RedeemDesktopHandoff {
     if (generation !== code.revocationGeneration) {
       return null;
     }
-    if ((await store.desktopHandoffs.databaseTime()).getTime() >= code.expiresAt.getTime()) {
-      return null;
-    }
+    // The issuing session is locked before the database clock is read, so a wait for its lock (a
+    // revocation or a change of organization) counts against the life of the code.
     const issuing: IssuingSession | null = await this.sessions.describe(
       user.id,
       code.sessionId,
@@ -269,6 +269,7 @@ export class RedeemDesktopHandoff {
     );
     if (
       issuing === null ||
+      (await store.desktopHandoffs.databaseTime()).getTime() >= code.expiresAt.getTime() ||
       user.deleteAt !== null ||
       !sameMembership(issuing.samlMembership, verified)
     ) {

@@ -223,6 +223,21 @@ describe('RedeemDesktopHandoff', () => {
     expect(opener.opened).toEqual([]);
   });
 
+  it('reads the database clock once the issuing session is locked', async () => {
+    issued();
+    const describe: FakeAccountSessions['describe'] = sessions.describe.bind(sessions);
+    sessions.describe = async (userId, sessionId, lock) => {
+      // The code expires while the last transaction waits for the lock on the issuing session.
+      if (lock) accounts.databaseClock = new FixedClock('2026-12-11T21:03:00Z');
+      return describe(userId, sessionId, lock);
+    };
+
+    await expect(redeemed()).rejects.toMatchObject({
+      refusal: { reason: 'desktop-handoff-refused' },
+    });
+    expect(opener.opened).toEqual([]);
+  });
+
   it('refuses a code once the generation advanced after it was taken', async () => {
     issued();
     accounts.afterCodeTaken = (): Promise<void> => sessions.advanceRevocationGeneration(camille.id);

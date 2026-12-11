@@ -824,9 +824,9 @@ the sessions, api-tokens and memberships modules join the transaction of the use
   committed whatever follows; checks the verifier, the epoch and the expiry; reads the issuing
   session and the account outside any lock; verifies a SAML source membership with Organization
   (`503 organization.unavailable` when it cannot); then, in a last transaction, locks the account
-  and the generation, refuses a generation other than the code's, an expiry passed by the database
-  clock (`clock_timestamp()`), an issuing session that ended or changed its SAML membership and a
-  scheduled deletion, and opens the session with the sessions module. Every refusal of the
+  and the generation, refuses a generation other than the code's, then locks the issuing session
+  and refuses one that ended or changed its SAML membership, an expiry passed by the database clock
+  (`clock_timestamp()`, read once that lock is held) and a scheduled deletion, and opens the session with the sessions module. Every refusal of the
   redemption is the same `auth.desktop-handoff-refused`. The guard `DesktopHandoffEnabledGuard`
   answers `404 http.not-found` on the three routes before the body is read while the epoch is
   unset, and each use case refuses the same way if called without it.

@@ -2,7 +2,6 @@ import type { Session } from '../../../../../domain/aggregates/session/session.a
 import type { SessionsStore } from '../../../../models/session/sessions-store.model.js';
 import type { Clock } from '../../../../ports/outbound/time/session/clock.port.js';
 import type { SessionsUnitOfWork } from '../../../../ports/outbound/transactions/session/sessions-unit-of-work.port.js';
-import { findOpenSessionOf } from '../../../../services/session/open-sessions.service.js';
 import type { DescribeOpenSessionInput } from './describe-open-session.input.js';
 import type { DescribeOpenSessionOutput } from './describe-open-session.output.js';
 
@@ -15,7 +14,9 @@ import type { DescribeOpenSessionOutput } from './describe-open-session.output.j
  * starts, and its SAML source membership and link, which the desktop session keeps and whose
  * membership the redemption verifies with organization-service. A session of another person, an
  * unknown or an ended one reads as `null`. With `lock`, the session row stays locked until the end of
- * the transaction, so its revocation either committed before or waits for the caller.
+ * the transaction, so its revocation either committed before or waits for the caller. The time the
+ * activity is judged at is read once the row is read, after any wait for its lock, so a session that
+ * ended during the wait reads as `null`.
  */
 export class DescribeOpenSession {
   // #region Properties
@@ -70,17 +71,13 @@ export class DescribeOpenSession {
    * @returns {Promise<DescribeOpenSessionOutput | null>} What it holds, `null` when not open.
    */
   public async execute(input: DescribeOpenSessionInput): Promise<DescribeOpenSessionOutput | null> {
-    const now: Date = this.clock.now();
     return this.unitOfWork.run(
       async (store: SessionsStore): Promise<DescribeOpenSessionOutput | null> => {
-        const session: Session | null = await findOpenSessionOf(
-          store,
-          input.userId,
-          input.sessionId,
-          now,
-          input.lock === true,
-        );
-        if (session === null) {
+        const session: Session | null =
+          input.lock === true
+            ? await store.sessions.findForUpdate(input.sessionId)
+            : await store.sessions.findById(input.sessionId);
+        if (session?.userId !== input.userId || !session.isActiveAt(this.clock.now())) {
           return null;
         }
         const state = session.snapshot;

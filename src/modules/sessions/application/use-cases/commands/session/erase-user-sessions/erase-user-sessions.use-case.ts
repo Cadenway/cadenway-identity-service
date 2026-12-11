@@ -11,7 +11,9 @@ import type { EraseUserSessionsInput } from './erase-user-sessions.input.js';
  * enrollment (`user.deleted.v1`, decision 9 of P2c; P2c-2), the last activity window of its
  * memberships and its session revocation generation.
  * The sessions were revoked when the deletion was scheduled, so nothing is revoked here and no
- * event is emitted. Runs in the system transaction of the deletion and joins it.
+ * event is emitted. Runs in the system transaction of the deletion and joins it. The generation
+ * row goes first, so its lock is taken before any session row, in the order of every operation that
+ * takes both (a sign-out takes the generation, then its session).
  */
 export class EraseUserSessions {
   // #region Properties
@@ -54,12 +56,12 @@ export class EraseUserSessions {
    */
   public async execute(input: EraseUserSessionsInput): Promise<void> {
     await this.unitOfWork.run(async (store: SessionsStore): Promise<void> => {
+      await store.revocationGenerations.eraseOfUser(input.userId);
       await store.sessions.eraseOfUser(input.userId);
       await store.organizationChoices.erase(input.userId);
       await store.trustedDevices.deleteOfUser(input.userId);
       await store.enrollments.unenroll(input.userId);
       await store.memberActivity.eraseOfUser(input.userId);
-      await store.revocationGenerations.eraseOfUser(input.userId);
     });
   }
   // #endregion

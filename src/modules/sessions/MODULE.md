@@ -445,8 +445,10 @@ module) and before its sessions: `LockRevocationGeneration` upserts its row and 
 end of the transaction, `AdvanceRevocationGeneration` adds one at the end of the operation that
 ends the sessions, and the sign-out (`RevokeSession`) and "Déconnecter les autres" take it before
 their session rows, so a desktop handoff that checks the generation and the issuing session in its
-last transaction sees either all of such an operation or none of it. `DescribeOpenSession` reads
-the membership and the SAML source membership of an open session, locking it when asked, and
+last transaction sees either all of such an operation or none of it. The erasure of an account
+(`EraseUserSessions`) locks the generation before it deletes any session. `DescribeOpenSession`
+reads the membership and the SAML source membership of an open session, locking it when asked and
+judging its activity at a time read after that lock, and
 `OpenSession` starts a session in a given membership (`startingMembership`) when the copy of the
 memberships still holds it, instead of the last choice of the account. The list
 reads in one system transaction. `CheckOrganizationSessionAuthentication` runs in

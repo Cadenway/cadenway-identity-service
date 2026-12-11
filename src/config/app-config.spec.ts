@@ -110,6 +110,11 @@ describe('appConfigSchema', () => {
 
   it('leaves the desktop handoff off without an epoch, and reads a positive one', () => {
     expect(loadConfig(appConfigSchema, complete).IDENTITY_DESKTOP_HANDOFF_EPOCH).toBeUndefined();
+    // The value the deployment Compose file passes while the epoch is unset.
+    expect(
+      loadConfig(appConfigSchema, { ...complete, IDENTITY_DESKTOP_HANDOFF_EPOCH: '' })
+        .IDENTITY_DESKTOP_HANDOFF_EPOCH,
+    ).toBeUndefined();
     expect(
       loadConfig(appConfigSchema, { ...complete, IDENTITY_DESKTOP_HANDOFF_EPOCH: '3' })
         .IDENTITY_DESKTOP_HANDOFF_EPOCH,

@@ -28,6 +28,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AppModule } from '../src/app.module.js';
 import { appConfigSchema } from '../src/config/app-config.js';
 import { Argon2PasswordHasher } from '../src/modules/accounts/infrastructure/adapters/security/argon2-password-hasher.adapter.js';
+import { EraseUserSessions } from '../src/modules/sessions/public/session/erase-user-sessions.js';
 import { startOrganizationMembershipAuthority } from './support/organization-membership.fixture.js';
 
 // The desktop sign-in handoff ("Desktop sign-in handoff" and "Rollout of the handoff" of the
@@ -1117,6 +1118,35 @@ describe('identity-service desktop sign-in handoff', () => {
       expect(await isActive(camille.token)).toBe(false);
     });
 
+    it('refuses a code that expired while the last transaction waited for the issuing session', async () => {
+      const camille = await signedIn('Camille');
+      const { code, verifier } = await codeOf(camille);
+      await migrator.query(
+        "update desktop_handoff_codes set expires_at = now() + interval '3 seconds' where user_id = $1",
+        [camille.userId],
+      );
+      // A change of organization of the issuing session holds its row, not the generation.
+      await lockHolder.query('begin');
+      await lockHolder.query("select set_config('app.system_access', 'on', true)");
+      await lockHolder.query('select id from sessions where id = $1 for update', [
+        camille.sessionId,
+      ]);
+
+      const pending = redeem(code, verifier);
+      await someoneWaits();
+      await new Promise((resolve) => setTimeout(resolve, 3_500));
+      await lockHolder.query('commit');
+
+      const refused = await pending;
+      expect(refused.status).toBe(422);
+      expect(refused.body).toMatchObject({ code: 'auth.desktop-handoff-refused' });
+      const sessions = await systemQuery<{ count: number }>(
+        'select count(*)::int as count from sessions where user_id = $1',
+        [camille.userId],
+      );
+      expect(sessions).toEqual([{ count: 1 }]);
+    });
+
     it('verifies the SAML source membership of the issuing session with Organization', async () => {
       const camille = await signedIn('Camille');
       const memberId = randomUUID();
@@ -1149,6 +1179,61 @@ describe('identity-service desktop sign-in handoff', () => {
         [RedeemDesktopHandoffInternalResponse.parse(opened.body).session.id],
       );
       expect(bound).toEqual({ saml_organization_id: atelierNord, saml_member_id: memberId });
+    });
+  });
+
+  describe('the erasure of an account', () => {
+    it('takes the generation before the sessions, as a repeated sign-out does', async () => {
+      const camille = await signedIn('Camille');
+      expect(
+        (await call('delete', `/internal/v1/sessions/${camille.sessionId}`, user(camille.userId)))
+          .status,
+      ).toBe(204);
+      // The ended session row is held, so the erasure and the sign-out both have to wait for it.
+      await lockHolder.query('begin');
+      await lockHolder.query("select set_config('app.system_access', 'on', true)");
+      await lockHolder.query('select id from sessions where id = $1 for update', [
+        camille.sessionId,
+      ]);
+
+      const erasure = app
+        .get(EraseUserSessions, { strict: false })
+        .execute({ userId: camille.userId });
+      await someoneWaits();
+      // The erasure already holds the generation while it waits for the session row.
+      await lockHolder.query('savepoint probe');
+      await expect(
+        lockHolder.query(
+          'select user_id from session_revocation_generations where user_id = $1 for update nowait',
+          [camille.userId],
+        ),
+      ).rejects.toMatchObject({ code: '55P03' });
+      await lockHolder.query('rollback to savepoint probe');
+      const signOut = call(
+        'delete',
+        `/internal/v1/sessions/${camille.sessionId}`,
+        user(camille.userId),
+      );
+      await vi.waitFor(
+        async () => {
+          const waiting = await migrator.query<{ count: number }>(
+            'select count(*)::int as count from pg_locks where not granted',
+          );
+          expect(waiting.rows[0]?.count ?? 0).toBeGreaterThan(1);
+        },
+        { timeout: 10_000, interval: 50 },
+      );
+      await lockHolder.query('commit');
+
+      // In the reverse order the erasure would hold the session the sign-out waits for, and the
+      // sign-out the generation the erasure needs: PostgreSQL would abort one of them as a deadlock.
+      await expect(erasure).resolves.toBeUndefined();
+      expect((await signOut).status).toBe(404);
+      const sessions = await systemQuery<{ count: number }>(
+        'select count(*)::int as count from sessions where user_id = $1',
+        [camille.userId],
+      );
+      expect(sessions).toEqual([{ count: 0 }]);
     });
   });
 
