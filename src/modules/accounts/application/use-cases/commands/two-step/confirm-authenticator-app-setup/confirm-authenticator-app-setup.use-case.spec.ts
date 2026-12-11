@@ -140,6 +140,7 @@ describe('ConfirmAuthenticatorAppSetup', () => {
     expect(accounts.state.backupCodes).toHaveLength(10);
     expect(accounts.state.setups.has(camille.id)).toBe(false);
     expect(sessions.enrolled.has(camille.id)).toBe(true);
+    expect(sessions.generations.get(camille.id)).toBe(1);
     expect(sessions.sessions.get(SESSION_ID)).toMatchObject({ method: 'two-step' });
     await expect(sessions.check(camille.id, SESSION_ID)).resolves.toBe('recent');
     await expect(sessions.check(camille.id, OTHER_SESSION_ID)).resolves.toBe('stale');
@@ -221,6 +222,7 @@ describe('ConfirmAuthenticatorAppSetup', () => {
     });
 
     expect(replaced.backupCodes).toBeNull();
+    expect(sessions.generations.get(camille.id)).toBe(1);
     expect(accounts.state.twoStep.get(camille.id)).toMatchObject({
       sealedSecret: `sealed:${camille.id}:${second.setup.secret}`,
       webauthnUserHandle: handle,

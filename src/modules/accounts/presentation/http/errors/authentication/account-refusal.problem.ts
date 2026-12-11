@@ -117,6 +117,10 @@ function shapeOf(refusal: Refusal): ProblemShape {
       return { status: 422, code: `auth.${refusal.reason}` };
     case 'sso-reauthentication-superseded':
       return { status: 409, code: 'auth.sso-reauthentication-superseded' };
+    case 'desktop-handoff-refused':
+      return { status: 422, code: 'auth.desktop-handoff-refused' };
+    case 'desktop-handoff-disabled':
+      return { status: 404, code: 'http.not-found' };
     case 'provider-link-cancelled':
     case 'provider-link-failed':
       return {

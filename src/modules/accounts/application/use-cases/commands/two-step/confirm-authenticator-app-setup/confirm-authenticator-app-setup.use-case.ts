@@ -35,8 +35,10 @@ import type { ConfirmAuthenticatorAppSetupInput } from './confirm-authenticator-
  *
  * - two-step verification off: it turns on with the app (the code's time step accepted, so it
  *   cannot be replayed), a new WebAuthn handle and 10 new backup codes returned once; the sessions
- *   module learns it (`TwoStepEnrollments`) and the windows the other sessions opened with a
- *   password end (`change: enabled`);
+ *   module learns it (`TwoStepEnrollments`), the windows the other sessions opened with a
+ *   password end and the session revocation generation advances, refusing every desktop handoff
+ *   approval and code made before (`change: enabled`; the generation is locked right after the
+ *   account, before any session);
  * - on: the new app replaces the previous one, the backup codes, the keys and the handle stay
  *   (`backupCodes: null`, `change: authenticator-app-replaced`);
  * - both: the setup ends, the session records a recent authentication by a second factor, the
@@ -223,6 +225,7 @@ export class ConfirmAuthenticatorAppSetup {
           throw new AccountRefusal(located);
         }
         const user: User = located.user;
+        await this.sessions.lockRevocationGeneration(user.id);
         const pending: PendingTwoStepStart | null = await store.pendingTwoStep.findSetup(user.id);
         if (!isPendingFor(pending, input.sessionId, now)) {
           throw new AccountRefusal({ reason: 'two-step-setup-expired' });
@@ -255,6 +258,7 @@ export class ConfirmAuthenticatorAppSetup {
           );
           await this.enrollments.record(user.id, true);
           await this.sessions.endRecentAuthentication(user.id, input.sessionId, 'password-windows');
+          await this.sessions.advanceRevocationGeneration(user.id);
           backupCodes = { codes, generatedAt: now };
         } else {
           await store.twoStep.update(current.replaceAuthenticatorApp(pending.value, timeStep, now));

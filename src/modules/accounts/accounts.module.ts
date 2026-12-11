@@ -19,6 +19,11 @@ import { oneTimeCodeSecretsProvider } from './composition/providers/adapters/acc
 import { ownedOrganizationsProvider } from './composition/providers/adapters/accounts/owned-organizations.provider.js';
 import { passwordHasherProvider } from './composition/providers/adapters/accounts/password-hasher.provider.js';
 import { resetLinkSecretsProvider } from './composition/providers/adapters/accounts/reset-link-secrets.provider.js';
+import { desktopHandoffEpochProvider } from './composition/providers/adapters/desktop-handoff/desktop-handoff-epoch.provider.js';
+import { desktopHandoffSecretsProvider } from './composition/providers/adapters/desktop-handoff/desktop-handoff-secrets.provider.js';
+import { approveDesktopHandoffProvider } from './composition/providers/use-cases/desktop-handoff/approve-desktop-handoff.provider.js';
+import { issueDesktopHandoffProvider } from './composition/providers/use-cases/desktop-handoff/issue-desktop-handoff.provider.js';
+import { redeemDesktopHandoffProvider } from './composition/providers/use-cases/desktop-handoff/redeem-desktop-handoff.provider.js';
 import { sessionOpenerProvider } from './composition/providers/adapters/accounts/session-opener.provider.js';
 import { avatarProviders } from './composition/providers/adapters/avatar/avatar.provider.js';
 import { statusMessageProviders } from './composition/providers/adapters/status-message/status-message.provider.js';
@@ -86,6 +91,9 @@ import { FederatedSignUpController } from './presentation/http/controllers/authe
 import { EnabledSignInProvidersController } from './presentation/http/controllers/federated-sign-in/enabled-sign-in-providers.controller.js';
 import { SignInProvidersController } from './presentation/http/controllers/federated-sign-in/sign-in-providers.controller.js';
 import { ReauthenticationController } from './presentation/http/controllers/authentication/reauthentication.controller.js';
+import { DesktopHandoffRedemptionController } from './presentation/http/controllers/desktop-handoff/desktop-handoff-redemption.controller.js';
+import { DesktopHandoffController } from './presentation/http/controllers/desktop-handoff/desktop-handoff.controller.js';
+import { DesktopHandoffEnabledGuard } from './presentation/http/guards/desktop-handoff/desktop-handoff-enabled.guard.js';
 import { RecentAuthenticationController } from './presentation/http/controllers/authentication/recent-authentication.controller.js';
 import { SignInChallengeController } from './presentation/http/controllers/authentication/sign-in-challenge.controller.js';
 import { AvatarsController } from './presentation/http/controllers/avatar/avatars.controller.js';
@@ -125,6 +133,8 @@ import { TwoStepVerificationController } from './presentation/http/controllers/t
     SignInChallengeController,
     PasswordResetController,
     ReauthenticationController,
+    DesktopHandoffController,
+    DesktopHandoffRedemptionController,
     RecentAuthenticationController,
     UsersController,
     NotificationRecipientController,
@@ -144,6 +154,9 @@ import { TwoStepVerificationController } from './presentation/http/controllers/t
     oneTimeCodeSecretsProvider,
     compromisedPasswordsProvider,
     resetLinkSecretsProvider,
+    desktopHandoffEpochProvider,
+    desktopHandoffSecretsProvider,
+    DesktopHandoffEnabledGuard,
     deviceReaderProvider,
     sessionOpenerProvider,
     accountSessionsProvider,
@@ -175,6 +188,9 @@ import { TwoStepVerificationController } from './presentation/http/controllers/t
     getNotificationRecipientProvider,
     updateUserProfileProvider,
     reauthenticateProvider,
+    approveDesktopHandoffProvider,
+    issueDesktopHandoffProvider,
+    redeemDesktopHandoffProvider,
     reauthenticateWithEmailCodeProvider,
     requestReauthenticationEmailCodeProvider,
     getAccountRecentAuthenticationProvider,

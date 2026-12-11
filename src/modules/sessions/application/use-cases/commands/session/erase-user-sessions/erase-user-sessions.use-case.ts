@@ -8,8 +8,8 @@ import type { EraseUserSessionsInput } from './erase-user-sessions.input.js';
  * @description
  * Deletes every session of a deleted account, with the address and the `User-Agent` of its
  * browser, the last organization the account chose, its trusted devices, its two-step
- * enrollment (`user.deleted.v1`, decision 9 of P2c; P2c-2) and the last activity window of its
- * memberships.
+ * enrollment (`user.deleted.v1`, decision 9 of P2c; P2c-2), the last activity window of its
+ * memberships and its session revocation generation.
  * The sessions were revoked when the deletion was scheduled, so nothing is revoked here and no
  * event is emitted. Runs in the system transaction of the deletion and joins it.
  */
@@ -59,6 +59,7 @@ export class EraseUserSessions {
       await store.trustedDevices.deleteOfUser(input.userId);
       await store.enrollments.unenroll(input.userId);
       await store.memberActivity.eraseOfUser(input.userId);
+      await store.revocationGenerations.eraseOfUser(input.userId);
     });
   }
   // #endregion

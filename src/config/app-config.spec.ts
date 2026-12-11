@@ -108,6 +108,19 @@ describe('appConfigSchema', () => {
     ).toThrow(/IDENTITY_SSO_REAUTHENTICATION_ENABLED/u);
   });
 
+  it('leaves the desktop handoff off without an epoch, and reads a positive one', () => {
+    expect(loadConfig(appConfigSchema, complete).IDENTITY_DESKTOP_HANDOFF_EPOCH).toBeUndefined();
+    expect(
+      loadConfig(appConfigSchema, { ...complete, IDENTITY_DESKTOP_HANDOFF_EPOCH: '3' })
+        .IDENTITY_DESKTOP_HANDOFF_EPOCH,
+    ).toBe(3);
+    for (const epoch of ['0', '-1', '1.5', '01', 'true', '1000000000']) {
+      expect(() =>
+        loadConfig(appConfigSchema, { ...complete, IDENTITY_DESKTOP_HANDOFF_EPOCH: epoch }),
+      ).toThrow(/IDENTITY_DESKTOP_HANDOFF_EPOCH/u);
+    }
+  });
+
   it('accepts one transaction attempt to disable retries', () => {
     const config = loadConfig(appConfigSchema, {
       ...complete,

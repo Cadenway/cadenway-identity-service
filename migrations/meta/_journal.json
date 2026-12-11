@@ -162,6 +162,13 @@
       "when": 1796897776867,
       "tag": "0022_sso_reauthentication_attempt_sequence",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1797027178136,
+      "tag": "0023_desktop_sign_in_handoff",
+      "breakpoints": true
     }
   ]
 }

@@ -33,6 +33,33 @@ describe('BowserDeviceReader', () => {
     });
   });
 
+  it('reads the desktop application by its product token, with its major version', () => {
+    expect(
+      reader.read(
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0 CadenwayDesktop/1.4.2',
+      ),
+    ).toEqual({
+      type: 'desktop',
+      browser: 'Cadenway Desktop',
+      browserVersion: '1',
+      os: 'Windows',
+      osVersion: null,
+    });
+    expect(
+      reader.read(
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) CadenwayDesktop/2.0.0-beta.1',
+      ),
+    ).toMatchObject({ browser: 'Cadenway Desktop', browserVersion: '2', os: 'macOS' });
+  });
+
+  it('does not read a token that only contains the product name as the desktop application', () => {
+    expect(
+      reader.read(
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0 NotCadenwayDesktop/1.0.0',
+      ),
+    ).toMatchObject({ browser: 'Firefox', browserVersion: '132' });
+  });
+
   it('leaves out the frozen version of macOS', () => {
     expect(
       reader.read(

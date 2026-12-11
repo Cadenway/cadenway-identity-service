@@ -59,6 +59,8 @@ describe('RevokeSession', () => {
     expect(store.revoked).toHaveLength(1);
     expect(store.revoked[0]?.actorUserId).toBe(CAMILLE_ID);
     expect(store.revoked[0]?.session.snapshot.version).toBe(2);
+    expect(store.generationLocks).toEqual([CAMILLE_ID]);
+    expect(store.generations.get(CAMILLE_ID)).toBe(0);
   });
 
   it('changes nothing and emits nothing for a session already ended', async () => {

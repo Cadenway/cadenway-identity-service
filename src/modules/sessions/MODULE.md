@@ -37,7 +37,12 @@ The sign-in sessions of the browsers:
 - the last activity of each membership (the column "Activité" of Organisation › Membres): the
   latest five-minute UTC window in which a member activity request, marked by the gateway with
   `recordActivity`, reached the introspection, told to organization-service by
-  `user.activity-recorded.v1`.
+  `user.activity-recorded.v1`;
+- the session revocation generation of each account (`session_revocation_generations`), which the
+  desktop sign-in handoff of the accounts module records in its approvals and codes: "Déconnecter
+  les autres" advances it, and so do, through the accounts module, a reset with
+  `closeOtherSessions`, the scheduling of a deletion and turning two-step verification on; the
+  sign-out of one session takes its lock without advancing it.
 
 It does not own accounts, passwords, codes or the factors of two-step verification (the accounts
 module), nor the cookies, which the API gateway sets from the tokens, nor the memberships, which it
@@ -59,6 +64,9 @@ port uses `LockActiveMembership` to hold the active membership in the ticket tra
 | `public/session/revoke-user-sessions`                      | accounts                                     |
 | `public/session/count-open-sessions`                       | accounts                                     |
 | `public/session/erase-user-sessions`                       | accounts                                     |
+| `public/session/lock-revocation-generation`                | accounts                                     |
+| `public/session/advance-revocation-generation`             | accounts                                     |
+| `public/session/describe-open-session`                     | accounts                                     |
 | `public/session/check-organization-session-authentication` | api-tokens                                   |
 | `public/session/record-two-step-verification`              | accounts                                     |
 | `public/trusted-device/trust-device`                       | accounts                                     |
@@ -72,8 +80,9 @@ port uses `LockActiveMembership` to hold the active membership in the ticket tra
 
 `SessionsModule` exports the providers `OpenSession`, `CheckSessionAuthentication`,
 `AuthenticateSession`, `EndRecentAuthentication`, `RevokeUserSessions`, `CountOpenSessions`,
-`EraseUserSessions` and `CheckOrganizationSessionAuthentication`, each with its input and output
-types. Accounts binds the first to its session opener port and the next six to its
+`EraseUserSessions`, `LockRevocationGeneration`, `AdvanceRevocationGeneration`,
+`DescribeOpenSession` and `CheckOrganizationSessionAuthentication`, each with its input and output
+types. Accounts binds the first to its session opener port and the next nine to its
 `AccountSessions` port; they run in the system runner and join the system transaction of the
 accounts use case that calls them. Api-tokens binds the last to its `RecentAuthentications` port; it
 runs in the tenant runner and joins the tenant transaction of the creation of a token.
@@ -117,16 +126,17 @@ the three.
 
 ## Owned tables
 
-| Table                         | Key                            | Organization scoping                                        |
-| ----------------------------- | ------------------------------ | ----------------------------------------------------------- |
-| `sessions`                    | `id`, unique `token_hash`      | `organization_id`, the current one or `null`; policy forced |
-| `organization_choices`        | `user_id`                      | `organization_id`, the last one chosen; policy forced       |
-| `trusted_devices`             | `id`, unique `token_hash`      | none: a device of an account                                |
-| `two_step_enrollments`        | `user_id`                      | none: a fact of an account                                  |
-| `authentication_policies`     | `organization_id`              | `organization_id`, tenant table; policy forced              |
-| `realtime_tickets`            | `token_hash`                   | `organization_id`, bound to the session; policy forced      |
-| `session_deletion_clearances` | `(deletion_id, session_id)`    | `organization_id`, of the deletion; policy forced           |
-| `member_activity_windows`     | `(organization_id, member_id)` | `organization_id`, of the membership; policy forced         |
+| Table                            | Key                            | Organization scoping                                        |
+| -------------------------------- | ------------------------------ | ----------------------------------------------------------- |
+| `sessions`                       | `id`, unique `token_hash`      | `organization_id`, the current one or `null`; policy forced |
+| `organization_choices`           | `user_id`                      | `organization_id`, the last one chosen; policy forced       |
+| `trusted_devices`                | `id`, unique `token_hash`      | none: a device of an account                                |
+| `two_step_enrollments`           | `user_id`                      | none: a fact of an account                                  |
+| `authentication_policies`        | `organization_id`              | `organization_id`, tenant table; policy forced              |
+| `realtime_tickets`               | `token_hash`                   | `organization_id`, bound to the session; policy forced      |
+| `session_deletion_clearances`    | `(deletion_id, session_id)`    | `organization_id`, of the deletion; policy forced           |
+| `member_activity_windows`        | `(organization_id, member_id)` | `organization_id`, of the membership; policy forced         |
+| `session_revocation_generations` | `user_id`                      | none: a counter of an account                               |
 
 `sessions` was created by `migrations/0001_accounts_and_sessions.sql`; its `organization_id` and
 `member_id` (the membership it acts through, both `null` together) and `organization_choices` by
@@ -187,6 +197,13 @@ record and its account, without a foreign key (`member_id` names a membership of
 organization-service). Its forced policy is written by hand. It holds the latest window only, never
 a history; the erasure of a deleted organization deletes through the key, the erasure of a deleted
 account through the index on `user_id`. A row of a removed membership stays until one of them.
+
+`migrations/0023_desktop_sign_in_handoff.sql` creates `session_revocation_generations`, empty: one
+row per account that ever took its lock, `generation` from 0 to 2^53 - 1 (check), without a
+foreign key (`user_id` names an account of the accounts module). An account without a row is at
+generation 0; the first lock inserts it. The erasure of an account deletes its row with its
+sessions. An older binary neither reads nor writes it and keeps working after a rollback, with the
+desktop handoff off.
 
 ## API
 
@@ -414,14 +431,24 @@ organization and the deletion of the account on PostgreSQL row locks, with their
 while the real final deletion waits for it and the erasure then deletes its window).
 
 The operations of the accounts module (`CheckSessionAuthentication`, `AuthenticateSession`,
-`EndRecentAuthentication`, `RevokeUserSessions`, `CountOpenSessions`, `EraseUserSessions`) join the
+`EndRecentAuthentication`, `RevokeUserSessions`, `CountOpenSessions`, `EraseUserSessions`,
+`LockRevocationGeneration`, `AdvanceRevocationGeneration`, `DescribeOpenSession`) join the
 system transaction of their caller: a change of password, a reset, a change of address, the
 scheduling and the completion of a deletion commit with their effects on the sessions, and their
 events, or not at all. They lock the sessions they write; every operation that locks several
 sessions of an account (`AuthenticateSession`, `EndRecentAuthentication`, `RevokeUserSessions`,
 "Déconnecter les autres") locks all its open sessions at once, in the order of their ids, and then
 works on that set, so two of them never wait on each other in a cycle
-(`tests/account-security.int-spec.ts` signs the others out from two devices at once). The list
+(`tests/account-security.int-spec.ts` signs the others out from two devices at once).
+The session revocation generation of an account is locked after the account (by the accounts
+module) and before its sessions: `LockRevocationGeneration` upserts its row and holds it to the
+end of the transaction, `AdvanceRevocationGeneration` adds one at the end of the operation that
+ends the sessions, and the sign-out (`RevokeSession`) and "Déconnecter les autres" take it before
+their session rows, so a desktop handoff that checks the generation and the issuing session in its
+last transaction sees either all of such an operation or none of it. `DescribeOpenSession` reads
+the membership and the SAML source membership of an open session, locking it when asked, and
+`OpenSession` starts a session in a given membership (`startingMembership`) when the copy of the
+memberships still holds it, instead of the last choice of the account. The list
 reads in one system transaction. `CheckOrganizationSessionAuthentication` runs in
 `TenantSessionsUnitOfWork`, joins the tenant transaction of the creation of a personal API token
 and locks the session it checks: the scheduling of the deletion locks the open sessions before it

@@ -1,6 +1,7 @@
 import type { BackupCodeRepository } from '../../ports/outbound/persistence/two-step/backup-code-repository.port.js';
 import type { PendingTwoStepRepository } from '../../ports/outbound/persistence/two-step/pending-two-step-repository.port.js';
 import type { SecurityKeyRepository } from '../../ports/outbound/persistence/two-step/security-key-repository.port.js';
+import type { DesktopHandoffRepository } from '../../ports/outbound/persistence/desktop-handoff/desktop-handoff-repository.port.js';
 import type { SignInChallengeRepository } from '../../ports/outbound/persistence/two-step/sign-in-challenge-repository.port.js';
 import type { FederatedChallengeBinding } from '../../../domain/value-objects/federated-sign-in/federated-challenge-binding.value-object.js';
 import type { CompanySso } from '../federated-sign-in/company-sso.model.js';
@@ -188,6 +189,17 @@ export interface AccountsStore {
    * @readonly
    */
   readonly challenges: SignInChallengeRepository;
+
+  /**
+   * Property desktopHandoffs
+   *
+   * @description
+   * The desktop sign-in handoff approvals and codes.
+   *
+   * @type {DesktopHandoffRepository}
+   * @readonly
+   */
+  readonly desktopHandoffs: DesktopHandoffRepository;
   // #endregion
 
   // #region Methods

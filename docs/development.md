@@ -141,6 +141,26 @@ SAML callback shared with sign-in, with `purpose: reauthentication`:
    callback of an outstanding re-authentication flow, or a replay of a completed one, reads an
    identity it never recorded and fails with `500`.
 
+`IDENTITY_DESKTOP_HANDOFF_EPOCH` (unset by default) is the handoff epoch of the desktop sign-in
+handoff: a positive integer of at most 9 digits, or unset while the handoff is off. Unset, the
+approval, issue and redemption routes answer `404 http.not-found` before reading the body, which
+the API gateway turns into `503 upstream.unavailable`. Each approval
+(`desktop_handoff_approvals`) and code (`desktop_handoff_codes`) records the epoch and the session
+revocation generation of its creation (`session_revocation_generations`), and is refused under
+another one:
+
+1. Roll out: deploy this release to every replica first. Every replica then advances the
+   generation of an account when it resets the password with `closeOtherSessions`, revokes the
+   other sessions, schedules the deletion or turns two-step verification on, and a sign-out of a
+   session takes the same lock. Only then set the epoch, `1` the first time.
+2. Roll back below this release: unset the epoch on every replica, then wait until no replica that
+   runs the generation has an approval, issue or redemption request in flight (or has stopped),
+   then wait 120 seconds more for the codes already issued to expire, and only then start an
+   earlier release. A redemption that passed its last check before then has committed; a later one
+   fails in its last transaction, which checks the expiry by the database clock.
+3. Enable it again only with an epoch higher than every earlier one, so that no approval or code
+   left under an earlier epoch, which an older release did not invalidate, opens a session.
+
 ### Calling the service locally
 
 Every route but `/health/*` requires an internal token. The key in `.env.example` is a placeholder

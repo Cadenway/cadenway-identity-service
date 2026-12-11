@@ -22,6 +22,7 @@ import { DrizzlePasswordResetRequestRepository } from '../../repositories/passwo
 import { DrizzleBackupCodeRepository } from '../../repositories/two-step/drizzle-backup-code.repository.js';
 import { DrizzlePendingTwoStepRepository } from '../../repositories/two-step/drizzle-pending-two-step.repository.js';
 import { DrizzleSecurityKeyRepository } from '../../repositories/two-step/drizzle-security-key.repository.js';
+import { DrizzleDesktopHandoffRepository } from '../../repositories/desktop-handoff/drizzle-desktop-handoff.repository.js';
 import { DrizzleSignInChallengeRepository } from '../../repositories/two-step/drizzle-sign-in-challenge.repository.js';
 import { DrizzleTwoStepVerificationRepository } from '../../repositories/two-step/drizzle-two-step-verification.repository.js';
 
@@ -169,6 +170,7 @@ export class SystemAccountsUnitOfWork implements AccountsUnitOfWork {
           securityKeys: new DrizzleSecurityKeyRepository(transaction.db),
           pendingTwoStep: new DrizzlePendingTwoStepRepository(transaction.db),
           challenges: new DrizzleSignInChallengeRepository(transaction.db),
+          desktopHandoffs: new DrizzleDesktopHandoffRepository(transaction.db),
           mayFinishFederatedChallenge: (userId, binding, expectedMemberId) =>
             this.mayFinishFederatedChallenge(transaction, userId, binding, expectedMemberId),
           hasLinkedSocialProvider: async (userId): Promise<boolean> => {

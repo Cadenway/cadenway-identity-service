@@ -45,6 +45,29 @@ const NAME_MAX_LENGTH: number = 60;
 const VERSION_MAX_LENGTH: number = 20;
 
 /**
+ * Constant DESKTOP_PRODUCT
+ *
+ * @description
+ * The product token the desktop application appends to the `User-Agent` of its window
+ * (`CadenwayDesktop/<version>`), whose session reads the browser `Cadenway Desktop` and the major
+ * version of that token ("Desktop sign-in handoff" of the internal identity-service contract).
+ *
+ * @type {RegExp}
+ */
+const DESKTOP_PRODUCT: RegExp =
+  /(?:^|\s)CadenwayDesktop\/(\d{1,20})(?:\.[0-9A-Za-z.+-]*)?(?=\s|$)/u;
+
+/**
+ * Constant DESKTOP_BROWSER
+ *
+ * @description
+ * The browser of a session of the desktop application.
+ *
+ * @type {string}
+ */
+const DESKTOP_BROWSER: string = 'Cadenway Desktop';
+
+/**
  * Interface ReadDevice
  *
  * @description
@@ -169,12 +192,16 @@ export class BowserDeviceReader {
     try {
       const parsed: Bowser.Parser.ParsedResult = Bowser.parse(userAgent);
       const os: string | null = bounded(parsed.os.name, NAME_MAX_LENGTH);
+      const desktop: RegExpExecArray | null = DESKTOP_PRODUCT.exec(userAgent);
       return {
         type: DEVICE_TYPES.has(parsed.platform.type ?? '')
           ? (parsed.platform.type ?? '')
           : 'unknown',
-        browser: bounded(parsed.browser.name, NAME_MAX_LENGTH),
-        browserVersion: bounded(parsed.browser.version?.split('.')[0], VERSION_MAX_LENGTH),
+        browser: desktop === null ? bounded(parsed.browser.name, NAME_MAX_LENGTH) : DESKTOP_BROWSER,
+        browserVersion:
+          desktop === null
+            ? bounded(parsed.browser.version?.split('.')[0], VERSION_MAX_LENGTH)
+            : bounded(desktop[1], VERSION_MAX_LENGTH),
         os,
         osVersion:
           os === null || FROZEN_SYSTEMS.has(os)

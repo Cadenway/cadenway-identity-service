@@ -76,5 +76,16 @@ export interface OpenSessionInput {
 
   /** The SAML link of that sign-in, kept only with `samlMembership`. */
   readonly samlLinkId?: string | null;
+
+  /**
+   * The organization the session starts in instead of the last one the account chose: for the
+   * redemption of a desktop handoff, the membership the issuing session acts through, or `null`
+   * when it acts on none. Kept only while that very membership is still the active one of the
+   * account in the copy of the memberships; absent for a sign-in.
+   */
+  readonly startingMembership?: {
+    readonly organizationId: string;
+    readonly memberId: string;
+  } | null;
   // #endregion
 }

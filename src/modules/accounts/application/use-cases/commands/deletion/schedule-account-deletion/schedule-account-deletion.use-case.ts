@@ -30,7 +30,9 @@ import { reauthenticationRequired } from '../../../../services/two-step/recent-a
  *
  * Then, in the same transaction: the account takes its `deleteAt` with the next version, every
  * session of the account (the one of the request included) and every personal API token are
- * revoked, a pending change of address is dropped, every trusted device is forgotten (the two-step
+ * revoked, the session revocation generation advances (it was locked right after the account,
+ * before any session, so a desktop handoff in flight either committed first or is refused), a
+ * pending change of address is dropped, every trusted device is forgotten (the two-step
  * verification stays), and `user.deletion-scheduled.v1` is appended. A
  * sign-in before the deletion cancels it; the durable job of `CompleteAccountDeletion` deletes the
  * account at `deleteAt`.
@@ -161,6 +163,7 @@ export class ScheduleAccountDeletion {
         if (user === null) {
           throw new AccountRefusal({ reason: 'user-not-found' });
         }
+        await this.sessions.lockRevocationGeneration(user.id);
         const authentication: SessionAuthentication = await this.sessions.check(
           input.userId,
           input.sessionId,
@@ -178,6 +181,7 @@ export class ScheduleAccountDeletion {
         const scheduled: User = user.scheduleDeletion(now);
         await store.users.update(scheduled);
         await this.sessions.revokeAll(user.id, null);
+        await this.sessions.advanceRevocationGeneration(user.id);
         await this.apiTokens.revokeAll(user.id);
         await dropPendingEmailChange(store, user.id, now);
         await this.trustedDevices.forget(user.id);

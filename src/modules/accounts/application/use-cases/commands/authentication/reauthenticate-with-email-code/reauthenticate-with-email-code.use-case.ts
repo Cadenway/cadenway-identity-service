@@ -3,6 +3,8 @@ import type { OneTimeCode } from '../../../../../domain/aggregates/one-time-code
 import type { OneTimeCodeCheck } from '../../../../../domain/aggregates/one-time-codes/one-time-code-check.aggregate.js';
 import type { TwoStepVerification } from '../../../../../domain/aggregates/two-step/two-step-verification.aggregate.js';
 import { AccountRefusal } from '../../../../models/authentication/account-refusal.model.js';
+import type { ProofRecorder } from '../../../../models/authentication/proof-recorder.model.js';
+import type { Recorded } from '../../../../models/authentication/recorded.model.js';
 import type { Refusal } from '../../../../models/authentication/refusal.model.js';
 import type { RecentAuthentication } from '../../../../models/sessions/recent-authentication.model.js';
 import type { AccountsStore } from '../../../../models/transactions/accounts-store.model.js';
@@ -39,14 +41,37 @@ export class ReauthenticateWithEmailCode {
   // #region Methods
   /** Consumes the email code and records recent authentication only after all required factors pass. */
   public async execute(input: ReauthenticateWithEmailCodeInput): Promise<RecentAuthentication> {
+    return this.confirm(input, {
+      afterAccountLock: (): Promise<void> => Promise.resolve(),
+      record: (
+        _store: AccountsStore,
+        userId: string,
+        sessionId: string,
+        method: 'password' | 'email-code' | 'two-step',
+      ): Promise<RecentAuthentication | null> =>
+        this.sessions.authenticate(userId, sessionId, method),
+    });
+  }
+
+  /**
+   * Checks the email code and any required authenticator code as `execute` does, with the same
+   * answers, attempts and lockouts, and lets the recorder record the confirmed proof in the same
+   * transaction: the desktop sign-in handoff records an approval instead of a window. The recorder
+   * runs right after the lock on the account, before the lock on the session.
+   */
+  public async confirm<TResult>(
+    input: ReauthenticateWithEmailCodeInput,
+    recorder: ProofRecorder<TResult>,
+  ): Promise<TResult> {
     const now: Date = this.clock.now();
-    const result: RecentAuthentication | Refusal = await this.unitOfWork.run(
-      async (store: AccountsStore): Promise<RecentAuthentication | Refusal> => {
+    const result: Recorded<TResult> | Refusal = await this.unitOfWork.run(
+      async (store: AccountsStore): Promise<Recorded<TResult> | Refusal> => {
         const user: User | null = await store.users.lock(input.actorUserId);
-        if (
-          user === null ||
-          (await this.sessions.check(user.id, input.sessionId, true)) === 'not-found'
-        ) {
+        if (user === null) {
+          return { reason: 'session-not-found' };
+        }
+        await recorder.afterAccountLock(user.id);
+        if ((await this.sessions.check(user.id, input.sessionId, true)) === 'not-found') {
           return { reason: 'session-not-found' };
         }
         const verification: TwoStepVerification | null = await store.twoStep.lock(user.id);
@@ -106,17 +131,18 @@ export class ReauthenticateWithEmailCode {
           await store.twoStep.update(verification.recordRightAnswer(timeStep));
         }
         await store.codes.save(check.code);
-        const recent: RecentAuthentication | null = await this.sessions.authenticate(
+        const recorded: TResult | null = await recorder.record(
+          store,
           user.id,
           input.sessionId,
           verification === null ? 'email-code' : 'two-step',
         );
-        if (recent === null) throw new AccountRefusal({ reason: 'session-not-found' });
-        return recent;
+        if (recorded === null) throw new AccountRefusal({ reason: 'session-not-found' });
+        return { recorded };
       },
     );
     if ('reason' in result) throw new AccountRefusal(result);
-    return result;
+    return result.recorded;
   }
   // #endregion
 }
