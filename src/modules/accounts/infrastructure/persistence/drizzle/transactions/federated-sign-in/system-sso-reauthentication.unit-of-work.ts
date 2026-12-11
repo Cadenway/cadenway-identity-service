@@ -4,13 +4,17 @@ import { sql } from 'drizzle-orm';
 import type { AccountsUnitOfWork } from '../../../../../application/ports/outbound/transactions/accounts/accounts-unit-of-work.port.js';
 import type { SsoReauthenticationStore } from '../../../../../application/ports/outbound/transactions/federation/sso-reauthentication-store.port.js';
 import type { SsoReauthenticationUnitOfWork } from '../../../../../application/ports/outbound/transactions/federation/sso-reauthentication-unit-of-work.port.js';
+import { DrizzleDesktopHandoffSsoFlowRepository } from '../../repositories/desktop-handoff/drizzle-desktop-handoff-sso-flow.repository.js';
 import { DrizzleFederatedAccountLinkRepository } from '../../repositories/federated-sign-in/drizzle-federated-account-link.repository.js';
 import { DrizzleFederatedSignInFlowRepository } from '../../repositories/federated-sign-in/drizzle-federated-sign-in-flow.repository.js';
 
 /**
  * Extends the system transaction of the accounts unit of work with the re-authentication flows, the
  * SAML links and the local copy of the memberships, so that the locks of the account, the session,
- * the flow, the link and the membership and the consumption of the receipt commit together.
+ * the flow, the link and the membership and the consumption of the receipt commit together. With
+ * the purpose `desktop-handoff-approval`, the flows are those of `desktop_handoff_sso_flows`, which
+ * approve a desktop sign-in handoff, instead of the re-authentication flows of
+ * `federated_sign_in_flows`.
  */
 export class SystemSsoReauthenticationUnitOfWork implements SsoReauthenticationUnitOfWork {
   // #region Constructor
@@ -25,6 +29,7 @@ export class SystemSsoReauthenticationUnitOfWork implements SsoReauthenticationU
       SsoReauthenticationStore,
       'activeMembershipId' | 'isConnectionConfigured'
     >,
+    private readonly purpose: 'reauthentication' | 'desktop-handoff-approval' = 'reauthentication',
   ) {}
   // #endregion
 
@@ -35,9 +40,11 @@ export class SystemSsoReauthenticationUnitOfWork implements SsoReauthenticationU
   ): Promise<TResult> {
     return this.accounts.run((store) =>
       this.runner.run((scope: TransactionScope): Promise<TResult> => {
-        const flows = new DrizzleFederatedSignInFlowRepository(scope);
         const links = new DrizzleFederatedAccountLinkRepository(scope);
         return work({
+          ...(this.purpose === 'reauthentication'
+            ? reauthenticationFlows(new DrizzleFederatedSignInFlowRepository(scope))
+            : approvalFlows(new DrizzleDesktopHandoffSsoFlowRepository(scope.db))),
           ...store,
           nextFlowId: async () => {
             const allocated = await scope.db.execute<{ id: string }>(sql`select uuidv7() as id`);
@@ -45,13 +52,6 @@ export class SystemSsoReauthenticationUnitOfWork implements SsoReauthenticationU
             if (id === undefined) throw new Error('The database did not allocate a flow ID.');
             return id;
           },
-          deleteSessionFlows: (sessionId) => flows.deleteReauthenticationFlows(sessionId),
-          insertFlow: (flow, attemptSequence) =>
-            flows.insertReauthentication(flow, attemptSequence),
-          newestAttemptSequence: (sessionId, nowMs) =>
-            flows.newestReauthenticationAttemptSequence(sessionId, new Date(nowMs)),
-          findFlowByReceiptHash: (hash) => flows.findReauthenticationByReceiptHash(hash),
-          saveFlow: (flow, version) => flows.save(flow, version),
           lockSamlLink: async (userId, linkId, connection) => {
             const link = await links.findById(userId, linkId, connection);
             return link?.status === 'active' && link.identity.provider === 'saml'
@@ -66,4 +66,61 @@ export class SystemSsoReauthenticationUnitOfWork implements SsoReauthenticationU
     );
   }
   // #endregion
+}
+
+/** The flows of a store, by purpose. */
+type FlowsOfStore = Pick<
+  SsoReauthenticationStore,
+  | 'deleteSessionFlows'
+  | 'insertFlow'
+  | 'newestAttemptSequence'
+  | 'findFlowByReceiptHash'
+  | 'saveFlow'
+  | 'lockFlow'
+>;
+
+/**
+ * The re-authentication flows of `federated_sign_in_flows`.
+ *
+ * @param flows - The repository of the transaction.
+ * @returns The flows of the store.
+ */
+function reauthenticationFlows(flows: DrizzleFederatedSignInFlowRepository): FlowsOfStore {
+  return {
+    deleteSessionFlows: (sessionId) => flows.deleteReauthenticationFlows(sessionId),
+    insertFlow: (flow, attemptSequence, approval) => {
+      if (approval !== undefined) {
+        throw new Error('A re-authentication flow carries no desktop approval.');
+      }
+      return flows.insertReauthentication(flow, attemptSequence);
+    },
+    newestAttemptSequence: (sessionId, nowMs) =>
+      flows.newestReauthenticationAttemptSequence(sessionId, new Date(nowMs)),
+    findFlowByReceiptHash: (hash) => flows.findReauthenticationByReceiptHash(hash),
+    saveFlow: (flow, version) => flows.save(flow, version),
+    lockFlow: (flowId) => flows.lockReauthentication(flowId),
+  };
+}
+
+/**
+ * The flows of `desktop_handoff_sso_flows`, which approve a desktop sign-in handoff.
+ *
+ * @param flows - The repository of the transaction.
+ * @returns The flows of the store.
+ */
+function approvalFlows(flows: DrizzleDesktopHandoffSsoFlowRepository): FlowsOfStore {
+  return {
+    deleteSessionFlows: (sessionId) => flows.deleteSessionFlows(sessionId),
+    insertFlow: (flow, attemptSequence, approval) => {
+      if (approval === undefined) {
+        throw new Error('A desktop approval flow carries the terms of its approval.');
+      }
+      return flows.insert(flow, attemptSequence, approval);
+    },
+    newestAttemptSequence: (sessionId, nowMs) =>
+      flows.newestAttemptSequence(sessionId, new Date(nowMs)),
+    findFlowByReceiptHash: (hash) => flows.findByReceiptHash(hash),
+    saveFlow: (flow, version) => flows.save(flow, version),
+    lockFlow: (flowId) => flows.lock(flowId),
+  };
 }

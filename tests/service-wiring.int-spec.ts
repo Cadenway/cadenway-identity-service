@@ -78,8 +78,8 @@ const platformTables = [
 
 /**
  * The tables of the business modules: accounts (users, credentials, codes, throttles, lockout,
- * reset links, pending changes of address, two-step verification, desktop handoff approvals and
- * codes), sessions (sessions, realtime tickets, the last organization each account chose, trusted
+ * reset links, pending changes of address, two-step verification, desktop handoff approvals,
+ * codes and company SSO flows), sessions (sessions, realtime tickets, the last organization each account chose, trusted
  * devices, two-step enrollments, the session revocation generations and the authentication
  * policies), memberships (the copy of the memberships and the tombstones of the
  * organizations deleted for good), api-tokens and organization-deletions (the deletion states, the
@@ -95,6 +95,7 @@ const businessTables = [
   'code_requests',
   'desktop_handoff_approvals',
   'desktop_handoff_codes',
+  'desktop_handoff_sso_flows',
   'email_changes',
   'federated_account_links',
   'federated_sign_in_flows',
@@ -129,7 +130,7 @@ const businessTables = [
 const allTables = [...platformTables, ...businessTables].sort();
 
 /** Migrations of `migrations/meta/_journal.json`. */
-const migrationCount = 24;
+const migrationCount = 25;
 
 /**
  * Runs `docker compose` on the throwaway project.

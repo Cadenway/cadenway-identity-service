@@ -30,6 +30,11 @@ import { StartSsoReauthentication } from '../../../../application/use-cases/comm
 import type { AuthenticatorAppSecrets } from '../../../../application/ports/outbound/security/two-step/authenticator-app-secrets.port.js';
 import type { Totp } from '../../../../application/ports/outbound/security/two-step/totp.port.js';
 import type { SsoReauthenticationUnitOfWork } from '../../../../application/ports/outbound/transactions/federation/sso-reauthentication-unit-of-work.port.js';
+import type { DesktopApprovalFlowUnitOfWork } from '../../../../application/ports/outbound/transactions/federation/desktop-approval-flow-unit-of-work.port.js';
+import { FinishDesktopHandoffSsoApproval } from '../../../../application/use-cases/commands/desktop-handoff/finish-desktop-handoff-sso-approval/finish-desktop-handoff-sso-approval.use-case.js';
+import { StartDesktopHandoffSsoApproval } from '../../../../application/use-cases/commands/desktop-handoff/start-desktop-handoff-sso-approval/start-desktop-handoff-sso-approval.use-case.js';
+import { SystemDesktopApprovalFlowUnitOfWork } from '../../../../infrastructure/persistence/drizzle/transactions/desktop-handoff/system-desktop-approval-flow.unit-of-work.js';
+import { DESKTOP_HANDOFF_EPOCH } from '../../../tokens/desktop-handoff/desktop-handoff-epoch.token.js';
 import { SystemSsoReauthenticationUnitOfWork } from '../../../../infrastructure/persistence/drizzle/transactions/federated-sign-in/system-sso-reauthentication.unit-of-work.js';
 import { AUTHENTICATOR_APP_SECRETS } from '../../../tokens/two-step/authenticator-app-secrets.token.js';
 import { TOTP } from '../../../tokens/two-step/totp.token.js';
@@ -55,6 +60,9 @@ const federationRuntime = Symbol('FederationRuntime');
 const federationWork = Symbol('FederationWork');
 const signInProviderWork = Symbol('SignInProviderWork');
 const ssoReauthenticationWork = Symbol('SsoReauthenticationWork');
+// The company SSO flows that approve a desktop sign-in handoff, stored apart from the others.
+const desktopApprovalSsoWork = Symbol('DesktopApprovalSsoWork');
+const desktopApprovalFlowWork = Symbol('DesktopApprovalFlowWork');
 
 /** The social authorities of a deployment without `SOCIAL_SIGN_IN_CONFIG`: none. */
 const noSocialProviders: SocialProviderCatalog = { find: () => null };
@@ -219,17 +227,30 @@ export const federatedSignInProviders: readonly FactoryProvider[] = [
       saml === null ? null : new StartSamlSignIn(saml, samlCredentials, clock, work),
   },
   {
+    provide: desktopApprovalFlowWork,
+    inject: [SystemTransactionRunner],
+    useFactory: (runner: SystemTransactionRunner): DesktopApprovalFlowUnitOfWork =>
+      new SystemDesktopApprovalFlowUnitOfWork(runner),
+  },
+  {
     provide: CompleteSamlSignIn,
-    inject: [federationRuntime, CLOCK, federationWork, FEDERATED_MEMBERSHIP_AUTHORITY],
+    inject: [
+      federationRuntime,
+      CLOCK,
+      federationWork,
+      FEDERATED_MEMBERSHIP_AUTHORITY,
+      desktopApprovalFlowWork,
+    ],
     useFactory: (
       { saml }: FederationRuntime,
       clock: Clock,
       work: SystemSocialFlowUnitOfWork,
       memberships: FederatedMembershipAuthority | null,
+      approvalFlows: DesktopApprovalFlowUnitOfWork,
     ): CompleteSamlSignIn | null =>
       saml === null
         ? null
-        : new CompleteSamlSignIn(saml, samlCredentials, clock, work, memberships),
+        : new CompleteSamlSignIn(saml, samlCredentials, clock, work, memberships, approvalFlows),
   },
   {
     provide: signInProviderWork,
@@ -263,6 +284,84 @@ export const federatedSignInProviders: readonly FactoryProvider[] = [
         isConnectionConfigured: (connection) =>
           (saml?.findByConnection(connection) ?? null) !== null,
       }),
+  },
+  {
+    provide: desktopApprovalSsoWork,
+    inject: [SystemTransactionRunner, UNIT_OF_WORK, federationRuntime, FEDERATED_SIGN_IN_AUTHORITY],
+    useFactory: (
+      runner: SystemTransactionRunner,
+      accounts: AccountsUnitOfWork,
+      { saml }: FederationRuntime,
+      authority: FederationAuthority,
+    ): SsoReauthenticationUnitOfWork =>
+      new SystemSsoReauthenticationUnitOfWork(
+        runner,
+        accounts,
+        {
+          activeMembershipId: authority.activeMembershipId,
+          isConnectionConfigured: (connection) =>
+            (saml?.findByConnection(connection) ?? null) !== null,
+        },
+        'desktop-handoff-approval',
+      ),
+  },
+  {
+    provide: StartDesktopHandoffSsoApproval,
+    inject: [
+      federationRuntime,
+      desktopApprovalSsoWork,
+      ACCOUNT_SESSIONS,
+      FEDERATED_MEMBERSHIP_AUTHORITY,
+      CLOCK,
+      DESKTOP_HANDOFF_EPOCH,
+    ],
+    useFactory: (
+      { saml }: FederationRuntime,
+      work: SsoReauthenticationUnitOfWork,
+      sessions: AccountSessions,
+      memberships: FederatedMembershipAuthority | null,
+      clock: Clock,
+      epoch: number | null,
+    ) =>
+      new StartDesktopHandoffSsoApproval(
+        new StartSsoReauthentication(work, sessions, saml, memberships, samlCredentials, clock),
+        epoch,
+      ),
+  },
+  {
+    provide: FinishDesktopHandoffSsoApproval,
+    inject: [
+      desktopApprovalSsoWork,
+      ACCOUNT_SESSIONS,
+      FEDERATED_MEMBERSHIP_AUTHORITY,
+      AUTHENTICATOR_APP_SECRETS,
+      TOTP,
+      CLOCK,
+      DESKTOP_HANDOFF_EPOCH,
+    ],
+    useFactory: (
+      work: SsoReauthenticationUnitOfWork,
+      sessions: AccountSessions,
+      memberships: FederatedMembershipAuthority | null,
+      appSecrets: AuthenticatorAppSecrets,
+      totp: Totp,
+      clock: Clock,
+      epoch: number | null,
+    ) =>
+      new FinishDesktopHandoffSsoApproval(
+        new FinishSsoReauthentication(
+          work,
+          sessions,
+          memberships,
+          { digest: digestFederatedCredential },
+          appSecrets,
+          totp,
+          clock,
+        ),
+        sessions,
+        clock,
+        epoch,
+      ),
   },
   {
     provide: StartSsoReauthentication,

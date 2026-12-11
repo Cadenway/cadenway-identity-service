@@ -2,7 +2,9 @@ import type { FederatedSignInFlow } from '../../../../../domain/aggregates/feder
 import { FederatedSignInRefusedError } from '../../../../../domain/errors/federated-sign-in/federated-sign-in-refused.error.js';
 import type { TwoStepVerification } from '../../../../../domain/aggregates/two-step/two-step-verification.aggregate.js';
 import { AccountRefusal } from '../../../../models/authentication/account-refusal.model.js';
+import type { FlowProofRecorder } from '../../../../models/authentication/flow-proof-recorder.model.js';
 import type { ReauthenticationMethod } from '../../../../models/authentication/reauthentication-method.model.js';
+import type { Recorded } from '../../../../models/authentication/recorded.model.js';
 import type { Refusal } from '../../../../models/authentication/refusal.model.js';
 import { MembershipUnverifiable } from '../../../../models/federated-sign-in/membership-unverifiable.model.js';
 import type { SamlLinkRecord } from '../../../../models/federated-sign-in/saml-link-record.model.js';
@@ -19,12 +21,16 @@ import {
   lockoutRefusal,
   refuseWrongAnswer,
 } from '../../../../services/two-step/challenge-answers.service.js';
+import { recordedOrGone } from '../../../../services/authentication/proof-recording.service.js';
 import { reauthenticationMethods } from '../../../../services/two-step/recent-authentication.service.js';
 import type { FinishSsoReauthenticationInput } from './finish-sso-reauthentication.input.js';
 
 /** The connection and the link a consumed receipt of a verified assertion is bound to. */
 interface Verified {
   // #region Properties
+  /** The consumed flow. */
+  readonly flowId: string;
+
   /** The SAML connection of the flow. */
   readonly connection: SamlLinkRecord['connection'];
 
@@ -83,28 +89,52 @@ export class FinishSsoReauthentication {
    * @throws {MembershipUnverifiable} When the membership of the bound link cannot be read, after
    * the receipt was consumed.
    */
-  public async execute(input: FinishSsoReauthenticationInput): Promise<RecentAuthentication> {
+  public execute(input: FinishSsoReauthenticationInput): Promise<RecentAuthentication> {
+    return this.finish(input, {
+      requiresKeptFlow: false,
+      accepts: (approval) => approval === undefined,
+      afterAccountLock: () => Promise.resolve(),
+      record: (_store, userId, sessionId, method) =>
+        this.sessions.authenticate(userId, sessionId, method),
+    });
+  }
+
+  /**
+   * Consumes the receipt and runs the checks of `execute` in the same order, with the same answers,
+   * then lets the recorder record the confirmed proof, in the transaction that checked it, instead
+   * of opening the window; the recorder decides which consumed flows it accepts.
+   *
+   * @param input - The actor, the session, the receipt and the optional authenticator code.
+   * @param recorder - What the confirmed proof records.
+   * @returns What the recorder recorded.
+   * @throws {AccountRefusal} As `execute`.
+   * @throws {MembershipUnverifiable} As `execute`.
+   */
+  public async finish<TResult>(
+    input: FinishSsoReauthenticationInput,
+    recorder: FlowProofRecorder<TResult>,
+  ): Promise<TResult> {
     const receiptHash = this.credentials.digest(input.receipt);
     const sessionId = input.sessionId.toLowerCase();
     const consumed = await this.unitOfWork.run((store) =>
-      this.consume(store, input.actorUserId, sessionId, receiptHash),
+      this.consume(store, input.actorUserId, sessionId, receiptHash, recorder),
     );
     if ('reason' in consumed) throw new AccountRefusal(consumed);
     // Read outside any transaction, once the consumption committed: a failure answers 503 and the
     // receipt cannot be redeemed again.
     const memberId = await this.liveMemberId(consumed.connection.organizationId, input.actorUserId);
     const result = await this.unitOfWork.run((store) =>
-      this.recheck(store, input, sessionId, consumed, memberId),
+      this.recheck(store, input, sessionId, consumed, memberId, recorder),
     );
     if ('reason' in result) throw new AccountRefusal(result);
-    return result;
+    return result.recorded;
   }
 
   /**
    * Locks the account, then the session (as a revocation locks it), then the re-authentication
    * flow of the receipt, and consumes the receipt whatever it holds. Returns the refusal of a
-   * receipt of another account or session or of a failed assertion, committed with the
-   * consumption, or the link of a verified one.
+   * receipt of another account or session, of a flow the recorder does not accept or of a failed
+   * assertion, committed with the consumption, or the link of a verified one.
    *
    * @throws {AccountRefusal} `session.not-found`, or `auth.sso-reauthentication-expired` for an
    * unknown, used or expired receipt, nothing consumed.
@@ -114,6 +144,7 @@ export class FinishSsoReauthentication {
     userId: string,
     sessionId: string,
     receiptHash: string,
+    recorder: FlowProofRecorder<unknown>,
   ): Promise<Verified | Refusal> {
     const user = await store.users.lock(userId);
     if (user === null || (await this.sessions.check(user.id, sessionId, true)) === 'not-found') {
@@ -137,29 +168,44 @@ export class FinishSsoReauthentication {
     if (!(await store.saveFlow(redemption.flow, located.version))) {
       throw new Error('The locked re-authentication flow changed during receipt redemption.');
     }
-    if (redemption.outcome === 'foreign') return { reason: 'sso-reauthentication-expired' };
+    if (redemption.outcome === 'foreign' || !recorder.accepts(located.approval)) {
+      return { reason: 'sso-reauthentication-expired' };
+    }
     if (redemption.outcome === 'failed') return { reason: 'sso-reauthentication-failed' };
     const connection = located.flow.snapshot.connection;
     if (connection.provider !== 'saml') throw new Error('A re-authentication flow is always SAML.');
-    return { connection, linkId: redemption.linkId, memberId: redemption.memberId };
+    return {
+      flowId: located.flow.snapshot.id,
+      connection,
+      linkId: redemption.linkId,
+      memberId: redemption.memberId,
+    };
   }
 
   /**
-   * Under the locks of the account and the session, then of the bound link and the local
+   * Under the locks of the account and the session, then of the flow when the recorder requires it
+   * still kept, then of the bound link and the local
    * membership, requires organization-service and the local copy to both name the member bound at
-   * the start, then checks the method of the account and its authenticator code, and opens the
-   * window. A wrong code is committed with its count.
+   * the start, then checks the method of the account and its authenticator code, and records the
+   * proof. A wrong code is committed with its count.
    */
-  private async recheck(
+  private async recheck<TResult>(
     store: SsoReauthenticationStore,
     input: FinishSsoReauthenticationInput,
     sessionId: string,
     verified: Verified,
     memberId: string | null,
-  ): Promise<RecentAuthentication | Refusal> {
+    recorder: FlowProofRecorder<TResult>,
+  ): Promise<Recorded<TResult> | Refusal> {
     const user = await store.users.lock(input.actorUserId);
-    if (user === null || (await this.sessions.check(user.id, sessionId, true)) === 'not-found') {
+    if (user === null) throw new AccountRefusal({ reason: 'session-not-found' });
+    await recorder.afterAccountLock(user.id);
+    if ((await this.sessions.check(user.id, sessionId, true)) === 'not-found') {
       throw new AccountRefusal({ reason: 'session-not-found' });
+    }
+    // A newer start of the session deleted the flow while its membership was read.
+    if (recorder.requiresKeptFlow && !(await store.lockFlow(verified.flowId))) {
+      return { reason: 'sso-reauthentication-expired' };
     }
     const failed: Refusal = { reason: 'sso-reauthentication-failed' };
     // The member confirmed at the start: a member removed and added again is another member.
@@ -174,16 +220,17 @@ export class FinishSsoReauthentication {
     ) {
       return failed;
     }
-    return this.confirm(store, input, sessionId, this.clock.now());
+    return this.confirm(store, input, sessionId, this.clock.now(), recorder);
   }
 
-  /** Checks the method of the account and its authenticator code, then opens the window. */
-  private async confirm(
+  /** Checks the method of the account and its authenticator code, then records the proof. */
+  private async confirm<TResult>(
     store: SsoReauthenticationStore,
     input: FinishSsoReauthenticationInput,
     sessionId: string,
     now: Date,
-  ): Promise<RecentAuthentication | Refusal> {
+    recorder: FlowProofRecorder<TResult>,
+  ): Promise<Recorded<TResult> | Refusal> {
     const methods: readonly ReauthenticationMethod[] = await reauthenticationMethods(
       store,
       input.actorUserId,
@@ -210,13 +257,16 @@ export class FinishSsoReauthentication {
       }
       await store.twoStep.update(verification.recordRightAnswer(timeStep));
     }
-    const recent: RecentAuthentication | null = await this.sessions.authenticate(
-      input.actorUserId,
-      sessionId,
-      verification === null ? 'sso' : 'two-step',
+    const recorded: Recorded<TResult> | Refusal = recordedOrGone(
+      await recorder.record(
+        store,
+        input.actorUserId,
+        sessionId,
+        verification === null ? 'sso' : 'two-step',
+      ),
     );
-    if (recent === null) throw new AccountRefusal({ reason: 'session-not-found' });
-    return recent;
+    if ('reason' in recorded) throw new AccountRefusal(recorded);
+    return recorded;
   }
 
   /**

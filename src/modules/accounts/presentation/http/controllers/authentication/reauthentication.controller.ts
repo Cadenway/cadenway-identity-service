@@ -18,7 +18,6 @@ import { Body, Controller, Header, HttpCode, Param, Post, Res } from '@nestjs/co
 import type { Response } from 'express';
 import type { z } from 'zod';
 
-import { MembershipUnverifiable } from '../../../../application/models/federated-sign-in/membership-unverifiable.model.js';
 import type { RecentAuthentication as RecentAuthenticationModel } from '../../../../application/models/sessions/recent-authentication.model.js';
 import { FinishSsoReauthentication } from '../../../../application/use-cases/commands/federated-sign-in/finish-sso-reauthentication/finish-sso-reauthentication.use-case.js';
 import { StartSsoReauthentication } from '../../../../application/use-cases/commands/federated-sign-in/start-sso-reauthentication/start-sso-reauthentication.use-case.js';
@@ -27,7 +26,10 @@ import { ReauthenticateWithEmailCode } from '../../../../application/use-cases/c
 import { RequestReauthenticationEmailCode } from '../../../../application/use-cases/commands/authentication/request-reauthentication-email-code/request-reauthentication-email-code.use-case.js';
 import { ReauthenticateBody } from '../../dto/input/authentication/reauthenticate-body.dto.js';
 import { ReauthenticatePath } from '../../dto/input/authentication/reauthenticate-path.dto.js';
-import { answerRefusals } from '../../errors/authentication/account-refusal.problem.js';
+import {
+  answerRefusals,
+  answerSsoRefusals,
+} from '../../errors/authentication/account-refusal.problem.js';
 
 /**
  * Function actorUserId
@@ -45,28 +47,6 @@ function actorUserId(): string {
     throw new ProblemException({ status: 403, code: 'auth.actor-not-allowed' });
   }
   return context.actor.id;
-}
-
-/**
- * Runs a use case that reads a SAML membership from organization-service, answering
- * `503 organization.unavailable` when it cannot be read and the refusals of the contract otherwise.
- *
- * @param response - The response, for `Retry-After`.
- * @param work - The call of the use case.
- * @returns What the use case resolved with.
- */
-async function answerSsoRefusals<TResult>(
-  response: Response,
-  work: () => Promise<TResult>,
-): Promise<TResult> {
-  try {
-    return await answerRefusals(response, work);
-  } catch (error) {
-    if (error instanceof MembershipUnverifiable) {
-      throw new ProblemException({ status: 503, code: 'organization.unavailable' });
-    }
-    throw error;
-  }
 }
 
 /**

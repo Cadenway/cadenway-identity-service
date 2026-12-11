@@ -3,6 +3,7 @@ import type { ProblemStatus } from '@cadenway/nest-common';
 import type { Response } from 'express';
 
 import { AccountRefusal } from '../../../../application/models/authentication/account-refusal.model.js';
+import { MembershipUnverifiable } from '../../../../application/models/federated-sign-in/membership-unverifiable.model.js';
 import type { Refusal } from '../../../../application/models/authentication/refusal.model.js';
 
 /**
@@ -246,5 +247,31 @@ export async function answerRefusals<TResult>(
       code: shape.code,
       ...(shape.details === undefined ? {} : { details: shape.details }),
     });
+  }
+}
+
+/**
+ * Function answerSsoRefusals
+ *
+ * @description
+ * Runs a use case that reads a SAML membership from organization-service, answering
+ * `503 organization.unavailable` when it cannot be read and the refusals of the contract otherwise.
+ *
+ * @param {Response} response - The response, for `Retry-After`.
+ * @param {() => Promise<TResult>} work - The call of the use case.
+ * @returns {Promise<TResult>} What the use case resolved with.
+ * @throws {ProblemException} For a refusal of the use case or an unverifiable membership.
+ */
+export async function answerSsoRefusals<TResult>(
+  response: Response,
+  work: () => Promise<TResult>,
+): Promise<TResult> {
+  try {
+    return await answerRefusals(response, work);
+  } catch (error) {
+    if (error instanceof MembershipUnverifiable) {
+      throw new ProblemException({ status: 503, code: 'organization.unavailable' });
+    }
+    throw error;
   }
 }

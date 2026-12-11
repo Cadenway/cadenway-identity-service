@@ -31,14 +31,14 @@ export interface ProofRecorder<TResult> {
    * @param {AccountsStore} store - The transaction of the confirmation.
    * @param {string} userId - The account.
    * @param {string} sessionId - The session of the confirmation.
-   * @param {'password' | 'email-code' | 'two-step'} method - What the proof was.
+   * @param {'password' | 'email-code' | 'sso' | 'two-step'} method - What the proof was.
    * @returns {Promise<TResult | null>} What it recorded, `null` when the session is not open.
    */
   record(
     store: AccountsStore,
     userId: string,
     sessionId: string,
-    method: 'password' | 'email-code' | 'two-step',
+    method: 'password' | 'email-code' | 'sso' | 'two-step',
   ): Promise<TResult | null>;
   // #endregion
 }

@@ -889,4 +889,73 @@ describe('federated sign-in persistence', () => {
       false,
     );
   });
+
+  it('shares the flow limit of a sweep between the federated and the desktop approval flows', async () => {
+    const federated = [0, 1].map((index) => ({
+      id: `01938f6e-0000-7000-8000-00000000016${String(index)}`,
+      hash: createHash('sha256')
+        .update(`shared budget federated ${String(index)}`)
+        .digest('hex'),
+    }));
+    const desktop = [0, 1].map((index) => ({
+      id: `01938f6e-0000-7000-8000-00000000017${String(index)}`,
+      hash: createHash('sha256')
+        .update(`shared budget desktop ${String(index)}`)
+        .digest('hex'),
+    }));
+    const markerHash = createHash('sha256').update('shared budget marker').digest('hex');
+    await runner.run(async (scope) => {
+      const flows = new DrizzleFederatedSignInFlowRepository(scope);
+      for (const fixture of federated) {
+        await flows.insert(
+          FederatedSignInFlow.issue(
+            {
+              id: fixture.id,
+              connection,
+              stateHash: fixture.hash,
+              browserBindingHash,
+              persistent: false,
+            },
+            new Date(0),
+          ),
+        );
+      }
+      for (const fixture of desktop) {
+        await scope.client.query(
+          `insert into desktop_handoff_sso_flows
+            (id, user_id, session_id, state_hash, state, code_challenge, epoch, expires_at)
+            values ($1, $2, $1, $3, '{}', $4, 1, now() - interval '1 minute')`,
+          [fixture.id, userId, fixture.hash, 'A'.repeat(43)],
+        );
+      }
+      await scope.db.insert(samlAssertionReplays).values({
+        id: '01938f6e-0000-7000-8000-000000000180',
+        organizationId,
+        connectionId: 'shared-budget',
+        keyHash: markerHash,
+        expiresAt: new Date(0),
+      });
+    });
+    const work = new SystemExpiredFederationUnitOfWork(runner);
+    const kept = () =>
+      runner.run(async ({ client }) => ({
+        federated: (
+          await client.query('select id from federated_sign_in_flows where id = any($1::uuid[])', [
+            federated.map(({ id }) => id),
+          ])
+        ).rows.length,
+        desktop: (
+          await client.query(
+            'select id from desktop_handoff_sso_flows where id = any($1::uuid[])',
+            [desktop.map(({ id }) => id)],
+          )
+        ).rows.length,
+      }));
+
+    // Three flows at most, the federated first; the markers keep their own allowance.
+    await expect(work.deleteBatch(3)).resolves.toEqual({ flows: 3, assertions: 1 });
+    expect(await kept()).toEqual({ federated: 0, desktop: 1 });
+    await expect(work.deleteBatch(3)).resolves.toEqual({ flows: 1, assertions: 0 });
+    expect(await kept()).toEqual({ federated: 0, desktop: 0 });
+  });
 });
