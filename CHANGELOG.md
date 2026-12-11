@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.0](https://github.com/Cadenway/cadenway-identity-service/compare/v0.5.0...v0.6.0) (2026-12-11)
+
+
+### Features
+
+* **auth:** add the desktop sign-in handoff ([#66](https://github.com/Cadenway/cadenway-identity-service/issues/66)) ([ad596c1](https://github.com/Cadenway/cadenway-identity-service/commit/ad596c1d304ba58ce93d1b0df5ef529fbbc54e4b))
+* **auth:** approve the desktop sign-in handoff through the company sso ([#68](https://github.com/Cadenway/cadenway-identity-service/issues/68)) ([45dd57f](https://github.com/Cadenway/cadenway-identity-service/commit/45dd57f2b1f87bb4251c19fc32d547bfb24bbc29))
+
 ## [0.5.0](https://github.com/Cadenway/cadenway-identity-service/compare/v0.4.0...v0.5.0) (2026-12-10)
 
 
