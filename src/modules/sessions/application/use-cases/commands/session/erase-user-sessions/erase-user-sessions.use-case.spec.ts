@@ -120,8 +120,12 @@ describe('EraseUserSessions', () => {
     store.choices.set(CAMILLE_ID, '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b2f');
     store.choices.set(LEA_ID, '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b2f');
 
+    store.generations.set(CAMILLE_ID, 2);
+    store.generations.set(LEA_ID, 1);
+
     await new EraseUserSessions(store).execute({ userId: CAMILLE_ID });
 
+    expect([...store.generations.keys()]).toEqual([LEA_ID]);
     expect([...store.sessions.keys()]).toEqual([sessionId(3)]);
     expect([...store.choices.keys()]).toEqual([LEA_ID]);
     expect(store.revoked).toEqual([]);

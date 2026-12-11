@@ -14,6 +14,10 @@ import type { RevokeSessionInput } from './revoke-session.input.js';
  * is inactive from the next introspection, and `session.revoked.v1` is appended in the same
  * transaction. Revoking a session that already ended changes nothing and appends nothing, so a
  * second sign-out is not an error. A session of another user, or an unknown id, is refused alike.
+ * The transaction locks the session revocation generation of the actor before the session, as
+ * the desktop sign-in handoff does: a sign-out of the issuing session that commits first refuses
+ * the redemption of its codes, and one that commits after leaves the desktop session open. The
+ * generation does not advance.
  */
 export class RevokeSession {
   // #region Properties
@@ -71,6 +75,7 @@ export class RevokeSession {
   public async execute(input: RevokeSessionInput): Promise<void> {
     const now: Date = this.clock.now();
     await this.unitOfWork.run(async (store: SessionsStore): Promise<void> => {
+      await store.revocationGenerations.lock(input.actorUserId);
       const session: Session | null = await store.sessions.findForUpdate(input.sessionId);
       if (session?.userId !== input.actorUserId) {
         throw new SessionNotFound();

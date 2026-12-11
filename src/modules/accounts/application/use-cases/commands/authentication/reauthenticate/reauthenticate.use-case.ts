@@ -3,6 +3,8 @@ import type { TwoStepVerification } from '../../../../../domain/aggregates/two-s
 import type { PasswordFailure } from '../../../../../domain/policies/password/password-failure.policy.js';
 import { AccountRefusal } from '../../../../models/authentication/account-refusal.model.js';
 import type { Refusal } from '../../../../models/authentication/refusal.model.js';
+import type { ProofRecorder } from '../../../../models/authentication/proof-recorder.model.js';
+import type { Recorded } from '../../../../models/authentication/recorded.model.js';
 import type { CountedPasswordCheck } from '../../../../models/password/counted-password-check.model.js';
 import type { RecentAuthentication } from '../../../../models/sessions/recent-authentication.model.js';
 import type { AccountsStore } from '../../../../models/transactions/accounts-store.model.js';
@@ -25,6 +27,7 @@ import {
   confirmsWith,
   reauthenticationRequired,
 } from '../../../../services/two-step/recent-authentication.service.js';
+import { recordedOrGone } from '../../../../services/authentication/proof-recording.service.js';
 import type { ReauthenticateInput } from './reauthenticate.input.js';
 
 /**
@@ -170,13 +173,42 @@ export class Reauthenticate {
    * `auth.two-step-locked` or `auth.two-step-code-invalid`.
    */
   public async execute(input: ReauthenticateInput): Promise<RecentAuthentication> {
+    return this.confirm(input, {
+      afterAccountLock: (): Promise<void> => Promise.resolve(),
+      record: (
+        _store: AccountsStore,
+        userId: string,
+        sessionId: string,
+        method: 'password' | 'email-code' | 'two-step',
+      ): Promise<RecentAuthentication | null> =>
+        this.sessions.authenticate(userId, sessionId, method),
+    });
+  }
+
+  /**
+   * Method confirm
+   *
+   * @description
+   * Checks the password or the code as `execute` does, with the same transactions, attempts and
+   * answers, and lets the recorder record the confirmed proof in the transaction that checked it.
+   * The desktop sign-in handoff records an approval instead of a window.
+   *
+   * @param {ReauthenticateInput} input - The person, the session and the password or the code.
+   * @param {ProofRecorder<TResult>} recorder - What the confirmed proof records.
+   * @returns {Promise<TResult>} What the recorder recorded.
+   * @throws {AccountRefusal} The refusals of `execute`.
+   */
+  public async confirm<TResult>(
+    input: ReauthenticateInput,
+    recorder: ProofRecorder<TResult>,
+  ): Promise<TResult> {
     if (input.code !== null) {
-      return this.withCode(input.actorUserId, input.sessionId, input.code);
+      return this.withCode(input.actorUserId, input.sessionId, input.code, recorder);
     }
     if (input.password === null) {
       throw new Error('A reauthentication carries a password or a code.');
     }
-    return this.withPassword(input.actorUserId, input.sessionId, input.password);
+    return this.withPassword(input.actorUserId, input.sessionId, input.password, recorder);
   }
 
   /**
@@ -188,14 +220,16 @@ export class Reauthenticate {
    * @param {string} actorUserId - The person.
    * @param {string} sessionId - The session.
    * @param {string} password - The password, as typed.
-   * @returns {Promise<RecentAuthentication>} The recent authentication.
+   * @param {ProofRecorder<TResult>} recorder - What the confirmed proof records.
+   * @returns {Promise<TResult>} What the recorder recorded.
    * @throws {AccountRefusal} The refusal of the password.
    */
-  private async withPassword(
+  private async withPassword<TResult>(
     actorUserId: string,
     sessionId: string,
     password: string,
-  ): Promise<RecentAuthentication> {
+    recorder: ProofRecorder<TResult>,
+  ): Promise<TResult> {
     const now: Date = this.clock.now();
     const attempt: CountedPasswordCheck | Refusal = await this.unitOfWork.run(
       async (store: AccountsStore): Promise<CountedPasswordCheck | Refusal> => {
@@ -233,8 +267,8 @@ export class Reauthenticate {
     if (!(await this.hasher.verify(password, attempt.passwordHash))) {
       throw new AccountRefusal(wrongPasswordRefusal(attempt.failure));
     }
-    const recent: RecentAuthentication | Refusal = await this.unitOfWork.run(
-      async (store: AccountsStore): Promise<RecentAuthentication | Refusal> => {
+    const recent: Recorded<TResult> | Refusal = await this.unitOfWork.run(
+      async (store: AccountsStore): Promise<Recorded<TResult> | Refusal> => {
         const user: User | 'account-gone' | 'password-moved' = await settlePasswordCheck(
           store,
           actorUserId,
@@ -247,20 +281,14 @@ export class Reauthenticate {
         if (user === 'password-moved') {
           return wrongPasswordRefusal(attempt.failure);
         }
+        await recorder.afterAccountLock(user.id);
         if ((await store.twoStep.find(user.id)) !== null) {
           return reauthenticationRequired(store, user.id);
         }
-        return (
-          (await this.sessions.authenticate(actorUserId, sessionId, 'password')) ?? {
-            reason: 'session-not-found',
-          }
-        );
+        return recordedOrGone(await recorder.record(store, actorUserId, sessionId, 'password'));
       },
     );
-    if ('reason' in recent) {
-      throw new AccountRefusal(recent);
-    }
-    return recent;
+    return this.settled(recent);
   }
 
   /**
@@ -273,19 +301,25 @@ export class Reauthenticate {
    * @param {string} actorUserId - The person.
    * @param {string} sessionId - The session.
    * @param {string} code - The 6 digits, as typed.
-   * @returns {Promise<RecentAuthentication>} The recent authentication.
+   * @param {ProofRecorder<TResult>} recorder - What the confirmed proof records.
+   * @returns {Promise<TResult>} What the recorder recorded.
    * @throws {AccountRefusal} The refusal of the code.
    */
-  private async withCode(
+  private async withCode<TResult>(
     actorUserId: string,
     sessionId: string,
     code: string,
-  ): Promise<RecentAuthentication> {
+    recorder: ProofRecorder<TResult>,
+  ): Promise<TResult> {
     const now: Date = this.clock.now();
-    const recent: RecentAuthentication | Refusal = await this.unitOfWork.run(
-      async (store: AccountsStore): Promise<RecentAuthentication | Refusal> => {
+    const recent: Recorded<TResult> | Refusal = await this.unitOfWork.run(
+      async (store: AccountsStore): Promise<Recorded<TResult> | Refusal> => {
         const user: User | null = await store.users.lock(actorUserId);
-        if (user === null || (await this.sessions.check(user.id, sessionId)) === 'not-found') {
+        if (user === null) {
+          return { reason: 'session-not-found' };
+        }
+        await recorder.afterAccountLock(user.id);
+        if ((await this.sessions.check(user.id, sessionId)) === 'not-found') {
           return { reason: 'session-not-found' };
         }
         const verification: TwoStepVerification | null = await store.twoStep.lock(user.id);
@@ -309,17 +343,27 @@ export class Reauthenticate {
           return refuseWrongAnswer(store, verification, now, 'two-step-code-invalid');
         }
         await store.twoStep.update(verification.recordRightAnswer(timeStep));
-        return (
-          (await this.sessions.authenticate(user.id, sessionId, 'two-step')) ?? {
-            reason: 'session-not-found',
-          }
-        );
+        return recordedOrGone(await recorder.record(store, user.id, sessionId, 'two-step'));
       },
     );
-    if ('reason' in recent) {
-      throw new AccountRefusal(recent);
+    return this.settled(recent);
+  }
+
+  /**
+   * Method settled
+   *
+   * @description
+   * Throws the refusal a transaction returned, once it committed, or passes its result on.
+   *
+   * @param {Recorded<TResult> | Refusal} outcome - What the transaction returned.
+   * @returns {TResult} The result.
+   * @throws {AccountRefusal} The refusal.
+   */
+  private settled<TResult>(outcome: Recorded<TResult> | Refusal): TResult {
+    if ('reason' in outcome) {
+      throw new AccountRefusal(outcome);
     }
-    return recent;
+    return outcome.recorded;
   }
   // #endregion
 }

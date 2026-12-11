@@ -77,5 +77,11 @@ export interface SessionRequest {
    * Kept only with `samlMembership`.
    */
   readonly samlLinkId?: string | null;
+
+  /**
+   * The membership a desktop session starts in, the one its issuing session acts through (`null`
+   * for none); absent for a sign-in, which starts in the last organization the account chose.
+   */
+  readonly startingMembership?: SamlMembership | null;
   // #endregion
 }

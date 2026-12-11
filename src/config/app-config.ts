@@ -66,6 +66,12 @@ import { socialSignInConfigShape, type SocialSignInConfig } from './social-sign-
  *   or identity-service back, it is turned off on every replica first and the outstanding flows and
  *   receipts left to expire: at least 15 minutes after the last replica has it off
  *   (`docs/development.md`).
+ * - `IDENTITY_DESKTOP_HANDOFF_EPOCH`: the handoff epoch of the desktop sign-in handoff, a
+ *   positive integer that enables it, or unset while it is off; then every handoff route answers
+ *   `404 http.not-found`. Each approval and code records the epoch of its creation and every
+ *   handoff route refuses one of another epoch, so the handoff is enabled again only with an epoch
+ *   higher than every earlier one ("Rollout of the handoff" of the internal contract;
+ *   `docs/development.md`).
  * - `WEBAUTHN_RP_ID` and `WEBAUTHN_ORIGINS`: `webAuthnConfigShape`, the relying party of the
  *   security keys and the exact origins a key may answer from.
  *
@@ -85,6 +91,7 @@ export type AppConfig = BaseConfig &
     readonly IDENTITY_ORGANIZATION_DELETION_ENABLED: boolean;
     readonly IDENTITY_MEMBER_ACTIVITY_ENABLED: boolean;
     readonly IDENTITY_SSO_REAUTHENTICATION_ENABLED: boolean;
+    readonly IDENTITY_DESKTOP_HANDOFF_EPOCH?: number;
     readonly ORGANIZATION_SERVICE_URL?: string;
     readonly IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK?: InternalTokenSignerConfig['INTERNAL_TOKEN_PRIVATE_JWK'];
   };
@@ -309,6 +316,11 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),
+    IDENTITY_DESKTOP_HANDOFF_EPOCH: z
+      .string()
+      .regex(/^[1-9][0-9]{0,8}$/u, { error: 'Expected a positive integer below 10^9.' })
+      .transform(Number)
+      .optional(),
     ...webAuthnConfigShape,
     ...socialSignInConfigShape,
     ...samlSignInConfigShape,

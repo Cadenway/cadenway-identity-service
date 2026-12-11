@@ -1,3 +1,4 @@
+import type { IssuingSession } from '../../../../models/sessions/issuing-session.model.js';
 import type { RecentAuthentication } from '../../../../models/sessions/recent-authentication.model.js';
 import type { SessionAuthentication } from '../../../../models/sessions/session-authentication.model.js';
 
@@ -103,5 +104,44 @@ export interface AccountSessions {
    * @returns {Promise<void>} Resolves once deleted.
    */
   erase(userId: string): Promise<void>;
+
+  /**
+   * Method lockRevocationGeneration
+   *
+   * @description
+   * Locks the session revocation generation of the account until the end of the transaction and
+   * returns it. Every holder takes it after the lock of the account and before any session of the
+   * account ("Desktop sign-in handoff").
+   *
+   * @param {string} userId - The account.
+   * @returns {Promise<number>} The current generation.
+   */
+  lockRevocationGeneration(userId: string): Promise<number>;
+
+  /**
+   * Method advanceRevocationGeneration
+   *
+   * @description
+   * Moves the session revocation generation of the account to the next one, which refuses every
+   * desktop handoff approval and code made before. The caller locked it first.
+   *
+   * @param {string} userId - The account.
+   * @returns {Promise<void>} Resolves once advanced.
+   */
+  advanceRevocationGeneration(userId: string): Promise<void>;
+
+  /**
+   * Method describe
+   *
+   * @description
+   * Reads an open session of the person for the desktop handoff, `null` when it is not one; with
+   * `lock`, the session row stays locked until the end of the transaction.
+   *
+   * @param {string} userId - The person.
+   * @param {string} sessionId - The session.
+   * @param {boolean} lock - Whether to lock the session.
+   * @returns {Promise<IssuingSession | null>} Its membership and SAML source.
+   */
+  describe(userId: string, sessionId: string, lock: boolean): Promise<IssuingSession | null>;
   // #endregion
 }

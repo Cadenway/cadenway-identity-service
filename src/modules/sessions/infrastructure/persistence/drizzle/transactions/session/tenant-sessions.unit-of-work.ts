@@ -6,6 +6,7 @@ import type { SessionsUnitOfWork } from '../../../../../application/ports/outbou
 import { OutboxSessionEvents } from '../../../../messaging/outbox/session/outbox-session-events.adapter.js';
 import { DrizzleAuthenticationPolicyRepository } from '../../repositories/authentication-policy/drizzle-authentication-policy.repository.js';
 import { DrizzleMemberActivityRepository } from '../../repositories/session/drizzle-member-activity.repository.js';
+import { DrizzleRevocationGenerationRepository } from '../../repositories/session/drizzle-revocation-generation.repository.js';
 import { DrizzleOrganizationChoiceRepository } from '../../repositories/session/drizzle-organization-choice.repository.js';
 import { DrizzleSessionRepository } from '../../repositories/session/drizzle-session.repository.js';
 import { DrizzleTrustedDeviceRepository } from '../../repositories/session/drizzle-trusted-device.repository.js';
@@ -100,6 +101,7 @@ export class TenantSessionsUnitOfWork implements SessionsUnitOfWork {
           trustedDevices: new DrizzleTrustedDeviceRepository(transaction.db),
           enrollments: new DrizzleTwoStepEnrollmentRepository(transaction.db),
           memberActivity: new DrizzleMemberActivityRepository(transaction.db),
+          revocationGenerations: new DrizzleRevocationGenerationRepository(transaction.db),
           events: new OutboxSessionEvents(transaction, this.outbox, (): void => {
             appends.count += 1;
           }),

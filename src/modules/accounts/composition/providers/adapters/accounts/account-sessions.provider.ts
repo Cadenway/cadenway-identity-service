@@ -4,12 +4,17 @@ import { AuthenticateSession } from '../../../../../sessions/public/session/auth
 import type { AuthenticateSessionOutput } from '../../../../../sessions/public/session/authenticate-session.js';
 import { CheckSessionAuthentication } from '../../../../../sessions/public/session/check-session-authentication.js';
 import type { CheckSessionAuthenticationOutput } from '../../../../../sessions/public/session/check-session-authentication.js';
+import { AdvanceRevocationGeneration } from '../../../../../sessions/public/session/advance-revocation-generation.js';
+import { DescribeOpenSession } from '../../../../../sessions/public/session/describe-open-session.js';
+import type { DescribeOpenSessionOutput } from '../../../../../sessions/public/session/describe-open-session.js';
+import { LockRevocationGeneration } from '../../../../../sessions/public/session/lock-revocation-generation.js';
 import { CountOpenSessions } from '../../../../../sessions/public/session/count-open-sessions.js';
 import type { CountOpenSessionsOutput } from '../../../../../sessions/public/session/count-open-sessions.js';
 import { EndRecentAuthentication } from '../../../../../sessions/public/session/end-recent-authentication.js';
 import { EraseUserSessions } from '../../../../../sessions/public/session/erase-user-sessions.js';
 import { RevokeUserSessions } from '../../../../../sessions/public/session/revoke-user-sessions.js';
 import type { RevokeUserSessionsOutput } from '../../../../../sessions/public/session/revoke-user-sessions.js';
+import type { IssuingSession } from '../../../../application/models/sessions/issuing-session.model.js';
 import type { RecentAuthentication } from '../../../../application/models/sessions/recent-authentication.model.js';
 import type { SessionAuthentication } from '../../../../application/models/sessions/session-authentication.model.js';
 import type { AccountSessions } from '../../../../application/ports/outbound/identity/sessions/account-sessions.port.js';
@@ -34,6 +39,9 @@ export const accountSessionsProvider: FactoryProvider<AccountSessions> = {
     RevokeUserSessions,
     CountOpenSessions,
     EraseUserSessions,
+    LockRevocationGeneration,
+    AdvanceRevocationGeneration,
+    DescribeOpenSession,
   ],
   useFactory: (
     checkSessionAuthentication: CheckSessionAuthentication,
@@ -42,6 +50,9 @@ export const accountSessionsProvider: FactoryProvider<AccountSessions> = {
     revokeUserSessions: RevokeUserSessions,
     countOpenSessions: CountOpenSessions,
     eraseUserSessions: EraseUserSessions,
+    lockRevocationGeneration: LockRevocationGeneration,
+    advanceRevocationGeneration: AdvanceRevocationGeneration,
+    describeOpenSession: DescribeOpenSession,
   ): AccountSessions => ({
     check: async (
       userId: string,
@@ -97,5 +108,22 @@ export const accountSessionsProvider: FactoryProvider<AccountSessions> = {
       return counted.count;
     },
     erase: (userId: string): Promise<void> => eraseUserSessions.execute({ userId }),
+    lockRevocationGeneration: async (userId: string): Promise<number> =>
+      (await lockRevocationGeneration.execute({ userId })).generation,
+    advanceRevocationGeneration: async (userId: string): Promise<void> => {
+      await advanceRevocationGeneration.execute({ userId });
+    },
+    describe: async (
+      userId: string,
+      sessionId: string,
+      lock: boolean,
+    ): Promise<IssuingSession | null> => {
+      const described: DescribeOpenSessionOutput | null = await describeOpenSession.execute({
+        userId,
+        sessionId,
+        lock,
+      });
+      return described;
+    },
   }),
 };

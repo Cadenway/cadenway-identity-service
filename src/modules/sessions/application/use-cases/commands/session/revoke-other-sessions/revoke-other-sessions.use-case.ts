@@ -17,9 +17,13 @@ import type { RevokeOtherSessionsOutput } from './revoke-other-sessions.output.j
  * Revokes every open session of the actor except the one of the request ("Déconnecter les autres",
  * `POST /internal/v1/sessions/{sessionId}/revoke-others`), each with `session.revoked.v1`, and says
  * how many, and forgets every trusted device of the account, the one of the request included
- * (P2c-2). The personal API tokens stay. A session of another person, an unknown or an ended one
- * answers `session.not-found` and revokes nothing. One system transaction locks the session of the
- * request, then the others.
+ * (P2c-2), and advances the session revocation generation of the account, which refuses every
+ * desktop handoff approval and code made before, those of the session of the request included
+ * ("Desktop sign-in handoff"). The personal API tokens stay. A session of another person, an
+ * unknown or an ended one answers `session.not-found` and revokes nothing. One system transaction
+ * locks the generation of the account first, as every account-wide revocation and every handoff
+ * does, then the session of the request, then the others: a redemption that holds the generation
+ * commits its desktop session before the others are read, so it is revoked with them.
  */
 export class RevokeOtherSessions {
   // #region Properties
@@ -77,6 +81,7 @@ export class RevokeOtherSessions {
   public async execute(input: RevokeOtherSessionsInput): Promise<RevokeOtherSessionsOutput> {
     const now: Date = this.clock.now();
     return this.unitOfWork.run(async (store: SessionsStore): Promise<RevokeOtherSessionsOutput> => {
+      await store.revocationGenerations.lock(input.actorUserId);
       const current: Session | null = await lockOpenSessionOf(
         store,
         input.actorUserId,
@@ -93,6 +98,7 @@ export class RevokeOtherSessions {
         now,
       );
       await store.trustedDevices.deleteOfUser(input.actorUserId);
+      await store.revocationGenerations.advance(input.actorUserId);
       return { revokedCount };
     });
   }

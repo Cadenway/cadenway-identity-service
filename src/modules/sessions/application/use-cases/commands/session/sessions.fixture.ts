@@ -7,6 +7,7 @@ import type { UserMembership } from '../../../models/session/user-membership.mod
 import type { MemberActivityRepository } from '../../../ports/outbound/persistence/session/member-activity-repository.port.js';
 import type { AuthenticationPolicyRepository } from '../../../ports/outbound/persistence/authentication-policy/authentication-policy-repository.port.js';
 import type { TrustedDeviceRepository } from '../../../ports/outbound/persistence/session/trusted-device-repository.port.js';
+import type { RevocationGenerationRepository } from '../../../ports/outbound/persistence/session/revocation-generation-repository.port.js';
 import type { TwoStepEnrollmentRepository } from '../../../ports/outbound/persistence/session/two-step-enrollment-repository.port.js';
 import type { SessionStart } from '../../../../domain/value-objects/session/session-start.value-object.js';
 import type { SessionState } from '../../../../domain/value-objects/session/session-state.value-object.js';
@@ -155,6 +156,12 @@ export class InMemorySessions implements SessionsUnitOfWork {
    */
   public enrollments: Set<string> = new Set<string>();
 
+  /** Committed session revocation generation of each account; none reads as `0`. */
+  public generations: Map<string, number> = new Map<string, number>();
+
+  /** Accounts whose revocation generation a committed transaction locked, in order. */
+  public generationLocks: string[] = [];
+
   /** Committed clearances of sessions, `<deletionId>/<sessionId>`. */
   public deletionClearances: Set<string> = new Set<string>();
 
@@ -211,6 +218,24 @@ export class InMemorySessions implements SessionsUnitOfWork {
       this.trustedDevices,
     );
     const enrolled = new Set<string>(this.enrollments);
+    const generations: Map<string, number> = new Map<string, number>(this.generations);
+    const generationLocks: string[] = [...this.generationLocks];
+    const revocationGenerations: RevocationGenerationRepository = {
+      lock: (userId: string): Promise<number> => {
+        generationLocks.push(userId);
+        generations.set(userId, generations.get(userId) ?? 0);
+        return Promise.resolve(generations.get(userId) ?? 0);
+      },
+      advance: (userId: string): Promise<number> => {
+        const next: number = (generations.get(userId) ?? 0) + 1;
+        generations.set(userId, next);
+        return Promise.resolve(next);
+      },
+      eraseOfUser: (userId: string): Promise<void> => {
+        generations.delete(userId);
+        return Promise.resolve();
+      },
+    };
     const policyOf = (organizationId: string): AuthenticationPolicy =>
       policies.get(organizationId) ?? AuthenticationPolicy.defaultFor(organizationId);
     const restore = (state: SessionState): Session =>
@@ -565,7 +590,10 @@ export class InMemorySessions implements SessionsUnitOfWork {
       trustedDevices,
       enrollments,
       memberActivity,
+      revocationGenerations,
     });
+    this.generations = generations;
+    this.generationLocks = generationLocks;
     this.sessions = sessions;
     this.activityWindows = activityWindows;
     this.activityEvents = activityEvents;

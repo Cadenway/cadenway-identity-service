@@ -159,6 +159,16 @@ describe('RevokeOtherSessions', () => {
     expect(store.revoked.map(({ session }) => session.id)).toEqual([sessionId(2), sessionId(3)]);
   });
 
+  it('advances the revocation generation of the account, after locking it', async () => {
+    store.generations.set(CAMILLE_ID, 3);
+
+    await revokeOthers.execute({ actorUserId: CAMILLE_ID, sessionId: sessionId(1) });
+
+    expect(store.generations.get(CAMILLE_ID)).toBe(4);
+    expect(store.generationLocks).toEqual([CAMILLE_ID]);
+    expect(store.generations.has(LEA_ID)).toBe(false);
+  });
+
   it('answers 0 when the session of the request is the only one', async () => {
     await expect(
       revokeOthers.execute({ actorUserId: LEA_ID, sessionId: sessionId(4) }),
@@ -173,5 +183,6 @@ describe('RevokeOtherSessions', () => {
       ).rejects.toThrow(SessionNotFound);
     }
     expect(store.revoked).toEqual([]);
+    expect(store.generations.has(CAMILLE_ID)).toBe(false);
   });
 });

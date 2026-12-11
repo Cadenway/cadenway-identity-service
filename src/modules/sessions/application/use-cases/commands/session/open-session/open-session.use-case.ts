@@ -25,7 +25,9 @@ import type { OpenSessionOutput } from './open-session.output.js';
  * once, returned once, and only its SHA-256 is stored with the address, the `User-Agent` and the
  * device of the browser. The session starts in the last organization the account chose, through its
  * membership there, when the copy of the memberships still holds that membership active; else in
- * none. Its person counts as recently authenticated from the sign-in on.
+ * none. The redemption of a desktop handoff names the membership of its issuing session instead
+ * (`startingMembership`), kept while it is still the active one. Its person counts as recently
+ * authenticated from the sign-in on, unless the caller brings no proof (`authentication: null`).
  *
  * "Nouvelle connexion": when the sign-in asks for it, the session is compared, before it is
  * stored, with the devices of the sessions the account used in the last 90 days, and a device none
@@ -137,13 +139,7 @@ export class OpenSession {
     const now: Date = this.clock.now();
     const session: Session = await this.unitOfWork.run(
       async (store: SessionsStore): Promise<Session> => {
-        const lastOrganizationId: string | null = await store.organizationChoices.find(
-          input.userId,
-        );
-        const membership: ActiveMembership | null =
-          lastOrganizationId === null
-            ? null
-            : await this.memberships.find(lastOrganizationId, input.userId);
+        const membership: ActiveMembership | null = await this.startingMembership(store, input);
         const newDevice: boolean =
           input.newDeviceNotice !== null &&
           (await this.isNewDevice(store, input.userId, device, now));
@@ -180,6 +176,39 @@ export class OpenSession {
       expiresAt: session.snapshot.expiresAt,
       persistent: session.snapshot.persistent,
     };
+  }
+
+  /**
+   * Method startingMembership
+   *
+   * @description
+   * The membership the session starts in: the one `startingMembership` names while it is still the
+   * active membership of the account, or else the last organization the account chose while it is
+   * still a member there.
+   *
+   * @param {SessionsStore} store - The transaction.
+   * @param {OpenSessionInput} input - The account and the optional starting membership.
+   * @returns {Promise<ActiveMembership | null>} The membership, or `null` for none.
+   */
+  private async startingMembership(
+    store: SessionsStore,
+    input: OpenSessionInput,
+  ): Promise<ActiveMembership | null> {
+    if (input.startingMembership !== undefined) {
+      const wanted = input.startingMembership;
+      if (wanted === null) {
+        return null;
+      }
+      const active: ActiveMembership | null = await this.memberships.find(
+        wanted.organizationId,
+        input.userId,
+      );
+      return active?.memberId === wanted.memberId ? active : null;
+    }
+    const lastOrganizationId: string | null = await store.organizationChoices.find(input.userId);
+    return lastOrganizationId === null
+      ? null
+      : this.memberships.find(lastOrganizationId, input.userId);
   }
 
   /**

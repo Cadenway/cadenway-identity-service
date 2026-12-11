@@ -81,6 +81,8 @@ describe('ConfirmPasswordReset', () => {
     expect(accounts.state.credentials.get(camille.id)).toBe('hashed:nord-atelier-sprint-15');
     expect(accounts.state.resetLinks[0]?.usedAt).toEqual(new Date('2026-11-09T13:15:00Z'));
     await expect(sessions.countOpen(camille.id)).resolves.toBe(0);
+    expect(sessions.generations.get(camille.id)).toBe(1);
+    expect(sessions.generationLocks).toEqual([camille.id]);
     const user: User | undefined = accounts.state.users.get(camille.id);
     expect(user?.version).toBe(camille.version + 1);
     expect(user?.passwordChangedAt).toEqual(new Date('2026-11-09T13:15:00Z'));
@@ -104,6 +106,7 @@ describe('ConfirmPasswordReset', () => {
     await expect(sessions.check(camille.id, '019a6a2e-4b1c-7d3e-8f5a-000000000001')).resolves.toBe(
       'stale',
     );
+    expect(sessions.generations.has(camille.id)).toBe(false);
   });
 
   it('checks the link first, then the new password, which leaves the link usable', async () => {

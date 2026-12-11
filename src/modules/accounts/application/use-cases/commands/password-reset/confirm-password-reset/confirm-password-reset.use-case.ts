@@ -35,7 +35,9 @@ import type { TrustedDevices } from '../../../../ports/outbound/identity/session
  * Then one transaction locks the link and checks it again, uses it, sets the hash and
  * `passwordChangedAt` with the next version, ends the lockout of the address, drops a pending
  * change of address, and either revokes every open session of the account
- * (`closeOtherSessions`, each with `session.revoked.v1`) or ends their recent authentication; the
+ * (`closeOtherSessions`, each with `session.revoked.v1`, and advances the session revocation
+ * generation, locked right after the account and before any session, which refuses every desktop
+ * handoff approval and code made before) or ends their recent authentication; the
  * personal API tokens stay and a scheduled deletion stays scheduled. It voids the open challenge
  * and every pending two-step setup and key registration of the account and forgets every trusted
  * device of the account; the two-step verification stays (P2c-2). It appends
@@ -282,6 +284,9 @@ export class ConfirmPasswordReset {
     if (found === null) {
       return { reason: 'reset-link-expired' };
     }
+    if (input.closeOtherSessions) {
+      await this.sessions.lockRevocationGeneration(found.user.id);
+    }
     const changed: User = found.user.changePassword(now);
     await store.resetLinks.save(found.link.use(now));
     await store.credentials.save(changed.id, passwordHash);
@@ -291,6 +296,7 @@ export class ConfirmPasswordReset {
     let closedSessionCount: number = 0;
     if (input.closeOtherSessions) {
       closedSessionCount = await this.sessions.revokeAll(changed.id, null);
+      await this.sessions.advanceRevocationGeneration(changed.id);
     } else {
       await this.sessions.endRecentAuthentication(changed.id, null, 'every-window');
     }

@@ -27,6 +27,7 @@ import type { TwoStepEnrollments } from '../../ports/outbound/identity/sessions/
 import type { AccountDeletionQueue } from '../../ports/outbound/jobs/accounts/account-deletion-queue.port.js';
 import type { OwnedOrganizations } from '../../ports/outbound/memberships/accounts/owned-organizations.port.js';
 import type { AccountEvents } from '../../ports/outbound/messaging/accounts/account-events.port.js';
+import type { DesktopHandoffRepository } from '../../ports/outbound/persistence/desktop-handoff/desktop-handoff-repository.port.js';
 import type { CodeRequestRepository } from '../../ports/outbound/persistence/accounts/code-request-repository.port.js';
 import type { EmailChangeRepository } from '../../ports/outbound/persistence/accounts/email-change-repository.port.js';
 import type { OneTimeCodeRepository } from '../../ports/outbound/persistence/accounts/one-time-code-repository.port.js';
@@ -53,6 +54,10 @@ import type { IssuedResetToken } from '../password-reset/issued-reset-token.mode
 import type { ClientDescription } from '../sessions/client-description.model.js';
 import type { ClientDevice } from '../sessions/client-device.model.js';
 import type { OpenedSession } from '../sessions/opened-session.model.js';
+import type { ApprovalLookup } from '../desktop-handoff/approval-lookup.model.js';
+import type { DesktopHandoffApproval } from '../desktop-handoff/desktop-handoff-approval.model.js';
+import type { DesktopHandoffCode } from '../desktop-handoff/desktop-handoff-code.model.js';
+import type { IssuingSession } from '../sessions/issuing-session.model.js';
 import type { RecentAuthentication } from '../sessions/recent-authentication.model.js';
 import type { SessionAuthentication } from '../sessions/session-authentication.model.js';
 import type { SessionRequest } from '../sessions/session-request.model.js';
@@ -318,6 +323,12 @@ interface AccountsState {
    * @readonly
    */
   readonly challenges: Map<string, SignInChallengeState>;
+
+  /** Desktop sign-in handoff approvals, in the order stored. */
+  readonly handoffApprovals: DesktopHandoffApproval[];
+
+  /** Desktop sign-in handoff codes, in the order issued. */
+  readonly handoffCodes: DesktopHandoffCode[];
   // #endregion
 }
 
@@ -353,6 +364,8 @@ function copyState(state: AccountsState): AccountsState {
     setups: new Map(state.setups),
     registrations: new Map(state.registrations),
     challenges: new Map(state.challenges),
+    handoffApprovals: [...state.handoffApprovals],
+    handoffCodes: [...state.handoffCodes],
   };
 }
 
@@ -407,6 +420,8 @@ export class InMemoryAccounts implements AccountsUnitOfWork {
     setups: new Map(),
     registrations: new Map(),
     challenges: new Map(),
+    handoffApprovals: [],
+    handoffCodes: [],
   };
 
   /**
@@ -428,6 +443,12 @@ export class InMemoryAccounts implements AccountsUnitOfWork {
    * @type {number}
    */
   private ids: number = 0;
+
+  /** The clock of the fake database, which `desktopHandoffs.databaseTime` reads. */
+  public databaseClock: Clock | null = null;
+
+  /** Runs inside `takeCode`, after the code is taken, to let a spec interleave work. */
+  public afterCodeTaken: (() => Promise<void>) | null = null;
   // #endregion
 
   // #region Methods
@@ -1045,6 +1066,61 @@ export class InMemoryAccounts implements AccountsUnitOfWork {
         return Promise.resolve();
       },
     };
+    const desktopHandoffs: DesktopHandoffRepository = {
+      replaceApproval: (
+        approval: Omit<DesktopHandoffApproval, 'id'>,
+        now: Date,
+      ): Promise<string> => {
+        this.ids += 1;
+        const id: string = fakeId(this.ids);
+        const kept: DesktopHandoffApproval[] = draft.handoffApprovals.filter(
+          (stored: DesktopHandoffApproval) =>
+            stored.sessionId !== approval.sessionId &&
+            !(stored.userId === approval.userId && stored.expiresAt <= now),
+        );
+        draft.handoffApprovals.splice(0, draft.handoffApprovals.length, ...kept, {
+          ...approval,
+          id,
+        });
+        return Promise.resolve(id);
+      },
+      takeApproval: (lookup: ApprovalLookup): Promise<boolean> => {
+        const index: number = draft.handoffApprovals.findIndex(
+          (stored: DesktopHandoffApproval) =>
+            stored.id === lookup.id &&
+            stored.userId === lookup.userId &&
+            stored.sessionId === lookup.sessionId &&
+            stored.codeChallenge === lookup.codeChallenge &&
+            stored.revocationGeneration === lookup.revocationGeneration &&
+            stored.epoch === lookup.epoch &&
+            stored.expiresAt > lookup.now,
+        );
+        if (index < 0) return Promise.resolve(false);
+        draft.handoffApprovals.splice(index, 1);
+        return Promise.resolve(true);
+      },
+      storeCode: (code: DesktopHandoffCode, now: Date): Promise<void> => {
+        const kept: DesktopHandoffCode[] = draft.handoffCodes.filter(
+          (stored: DesktopHandoffCode) =>
+            !(stored.userId === code.userId && stored.expiresAt <= now),
+        );
+        draft.handoffCodes.splice(0, draft.handoffCodes.length, ...kept, code);
+        return Promise.resolve();
+      },
+      takeCode: async (codeHash: string): Promise<DesktopHandoffCode | null> => {
+        const index: number = draft.handoffCodes.findIndex(
+          (stored: DesktopHandoffCode) => stored.codeHash === codeHash,
+        );
+        if (index < 0) return null;
+        const [taken] = draft.handoffCodes.splice(index, 1);
+        if (this.afterCodeTaken !== null) await this.afterCodeTaken();
+        return taken ?? null;
+      },
+      databaseTime: (): Promise<Date> => {
+        if (this.databaseClock === null) throw new Error('The spec sets the database clock.');
+        return Promise.resolve(this.databaseClock.now());
+      },
+    };
     return {
       users,
       credentials,
@@ -1061,6 +1137,7 @@ export class InMemoryAccounts implements AccountsUnitOfWork {
       securityKeys,
       pendingTwoStep,
       challenges,
+      desktopHandoffs,
       mayFinishFederatedChallenge: () => Promise.resolve(false),
       hasLinkedSocialProvider: (userId: string) =>
         Promise.resolve(draft.socialProviders.has(userId)),
@@ -1501,6 +1578,18 @@ export class FakeAccountSessions implements AccountSessions, TwoStepEnrollments 
    */
   public readonly erased: string[] = [];
 
+  /** The session revocation generation of each account; none reads as `0`. */
+  public readonly generations = new Map<string, number>();
+
+  /** The accounts whose generation was locked, in order. */
+  public readonly generationLocks: string[] = [];
+
+  /** The sessions `describe` locked, in order. */
+  public readonly sessionLocks: string[] = [];
+
+  /** The membership and SAML source of each session, for `describe`. */
+  public readonly issuing = new Map<string, IssuingSession>();
+
   /**
    * Property clock
    *
@@ -1713,6 +1802,31 @@ export class FakeAccountSessions implements AccountSessions, TwoStepEnrollments 
     }
     this.erased.push(userId);
     return Promise.resolve();
+  }
+
+  /** Locks the revocation generation of the account, recording the lock. */
+  public lockRevocationGeneration(userId: string): Promise<number> {
+    this.generationLocks.push(userId);
+    return Promise.resolve(this.generations.get(userId) ?? 0);
+  }
+
+  /** Advances the revocation generation of the account. */
+  public advanceRevocationGeneration(userId: string): Promise<void> {
+    this.generations.set(userId, (this.generations.get(userId) ?? 0) + 1);
+    return Promise.resolve();
+  }
+
+  /** Reads an open session of the person, with the membership and SAML source seeded for it. */
+  public async describe(
+    userId: string,
+    sessionId: string,
+    lock: boolean,
+  ): Promise<IssuingSession | null> {
+    if ((await this.check(userId, sessionId)) === 'not-found') return null;
+    if (lock) this.sessionLocks.push(sessionId);
+    return (
+      this.issuing.get(sessionId) ?? { membership: null, samlMembership: null, samlLinkId: null }
+    );
   }
   // #endregion
 }

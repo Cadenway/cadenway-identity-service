@@ -78,9 +78,10 @@ const platformTables = [
 
 /**
  * The tables of the business modules: accounts (users, credentials, codes, throttles, lockout,
- * reset links, pending changes of address, two-step verification), sessions (sessions, realtime
- * tickets, the last organization each account chose, trusted devices, two-step enrollments and the
- * authentication policies), memberships (the copy of the memberships and the tombstones of the
+ * reset links, pending changes of address, two-step verification, desktop handoff approvals and
+ * codes), sessions (sessions, realtime tickets, the last organization each account chose, trusted
+ * devices, two-step enrollments, the session revocation generations and the authentication
+ * policies), memberships (the copy of the memberships and the tombstones of the
  * organizations deleted for good), api-tokens and organization-deletions (the deletion states, the
  * clearances of session contexts and the cursor of the recovery). Those with an `organization_id`
  * carry the forced policy of the kit.
@@ -92,6 +93,8 @@ const businessTables = [
   'avatar_uploads',
   'backup_codes',
   'code_requests',
+  'desktop_handoff_approvals',
+  'desktop_handoff_codes',
   'email_changes',
   'federated_account_links',
   'federated_sign_in_flows',
@@ -112,6 +115,7 @@ const businessTables = [
   'security_key_registrations',
   'security_keys',
   'session_deletion_clearances',
+  'session_revocation_generations',
   'sessions',
   'sign_in_attempts',
   'sign_in_challenges',
@@ -125,7 +129,7 @@ const businessTables = [
 const allTables = [...platformTables, ...businessTables].sort();
 
 /** Migrations of `migrations/meta/_journal.json`. */
-const migrationCount = 23;
+const migrationCount = 24;
 
 /**
  * Runs `docker compose` on the throwaway project.

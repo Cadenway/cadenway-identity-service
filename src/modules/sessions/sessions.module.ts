@@ -65,6 +65,12 @@ import { EraseOrganizationSessionData } from './public/session/erase-organizatio
 import { EraseUserSessions } from './public/session/erase-user-sessions.js';
 import { OpenSession } from './public/session/open-session.js';
 import { RevokeUserSessions } from './public/session/revoke-user-sessions.js';
+import { AdvanceRevocationGeneration } from './public/session/advance-revocation-generation.js';
+import { DescribeOpenSession } from './public/session/describe-open-session.js';
+import { LockRevocationGeneration } from './public/session/lock-revocation-generation.js';
+import { advanceRevocationGenerationProvider } from './composition/providers/use-cases/session/advance-revocation-generation.provider.js';
+import { describeOpenSessionProvider } from './composition/providers/use-cases/session/describe-open-session.provider.js';
+import { lockRevocationGenerationProvider } from './composition/providers/use-cases/session/lock-revocation-generation.provider.js';
 
 /**
  * Class SessionsModule
@@ -110,6 +116,9 @@ import { RevokeUserSessions } from './public/session/revoke-user-sessions.js';
     revokeUserSessionsProvider,
     countOpenSessionsProvider,
     eraseUserSessionsProvider,
+    lockRevocationGenerationProvider,
+    advanceRevocationGenerationProvider,
+    describeOpenSessionProvider,
     clearOrganizationSessionsProvider,
     eraseOrganizationSessionDataProvider,
     endOrganizationSessionsProvider,
@@ -140,6 +149,9 @@ import { RevokeUserSessions } from './public/session/revoke-user-sessions.js';
     RevokeUserSessions,
     CountOpenSessions,
     EraseUserSessions,
+    LockRevocationGeneration,
+    AdvanceRevocationGeneration,
+    DescribeOpenSession,
     ClearOrganizationSessions,
     EraseOrganizationSessionData,
     EndOrganizationSessions,

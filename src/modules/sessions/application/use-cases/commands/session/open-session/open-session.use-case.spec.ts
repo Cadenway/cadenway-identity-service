@@ -88,6 +88,59 @@ describe('OpenSession', () => {
     });
   });
 
+  it('starts in the membership it is given while it is the active one, whatever the last choice', async () => {
+    store.choices.set(CAMILLE_ID, '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b99');
+    memberships.join(CAMILLE_ID, {
+      memberId: MEMBER_ID,
+      organizationId: ATELIER_NORD,
+      role: 'member',
+    });
+
+    const opened: OpenSessionOutput = await open.execute({
+      userId: CAMILLE_ID,
+      persistent: true,
+      client: CLIENT,
+      authentication: null,
+      newDeviceNotice: null,
+      startingMembership: { organizationId: ATELIER_NORD, memberId: MEMBER_ID },
+    });
+
+    expect(store.sessions.get(opened.id)?.state).toMatchObject({
+      organizationId: ATELIER_NORD,
+      memberId: MEMBER_ID,
+      authenticatedAt: null,
+      persistent: true,
+    });
+  });
+
+  it('starts in no organization when the membership it is given was replaced or is none', async () => {
+    store.choices.set(CAMILLE_ID, ATELIER_NORD);
+    memberships.join(CAMILLE_ID, {
+      memberId: '019a6b10-0000-7000-8000-000000000002',
+      organizationId: ATELIER_NORD,
+      role: 'member',
+    });
+
+    for (const startingMembership of [
+      { organizationId: ATELIER_NORD, memberId: MEMBER_ID },
+      null,
+    ]) {
+      const opened: OpenSessionOutput = await open.execute({
+        userId: CAMILLE_ID,
+        persistent: true,
+        client: CLIENT,
+        authentication: null,
+        newDeviceNotice: null,
+        startingMembership,
+      });
+
+      expect(store.sessions.get(opened.id)?.state).toMatchObject({
+        organizationId: null,
+        memberId: null,
+      });
+    }
+  });
+
   it('starts in no organization once the account left the one it last chose', async () => {
     store.choices.set(CAMILLE_ID, ATELIER_NORD);
 

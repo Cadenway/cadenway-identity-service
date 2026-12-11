@@ -4,6 +4,7 @@ import type { TwoStepEnrollmentRepository } from '../../ports/outbound/persisten
 import type { SessionEvents } from '../../ports/outbound/messaging/session/session-events.port.js';
 import type { MemberActivityRepository } from '../../ports/outbound/persistence/session/member-activity-repository.port.js';
 import type { OrganizationChoiceRepository } from '../../ports/outbound/persistence/session/organization-choice-repository.port.js';
+import type { RevocationGenerationRepository } from '../../ports/outbound/persistence/session/revocation-generation-repository.port.js';
 import type { SessionRepository } from '../../ports/outbound/persistence/session/session-repository.port.js';
 
 /**
@@ -90,5 +91,16 @@ export interface SessionsStore {
    * @readonly
    */
   readonly memberActivity: MemberActivityRepository;
+
+  /**
+   * Property revocationGenerations
+   *
+   * @description
+   * The session revocation generation of each account, and the lock of the desktop handoff.
+   *
+   * @type {RevocationGenerationRepository}
+   * @readonly
+   */
+  readonly revocationGenerations: RevocationGenerationRepository;
   // #endregion
 }

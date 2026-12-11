@@ -91,6 +91,8 @@ describe('ScheduleAccountDeletion', () => {
     expect(user?.deleteAt).toEqual(new Date('2026-12-09T15:30:00Z'));
     expect(user?.version).toBe(camille.version + 1);
     await expect(sessions.countOpen(camille.id)).resolves.toBe(0);
+    expect(sessions.generations.get(camille.id)).toBe(1);
+    expect(sessions.generationLocks).toEqual([camille.id]);
     expect(apiTokens.unrevoked.get(camille.id)).toBe(0);
     expect(accounts.state.emailChanges.has(camille.id)).toBe(false);
     expect(accounts.state.events.at(-1)).toMatchObject({
