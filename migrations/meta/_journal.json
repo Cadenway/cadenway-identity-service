@@ -169,6 +169,13 @@
       "when": 1797027178136,
       "tag": "0023_desktop_sign_in_handoff",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797030065164,
+      "tag": "0024_desktop_handoff_sso_flows",
+      "breakpoints": true
     }
   ]
 }

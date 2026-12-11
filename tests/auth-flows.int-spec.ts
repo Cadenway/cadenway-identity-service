@@ -2249,6 +2249,14 @@ describe('identity-service authentication flows', () => {
     it('answers 404 http.not-found on every handoff route, before the body is read', async () => {
       const calls = [
         [`/internal/v1/sessions/${camilleSessionId}/desktop-handoff-approvals`, user(camilleId)],
+        [
+          `/internal/v1/sessions/${camilleSessionId}/desktop-handoff-approvals/sso`,
+          user(camilleId),
+        ],
+        [
+          `/internal/v1/sessions/${camilleSessionId}/desktop-handoff-approvals/sso/finish`,
+          user(camilleId),
+        ],
         [`/internal/v1/sessions/${camilleSessionId}/desktop-handoffs`, user(camilleId)],
         ['/internal/v1/auth/desktop-handoffs/redemption', anonymous],
       ] as const;

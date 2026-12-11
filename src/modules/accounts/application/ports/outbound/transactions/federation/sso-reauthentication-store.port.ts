@@ -1,11 +1,14 @@
 import type { FederatedSignInFlow } from '../../../../../domain/aggregates/federated-sign-in/federated-sign-in-flow.aggregate.js';
+import type { ApprovalFlowTerms } from '../../../../models/desktop-handoff/approval-flow-terms.model.js';
 import type { SamlLinkRecord } from '../../../../models/federated-sign-in/saml-link-record.model.js';
 import type { AccountsStore } from '../../../../models/transactions/accounts-store.model.js';
 
 /**
  * The account transaction of a re-authentication through the company SSO, extended with the
  * federated flows, the SAML links and the local copy of the memberships of the same system
- * transaction. Every query names its account, session or receipt digest.
+ * transaction. Every query names its account, session or receipt digest. A store serves the flows
+ * of one purpose: the re-authentication flows, or the flows that approve a desktop sign-in handoff,
+ * which are stored apart and carry the terms of their approval.
  */
 export interface SsoReauthenticationStore extends AccountsStore {
   // #region Methods
@@ -20,9 +23,14 @@ export interface SsoReauthenticationStore extends AccountsStore {
 
   /**
    * Inserts an open flow under its unique state digest, with the `attemptSequence` of its start, or
-   * `null` for a start without one.
+   * `null` for a start without one, and, for a desktop approval flow (and only for one), the terms
+   * of its approval.
    */
-  insertFlow(flow: FederatedSignInFlow, attemptSequence: number | null): Promise<void>;
+  insertFlow(
+    flow: FederatedSignInFlow,
+    attemptSequence: number | null,
+    approval?: ApprovalFlowTerms,
+  ): Promise<void>;
 
   /**
    * The highest `attemptSequence` among the re-authentication flows of the session still kept at
@@ -39,6 +47,7 @@ export interface SsoReauthenticationStore extends AccountsStore {
   findFlowByReceiptHash(hash: string): Promise<{
     readonly flow: FederatedSignInFlow;
     readonly version: number;
+    readonly approval?: ApprovalFlowTerms;
   } | null>;
 
   /** Advances the locked flow only when its prior version still matches. */

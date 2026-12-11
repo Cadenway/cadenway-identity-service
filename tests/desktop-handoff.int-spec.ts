@@ -1,15 +1,19 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { inflateRawSync } from 'node:zlib';
 
 import type { SearchMembership } from '@cadenway/contracts/types/internal/organization-service';
 import {
   ApproveDesktopHandoffInternalResponse,
+  CompleteSamlSignInInternalResponse,
   ConfirmAuthenticatorAppSetupInternalResponse,
+  FinishDesktopHandoffSsoApprovalInternalResponse,
   IssueDesktopHandoffInternalResponse,
   ListUserSessionsInternalResponse,
   RedeemDesktopHandoffInternalResponse,
   StartAuthenticatorAppSetupInternalResponse,
+  StartDesktopHandoffSsoApprovalInternalResponse,
 } from '@cadenway/contracts/validators/internal/identity-service';
 import { createApplication, InternalTokenSigner, loadConfig } from '@cadenway/nest-common';
 import type {
@@ -28,7 +32,16 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AppModule } from '../src/app.module.js';
 import { appConfigSchema } from '../src/config/app-config.js';
 import { Argon2PasswordHasher } from '../src/modules/accounts/infrastructure/adapters/security/argon2-password-hasher.adapter.js';
+import { PurgeExpiredFederation } from '../src/modules/accounts/application/use-cases/commands/federated-sign-in/purge-expired-federation/purge-expired-federation.use-case.js';
+import { DrizzleFederatedAccountLinkRepository } from '../src/modules/accounts/infrastructure/persistence/drizzle/repositories/federated-sign-in/drizzle-federated-account-link.repository.js';
 import { EraseUserSessions } from '../src/modules/sessions/public/session/erase-user-sessions.js';
+import {
+  callbackUrl,
+  createTestIdp,
+  connection as samlFixtureConnection,
+  serviceProvider,
+  signedPost,
+} from './support/federated-saml.fixture.js';
 import { startOrganizationMembershipAuthority } from './support/organization-membership.fixture.js';
 
 // The desktop sign-in handoff ("Desktop sign-in handoff" and "Rollout of the handoff" of the
@@ -59,6 +72,12 @@ const epoch = 7;
 const atelierNord = '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b2f';
 
 /** Firefox on Windows, the browser that signs in. */
+/** The SAML connection of Atelier Nord. */
+const samlConnection = { ...samlFixtureConnection, organizationId: atelierNord };
+
+/** The internal SAML callback, which serves every SAML flow. */
+const samlCallback = '/internal/v1/auth/sign-in/federated/saml/callback';
+
 const firefox = {
   ipAddress: '192.0.2.14',
   userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0',
@@ -165,6 +184,7 @@ interface SignedIn {
 describe('identity-service desktop sign-in handoff', () => {
   const apiGateway = keyPair('test-api-gateway');
   const hasher = new Argon2PasswordHasher(pepper);
+  const samlIdp = createTestIdp();
   const membershipProofs = new Map<string, SearchMembership | Error>();
   const findMembershipProof = vi.fn((organizationId: string, userId: string) => {
     const proof = membershipProofs.get(`${organizationId}/${userId}`);
@@ -402,6 +422,141 @@ describe('identity-service desktop sign-in handoff', () => {
   }
 
   /**
+   * Signs a new account in, then makes it an account of the company SSO only: its password goes,
+   * a SAML link of Atelier Nord and its membership, held by Organization too, come.
+   *
+   * @param name - Its first name.
+   * @returns The signed-in person and the subject of its link.
+   */
+  async function ssoSignedIn(name: string): Promise<SignedIn & { readonly subject: string }> {
+    const person = await signedIn(name);
+    const subject = `Employee.${randomUUID()}`;
+    const memberId = randomUUID();
+    await migrator.query('delete from password_credentials where user_id = $1', [person.userId]);
+    await app.get<SystemTransactionRunner>(SystemTransactionRunner).run(async (scope) => {
+      const link = await new DrizzleFederatedAccountLinkRepository(scope).insert(person.userId, {
+        ...samlConnection,
+        subject,
+      });
+      if (link === null) throw new Error('The SAML link was not stored.');
+    });
+    await systemQuery(
+      `insert into memberships (id, organization_id, user_id, role, version)
+       values ($1, $2, $3, 'member', 1)`,
+      [memberId, atelierNord, person.userId],
+    );
+    membershipProofs.set(`${atelierNord}/${person.userId}`, {
+      memberId,
+      role: 'member',
+      version: 1,
+    });
+    return { ...person, subject };
+  }
+
+  /**
+   * Answers the SAML request of a redirect as the identity provider of Atelier Nord would, with a
+   * fresh authentication of the subject.
+   *
+   * @param authorizationUrl - The redirect of the start.
+   * @param browserBinding - The browser binding of the start.
+   * @param subject - The asserted subject.
+   * @returns The body of the internal SAML callback.
+   */
+  function answerSaml(
+    authorizationUrl: string,
+    browserBinding: string,
+    subject: string,
+  ): { browserBinding: string; relayState: string; samlResponse: string } {
+    const redirect = new URL(authorizationUrl);
+    const relayState = redirect.searchParams.get('RelayState');
+    const samlRequest = redirect.searchParams.get('SAMLRequest');
+    if (relayState === null || samlRequest === null) throw new Error('Expected SAML state.');
+    const xml = inflateRawSync(Buffer.from(samlRequest, 'base64')).toString('utf8');
+    expect(xml).toContain('ForceAuthn="true"');
+    const requestId = /\bID="([^"]+)"/u.exec(xml)?.[1];
+    if (requestId === undefined) throw new Error('Expected a SAML AuthnRequest ID.');
+    const samlResponse = signedPost(samlIdp, {
+      request: requestId,
+      assertion: `_${randomUUID()}`,
+      subject,
+      authnInstant: new Date().toISOString(),
+    });
+    secrets.push(relayState, samlResponse);
+    return { browserBinding, relayState, samlResponse };
+  }
+
+  /**
+   * Starts the company SSO approval of a challenge in the session of a person.
+   *
+   * @param person - The person of the company SSO.
+   * @param challenge - The challenge.
+   * @param attemptSequence - The `attemptSequence` of the start, if any.
+   * @returns The response.
+   */
+  async function startSsoApproval(
+    person: SignedIn,
+    challenge: string,
+    attemptSequence?: number,
+  ): Promise<Response> {
+    return call(
+      'post',
+      `/internal/v1/sessions/${person.sessionId}/desktop-handoff-approvals/sso`,
+      user(person.userId),
+      {
+        codeChallenge: challenge,
+        codeChallengeMethod: 'S256',
+        ...(attemptSequence === undefined ? {} : { attemptSequence }),
+      },
+    );
+  }
+
+  /**
+   * Runs the company SSO approval of a challenge up to its receipt: the start, the identity
+   * provider and the SAML callback.
+   *
+   * @param person - The person of the company SSO.
+   * @param challenge - The challenge.
+   * @returns The receipt of `purpose: desktop-handoff-approval`.
+   */
+  async function ssoReceiptOf(
+    person: SignedIn & { readonly subject: string },
+    challenge: string,
+  ): Promise<string> {
+    const started = await startSsoApproval(person, challenge);
+    expect(started.status).toBe(200);
+    expect(started.headers['cache-control']).toBe('private, no-store');
+    const flow = StartDesktopHandoffSsoApprovalInternalResponse.parse(started.body);
+    secrets.push(flow.browserBinding);
+    const callback = await call(
+      'post',
+      samlCallback,
+      anonymous,
+      answerSaml(flow.authorizationUrl, flow.browserBinding, person.subject),
+    );
+    expect(callback.status).toBe(200);
+    const receipt = CompleteSamlSignInInternalResponse.parse(callback.body);
+    expect(receipt.purpose).toBe('desktop-handoff-approval');
+    secrets.push(receipt.receipt);
+    return receipt.receipt;
+  }
+
+  /**
+   * Finishes the company SSO approval of a session with a receipt.
+   *
+   * @param person - The person of the company SSO.
+   * @param receipt - The receipt.
+   * @returns The response.
+   */
+  async function finishSsoApproval(person: SignedIn, receipt: string): Promise<Response> {
+    return call(
+      'post',
+      `/internal/v1/sessions/${person.sessionId}/desktop-handoff-approvals/sso/finish`,
+      user(person.userId),
+      { receipt },
+    );
+  }
+
+  /**
    * Revokes the other sessions of a person, which advances the revocation generation.
    *
    * @param person - The person, from whose session.
@@ -562,6 +717,22 @@ describe('identity-service desktop sign-in handoff', () => {
     vi.stubEnv('WEBAUTHN_RP_ID', 'app.cadenway.localhost');
     vi.stubEnv('WEBAUTHN_ORIGINS', 'http://app.cadenway.localhost');
     vi.stubEnv('IDENTITY_DESKTOP_HANDOFF_EPOCH', String(epoch));
+    vi.stubEnv('IDENTITY_SSO_REAUTHENTICATION_ENABLED', 'true');
+    vi.stubEnv(
+      'SAML_SIGN_IN_CONNECTIONS',
+      JSON.stringify([
+        {
+          organizationId: samlConnection.organizationId,
+          connectionId: samlConnection.connectionId,
+          issuer: samlConnection.issuer,
+          verifiedDomains: ['sso.atelier.example.test'],
+          entryPoint: 'https://idp.example.test/atelier-nord/sso',
+          idpCertificate: samlIdp.certificate,
+          serviceProviderEntityId: serviceProvider,
+          assertionConsumerUrl: callbackUrl,
+        },
+      ]),
+    );
     organizationAuthority = await startOrganizationMembershipAuthority(findMembershipProof);
     vi.stubEnv('ORGANIZATION_SERVICE_URL', organizationAuthority.origin);
     vi.stubEnv('IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK', organizationAuthority.privateJwk);
@@ -767,20 +938,165 @@ describe('identity-service desktop sign-in handoff', () => {
         details: { methods: ['password'] },
       });
     });
+  });
 
-    it('answers 404 http.not-found on the company SSO approval routes this version lacks', async () => {
-      const noah = await signedIn('Noah');
-      const { challenge } = pkce();
+  describe('the approval through the company SSO', () => {
+    it('approves through the identity provider, issues a code and opens a desktop session', async () => {
+      const ines = await ssoSignedIn('Ines');
+      const { verifier, challenge } = pkce();
+      const receipt = await ssoReceiptOf(ines, challenge);
+      // The flow is stored apart from the federated flows, with its challenge and epoch.
+      expect(
+        await systemQuery<{ code_challenge: string; epoch: number }>(
+          'select code_challenge, epoch from desktop_handoff_sso_flows where session_id = $1',
+          [ines.sessionId],
+        ),
+      ).toEqual([{ code_challenge: challenge, epoch }]);
+      expect(
+        await systemQuery(
+          `select id from federated_sign_in_flows
+            where state -> 'reauthentication' ->> 'sessionId' = $1`,
+          [ines.sessionId],
+        ),
+      ).toEqual([]);
 
+      // Neither the re-authentication finish nor the sign-in finish takes the receipt.
+      const asWindow = await call(
+        'post',
+        `/internal/v1/sessions/${ines.sessionId}/reauthentication/sso/finish`,
+        user(ines.userId),
+        { receipt },
+      );
+      expect(asWindow.status).toBe(422);
+      expect(asWindow.body).toMatchObject({ code: 'auth.sso-reauthentication-expired' });
+
+      // The window the password sign-in opened has ended; the approval opens none.
+      await systemQuery(
+        "update sessions set authenticated_at = authenticated_at - interval '11 minutes' where id = $1",
+        [ines.sessionId],
+      );
+      const finished = await finishSsoApproval(ines, receipt);
+      expect(finished.status).toBe(200);
+      expect(finished.headers['cache-control']).toBe('no-store');
+      const approval = FinishDesktopHandoffSsoApprovalInternalResponse.parse(finished.body);
+      const recent = await call(
+        'get',
+        `/internal/v1/sessions/${ines.sessionId}/recent-authentication`,
+        user(ines.userId),
+      );
+      expect(recent.status).toBe(403);
+
+      const replay = await finishSsoApproval(ines, receipt);
+      expect(replay.status).toBe(422);
+      expect(replay.body).toMatchObject({ code: 'auth.sso-reauthentication-expired' });
+
+      const issued = await issue(ines, challenge, approval.approvalId);
+      expect(issued.status).toBe(200);
+      const code = IssueDesktopHandoffInternalResponse.parse(issued.body).code;
+      expect((await redeem(code, verifier)).status).toBe(200);
+    });
+
+    it('refuses a re-authentication receipt, and the receipt of a flow of another epoch', async () => {
+      const ines = await ssoSignedIn('Ines');
       const started = await call(
         'post',
-        `/internal/v1/sessions/${noah.sessionId}/desktop-handoff-approvals/sso`,
-        user(noah.userId),
-        { codeChallenge: challenge, codeChallengeMethod: 'S256' },
+        `/internal/v1/sessions/${ines.sessionId}/reauthentication/sso`,
+        user(ines.userId),
+        {},
+      );
+      expect(started.status).toBe(200);
+      const flow = StartDesktopHandoffSsoApprovalInternalResponse.parse(started.body);
+      secrets.push(flow.browserBinding);
+      const callback = await call(
+        'post',
+        samlCallback,
+        anonymous,
+        answerSaml(flow.authorizationUrl, flow.browserBinding, ines.subject),
+      );
+      const windowReceipt = CompleteSamlSignInInternalResponse.parse(callback.body);
+      expect(windowReceipt.purpose).toBe('reauthentication');
+      secrets.push(windowReceipt.receipt);
+
+      const asApproval = await finishSsoApproval(ines, windowReceipt.receipt);
+      expect(asApproval.status).toBe(422);
+      expect(asApproval.body).toMatchObject({ code: 'auth.sso-reauthentication-expired' });
+      // Not consumed there: it still opens the window it was started for.
+      const window = await call(
+        'post',
+        `/internal/v1/sessions/${ines.sessionId}/reauthentication/sso/finish`,
+        user(ines.userId),
+        { receipt: windowReceipt.receipt },
+      );
+      expect(window.status).toBe(200);
+
+      const { challenge } = pkce();
+      const receipt = await ssoReceiptOf(ines, challenge);
+      await migrator.query('update desktop_handoff_sso_flows set epoch = 6 where session_id = $1', [
+        ines.sessionId,
+      ]);
+      const otherEpoch = await finishSsoApproval(ines, receipt);
+      expect(otherEpoch.status).toBe(422);
+      expect(otherEpoch.body).toMatchObject({ code: 'auth.sso-reauthentication-expired' });
+      expect(
+        await migrator.query('select id from desktop_handoff_approvals where session_id = $1', [
+          ines.sessionId,
+        ]),
+      ).toMatchObject({ rows: [] });
+    });
+
+    it('lets the expiry sweep of the federation flows delete an expired flow', async () => {
+      const ines = await ssoSignedIn('Ines');
+      expect((await startSsoApproval(ines, pkce().challenge)).status).toBe(200);
+      await migrator.query(
+        "update desktop_handoff_sso_flows set expires_at = now() - interval '1 second' where session_id = $1",
+        [ines.sessionId],
       );
 
-      expect(started.status).toBe(404);
-      expect(started.body).toMatchObject({ code: 'http.not-found' });
+      await app
+        .get(PurgeExpiredFederation, { strict: false })
+        .execute(new AbortController().signal);
+
+      expect(
+        await systemQuery('select id from desktop_handoff_sso_flows where session_id = $1', [
+          ines.sessionId,
+        ]),
+      ).toEqual([]);
+    });
+
+    it('answers the refusals of the company SSO start', async () => {
+      const camille = await signedIn('Camille');
+      const { challenge } = pkce();
+      const password = await startSsoApproval(camille, challenge);
+      expect(password.status).toBe(403);
+      expect(password.body).toMatchObject({
+        code: 'auth.reauthentication-required',
+        details: { methods: ['password'] },
+      });
+
+      const ines = await ssoSignedIn('Ines');
+      const malformed = await call(
+        'post',
+        `/internal/v1/sessions/${ines.sessionId}/desktop-handoff-approvals/sso`,
+        user(ines.userId),
+        { codeChallengeMethod: 'S256' },
+      );
+      expect(malformed.status).toBe(400);
+      const other = await startSsoApproval({ ...ines, userId: camille.userId }, challenge);
+      expect(other.status).toBe(404);
+      expect(other.body).toMatchObject({ code: 'session.not-found' });
+
+      expect((await startSsoApproval(ines, challenge, 1_796_900_002_000)).status).toBe(200);
+      const late = await startSsoApproval(ines, challenge, 1_796_900_001_000);
+      expect(late.status).toBe(409);
+      expect(late.body).toMatchObject({ code: 'auth.sso-reauthentication-superseded' });
+      // The re-authentication flows are ordered apart: an older sequence still starts one.
+      const window = await call(
+        'post',
+        `/internal/v1/sessions/${ines.sessionId}/reauthentication/sso`,
+        user(ines.userId),
+        { attemptSequence: 1_796_900_001_000 },
+      );
+      expect(window.status).toBe(200);
     });
   });
 

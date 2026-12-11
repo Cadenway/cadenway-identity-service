@@ -1,20 +1,37 @@
 import type {
   DesktopHandoff,
   DesktopHandoffApproval,
+  FederatedFlowStarted,
 } from '@cadenway/contracts/types/internal/identity-service';
-import { getOrganizationContext, InternalAccess, ProblemException } from '@cadenway/nest-common';
+import {
+  FinishDesktopHandoffSsoApprovalInternalBody,
+  StartDesktopHandoffSsoApprovalInternalBody,
+} from '@cadenway/contracts/validators/internal/identity-service';
+import {
+  getOrganizationContext,
+  InternalAccess,
+  ProblemException,
+  ZodValidationPipe,
+} from '@cadenway/nest-common';
 import type { OrganizationContext } from '@cadenway/nest-common';
 import { Body, Controller, Header, HttpCode, Param, Post, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
+import type { z } from 'zod';
 
 import { ApproveDesktopHandoff } from '../../../../application/use-cases/commands/desktop-handoff/approve-desktop-handoff/approve-desktop-handoff.use-case.js';
 import type { ApproveDesktopHandoffOutput } from '../../../../application/use-cases/commands/desktop-handoff/approve-desktop-handoff/approve-desktop-handoff.output.js';
+import type { RecordedApproval } from '../../../../application/models/desktop-handoff/recorded-approval.model.js';
+import { FinishDesktopHandoffSsoApproval } from '../../../../application/use-cases/commands/desktop-handoff/finish-desktop-handoff-sso-approval/finish-desktop-handoff-sso-approval.use-case.js';
+import { StartDesktopHandoffSsoApproval } from '../../../../application/use-cases/commands/desktop-handoff/start-desktop-handoff-sso-approval/start-desktop-handoff-sso-approval.use-case.js';
 import { IssueDesktopHandoff } from '../../../../application/use-cases/commands/desktop-handoff/issue-desktop-handoff/issue-desktop-handoff.use-case.js';
 import type { IssueDesktopHandoffOutput } from '../../../../application/use-cases/commands/desktop-handoff/issue-desktop-handoff/issue-desktop-handoff.output.js';
 import { ApproveDesktopHandoffBody } from '../../dto/input/desktop-handoff/approve-desktop-handoff-body.dto.js';
 import { DesktopHandoffPath } from '../../dto/input/desktop-handoff/desktop-handoff-path.dto.js';
 import { IssueDesktopHandoffBody } from '../../dto/input/desktop-handoff/issue-desktop-handoff-body.dto.js';
-import { answerRefusals } from '../../errors/authentication/account-refusal.problem.js';
+import {
+  answerRefusals,
+  answerSsoRefusals,
+} from '../../errors/authentication/account-refusal.problem.js';
 import { DesktopHandoffEnabledGuard } from '../../guards/desktop-handoff/desktop-handoff-enabled.guard.js';
 
 /**
@@ -39,10 +56,9 @@ function actorUserId(): string {
  *
  * @description
  * The session-bound routes of the desktop sign-in handoff, for the API gateway on behalf of a
- * signed-in person: the approval by a proof and the issue of a code. While the handoff epoch is
- * unset, both answer `404 http.not-found` (`DesktopHandoffEnabledGuard`). The company SSO approval
- * routes are not served by this version, so they answer `404 http.not-found` too. Nothing here
- * logs a password, a code or a challenge.
+ * signed-in person: the approval by a proof, or by the company SSO through its start and finish, and
+ * the issue of a code. While the handoff epoch is unset, every route answers `404 http.not-found`
+ * (`DesktopHandoffEnabledGuard`). Nothing here logs a password, a code, a receipt or a challenge.
  */
 @Controller('internal/v1/sessions')
 @InternalAccess({ issuers: ['api-gateway'], actors: ['user'], organization: 'optional' })
@@ -70,6 +86,28 @@ export class DesktopHandoffController {
    * @readonly
    */
   private readonly issue: IssueDesktopHandoff;
+
+  /**
+   * Property startSso
+   *
+   * @description
+   * Starts the company SSO flow of an approval.
+   *
+   * @type {StartDesktopHandoffSsoApproval}
+   * @readonly
+   */
+  private readonly startSso: StartDesktopHandoffSsoApproval;
+
+  /**
+   * Property finishSso
+   *
+   * @description
+   * Redeems its receipt and records the approval.
+   *
+   * @type {FinishDesktopHandoffSsoApproval}
+   * @readonly
+   */
+  private readonly finishSso: FinishDesktopHandoffSsoApproval;
   // #endregion
 
   // #region Constructor
@@ -81,11 +119,20 @@ export class DesktopHandoffController {
    *
    * @param {ApproveDesktopHandoff} approve - The approval.
    * @param {IssueDesktopHandoff} issue - The issue.
+   * @param {StartDesktopHandoffSsoApproval} startSso - The start of the company SSO approval.
+   * @param {FinishDesktopHandoffSsoApproval} finishSso - Its finish.
    * @constructor
    */
-  public constructor(approve: ApproveDesktopHandoff, issue: IssueDesktopHandoff) {
+  public constructor(
+    approve: ApproveDesktopHandoff,
+    issue: IssueDesktopHandoff,
+    startSso: StartDesktopHandoffSsoApproval,
+    finishSso: FinishDesktopHandoffSsoApproval,
+  ) {
     this.approve = approve;
     this.issue = issue;
+    this.startSso = startSso;
+    this.finishSso = finishSso;
   }
   // #endregion
 
@@ -118,6 +165,82 @@ export class DesktopHandoffController {
         password: body.password ?? null,
         code: body.code ?? null,
         emailCode: body.emailCode ?? null,
+      }),
+    );
+    return { approvalId: approval.approvalId, expiresAt: approval.expiresAt.toISOString() };
+  }
+
+  /**
+   * Method startSsoApproval
+   *
+   * @description
+   * `POST /internal/v1/sessions/{sessionId}/desktop-handoff-approvals/sso`: the identity provider
+   * URL of a SAML `AuthnRequest` with `ForceAuthn="true"` and the browser binding of the flow, with
+   * the answers of the company SSO re-authentication start.
+   *
+   * @param {DesktopHandoffPath} path - The session.
+   * @param {z.output<typeof StartDesktopHandoffSsoApprovalInternalBody>} body - The challenge and
+   * the optional `attemptSequence`.
+   * @param {Response} response - The response, for `Retry-After`.
+   * @returns {Promise<FederatedFlowStarted>} The redirect, the browser binding and the expiry.
+   */
+  @Post(':sessionId/desktop-handoff-approvals/sso')
+  @HttpCode(200)
+  @Header('Cache-Control', 'private, no-store')
+  public async startSsoApproval(
+    @Param() path: DesktopHandoffPath,
+    @Body(new ZodValidationPipe(StartDesktopHandoffSsoApprovalInternalBody))
+    body: z.output<typeof StartDesktopHandoffSsoApprovalInternalBody>,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<FederatedFlowStarted> {
+    const actor: string = actorUserId();
+    const result = await answerSsoRefusals(response, () =>
+      this.startSso.execute({
+        actorUserId: actor,
+        sessionId: path.sessionId,
+        codeChallenge: body.codeChallenge,
+        attemptSequence: body.attemptSequence ?? null,
+      }),
+    );
+    if (result.kind !== 'started') {
+      throw new ProblemException({ status: 503, code: 'auth.federated-unavailable' });
+    }
+    return {
+      authorizationUrl: result.authorizationUrl,
+      browserBinding: result.browserBinding,
+      expiresAt: result.expiresAt.toISOString(),
+    };
+  }
+
+  /**
+   * Method finishSsoApproval
+   *
+   * @description
+   * `POST /internal/v1/sessions/{sessionId}/desktop-handoff-approvals/sso/finish`: the approval,
+   * with the answers of the company SSO re-authentication finish.
+   *
+   * @param {DesktopHandoffPath} path - The session.
+   * @param {z.output<typeof FinishDesktopHandoffSsoApprovalInternalBody>} body - The receipt and,
+   * when enrolled, the authenticator code.
+   * @param {Response} response - The response, for `Retry-After`.
+   * @returns {Promise<DesktopHandoffApproval>} The approval.
+   */
+  @Post(':sessionId/desktop-handoff-approvals/sso/finish')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  public async finishSsoApproval(
+    @Param() path: DesktopHandoffPath,
+    @Body(new ZodValidationPipe(FinishDesktopHandoffSsoApprovalInternalBody))
+    body: z.output<typeof FinishDesktopHandoffSsoApprovalInternalBody>,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<DesktopHandoffApproval> {
+    const actor: string = actorUserId();
+    const approval: RecordedApproval = await answerSsoRefusals(response, () =>
+      this.finishSso.execute({
+        actorUserId: actor,
+        sessionId: path.sessionId,
+        receipt: body.receipt,
+        code: body.code ?? null,
       }),
     );
     return { approvalId: approval.approvalId, expiresAt: approval.expiresAt.toISOString() };

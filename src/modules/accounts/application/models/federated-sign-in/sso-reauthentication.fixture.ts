@@ -2,6 +2,7 @@ import type { FederatedSignInFlow } from '../../../domain/aggregates/federated-s
 import type { SsoReauthenticationStore } from '../../ports/outbound/transactions/federation/sso-reauthentication-store.port.js';
 import type { SsoReauthenticationUnitOfWork } from '../../ports/outbound/transactions/federation/sso-reauthentication-unit-of-work.port.js';
 import type { InMemoryAccounts } from '../accounts/accounts.fixture.js';
+import type { ApprovalFlowTerms } from '../desktop-handoff/approval-flow-terms.model.js';
 import type { CompanySso } from './company-sso.model.js';
 import type { SamlLinkRecord } from './saml-link-record.model.js';
 
@@ -19,11 +20,15 @@ interface StoredSamlLink extends SamlLinkRecord {
 /** The state the fake keeps besides the accounts, copied by every transaction. */
 interface SsoReauthenticationState {
   // #region Properties
-  /** The flows with their versions and the `attemptSequence` of their start. */
+  /**
+   * The flows with their versions, the `attemptSequence` of their start and, for a desktop approval
+   * flow, the terms of its approval.
+   */
   readonly flows: {
     flow: FederatedSignInFlow;
     version: number;
     readonly attemptSequence: number | null;
+    readonly approval?: ApprovalFlowTerms;
   }[];
 
   /** The SAML links, the most recently used first. */
@@ -108,8 +113,13 @@ export class InMemorySsoReauthentication implements SsoReauthenticationUnitOfWor
           draft.flows.splice(0, draft.flows.length, ...kept);
           return Promise.resolve();
         },
-        insertFlow: (flow, attemptSequence) => {
-          draft.flows.push({ flow, version: 1, attemptSequence });
+        insertFlow: (flow, attemptSequence, approval) => {
+          draft.flows.push({
+            flow,
+            version: 1,
+            attemptSequence,
+            ...(approval === undefined ? {} : { approval }),
+          });
           return Promise.resolve();
         },
         newestAttemptSequence: (sessionId, nowMs) => {

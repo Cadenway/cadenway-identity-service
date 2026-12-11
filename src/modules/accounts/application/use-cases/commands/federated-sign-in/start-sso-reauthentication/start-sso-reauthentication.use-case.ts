@@ -2,6 +2,7 @@ import { FederatedSignInFlow } from '../../../../../domain/aggregates/federated-
 import { FederatedSignInRefusedError } from '../../../../../domain/errors/federated-sign-in/federated-sign-in-refused.error.js';
 import { AccountRefusal } from '../../../../models/authentication/account-refusal.model.js';
 import type { Refusal } from '../../../../models/authentication/refusal.model.js';
+import type { ApprovalFlowTerms } from '../../../../models/desktop-handoff/approval-flow-terms.model.js';
 import { MembershipUnverifiable } from '../../../../models/federated-sign-in/membership-unverifiable.model.js';
 import type { SamlLinkRecord } from '../../../../models/federated-sign-in/saml-link-record.model.js';
 import type { Clock } from '../../../../ports/outbound/clock/accounts/clock.port.js';
@@ -46,6 +47,9 @@ interface Attempt {
 
   /** The RelayState and browser binding of the flow, of which only digests are kept. */
   readonly issued: { readonly state: string; readonly browserBinding: string };
+
+  /** The terms of the desktop approval the flow is for, or `undefined` for a re-authentication. */
+  readonly approval: ApprovalFlowTerms | undefined;
   // #endregion
 }
 
@@ -98,12 +102,19 @@ export class StartSsoReauthentication {
    * Commits the open flow and returns the redirect, or `unavailable`, nothing replaced, when the
    * authority of the selected link cannot build its request.
    *
+   * @param input - The actor, the session and the optional `attemptSequence` of the start.
+   * @param approval - For a flow that approves a desktop sign-in handoff (on a unit of work of the
+   * desktop approval flows), the challenge and the epoch it keeps; omitted for a re-authentication.
+   *
    * @throws {AccountRefusal} `session.not-found`, `auth.reauthentication-required`,
    * `auth.sso-reauthentication-superseded` when a newer flow of the session is kept or, when no link
    * passed the authoritative check, `auth.sso-reauthentication-failed`.
    * @throws {MembershipUnverifiable} When the membership of the selected link cannot be read.
    */
-  public async execute(input: StartSsoReauthenticationInput): Promise<StartSocialSignInOutput> {
+  public async execute(
+    input: StartSsoReauthenticationInput,
+    approval?: ApprovalFlowTerms,
+  ): Promise<StartSocialSignInOutput> {
     const sessionId = input.sessionId.toLowerCase();
     const { attemptSequence } = input;
     const candidates = await this.unitOfWork.run(async (store) => {
@@ -124,7 +135,7 @@ export class StartSsoReauthentication {
         return await this.unitOfWork.run((store) =>
           this.open(
             store,
-            { userId: input.actorUserId, sessionId, attemptSequence, memberId, issued },
+            { userId: input.actorUserId, sessionId, attemptSequence, memberId, issued, approval },
             link,
             authority,
           ),
@@ -201,7 +212,7 @@ export class StartSsoReauthentication {
     candidate: SamlLinkRecord,
     authority: SamlSignInConnection,
   ): Promise<StartSocialSignInOutput> {
-    const { userId, sessionId, attemptSequence, memberId, issued } = attempt;
+    const { userId, sessionId, attemptSequence, memberId, issued, approval } = attempt;
     // After the membership checks, as the contract orders the refusals. The locks of the account
     // and the session serialize the starts of the session, and the flows of the session are locked
     // before their expiry is read, so neither a newer start nor a callback that extends a flow can
@@ -255,7 +266,7 @@ export class StartSsoReauthentication {
       if (error instanceof FederatedSignInRefusedError) throw new LinkNoLongerQualifies();
       throw error;
     }
-    await store.insertFlow(flow, attemptSequence);
+    await store.insertFlow(flow, attemptSequence, approval);
     return {
       kind: 'started',
       authorizationUrl: request.url.href,

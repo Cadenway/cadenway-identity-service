@@ -1,22 +1,12 @@
 import { AccountRefusal } from '../../../../models/authentication/account-refusal.model.js';
 import type { ProofRecorder } from '../../../../models/authentication/proof-recorder.model.js';
-import type { AccountsStore } from '../../../../models/transactions/accounts-store.model.js';
 import type { Clock } from '../../../../ports/outbound/clock/accounts/clock.port.js';
 import type { AccountSessions } from '../../../../ports/outbound/identity/sessions/account-sessions.port.js';
+import { approvalRecorder } from '../../../../services/desktop-handoff/approval-recording.service.js';
 import type { Reauthenticate } from '../../authentication/reauthenticate/reauthenticate.use-case.js';
 import type { ReauthenticateWithEmailCode } from '../../authentication/reauthenticate-with-email-code/reauthenticate-with-email-code.use-case.js';
 import type { ApproveDesktopHandoffInput } from './approve-desktop-handoff.input.js';
 import type { ApproveDesktopHandoffOutput } from './approve-desktop-handoff.output.js';
-
-/**
- * Constant APPROVAL_LIFETIME_MS
- *
- * @description
- * How long an approval waits for its issue: 5 minutes.
- *
- * @type {number}
- */
-const APPROVAL_LIFETIME_MS: number = 5 * 60_000;
 
 /**
  * Class ApproveDesktopHandoff
@@ -137,7 +127,9 @@ export class ApproveDesktopHandoff {
     if (epoch === null) {
       throw new AccountRefusal({ reason: 'desktop-handoff-disabled' });
     }
-    const recorder: ProofRecorder<ApproveDesktopHandoffOutput> = this.recorderOf(
+    const recorder: ProofRecorder<ApproveDesktopHandoffOutput> = approvalRecorder(
+      this.sessions,
+      this.clock,
       input.codeChallenge,
       epoch,
     );
@@ -161,48 +153,6 @@ export class ApproveDesktopHandoff {
       },
       recorder,
     );
-  }
-
-  /**
-   * Method recorderOf
-   *
-   * @description
-   * The recorder of one confirmation: it locks the generation right after the account and, once
-   * the proof passed, locks the session and replaces its approval.
-   *
-   * @param {string} codeChallenge - The challenge.
-   * @param {number} epoch - The handoff epoch.
-   * @returns {ProofRecorder<ApproveDesktopHandoffOutput>} The recorder.
-   */
-  private recorderOf(
-    codeChallenge: string,
-    epoch: number,
-  ): ProofRecorder<ApproveDesktopHandoffOutput> {
-    let generation: number | null = null;
-    return {
-      afterAccountLock: async (userId: string): Promise<void> => {
-        generation = await this.sessions.lockRevocationGeneration(userId);
-      },
-      record: async (
-        store: AccountsStore,
-        userId: string,
-        sessionId: string,
-      ): Promise<ApproveDesktopHandoffOutput | null> => {
-        if (generation === null) {
-          throw new Error('A confirmation locks the account before it records the proof.');
-        }
-        if ((await this.sessions.describe(userId, sessionId, true)) === null) {
-          return null;
-        }
-        const now: Date = this.clock.now();
-        const expiresAt: Date = new Date(now.getTime() + APPROVAL_LIFETIME_MS);
-        const approvalId: string = await store.desktopHandoffs.replaceApproval(
-          { userId, sessionId, codeChallenge, revocationGeneration: generation, epoch, expiresAt },
-          now,
-        );
-        return { approvalId, expiresAt };
-      },
-    };
   }
   // #endregion
 }

@@ -127,8 +127,9 @@ export class FederatedSignInController {
     if (this.completeSaml === null) return this.refuse('unavailable');
     const result = await this.completeSaml.execute(body).catch(federationProblem);
     if (result.kind !== 'issued') return this.refuse(result.kind);
-    // Only a re-authentication receipt names its purpose: a sign-in receipt stays what a gateway
-    // before it reads, and only the gateway that started a re-authentication receives one.
+    // Only a re-authentication or desktop approval receipt names its purpose: a sign-in receipt
+    // stays what a gateway before it reads, and only the gateway that started such a flow receives
+    // one.
     return {
       receipt: result.receipt,
       expiresAt: result.expiresAt.toISOString(),
